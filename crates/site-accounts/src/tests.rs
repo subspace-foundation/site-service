@@ -26,12 +26,12 @@ fn fixture() -> Fixture {
 impl Fixture {
     fn verify_token(&self, to: &str) -> String {
         self.mail
-            .last_token(to, "/account/verify")
+            .last_token(to, mail::CONFIRM_PATH)
             .expect("verify link")
     }
     fn reset_token(&self, to: &str) -> String {
         self.mail
-            .last_token(to, "/account/reset")
+            .last_token(to, mail::RESET_PATH)
             .expect("reset link")
     }
     /// Signs up and confirms; returns a session.
@@ -57,7 +57,7 @@ fn sign_up_sends_a_link_that_confirms_and_signs_in() {
     assert!(
         sent[0]
             .body
-            .contains("https://example.org/account/verify#t="),
+            .contains("https://example.org/sign-up/confirm/#t="),
         "{}",
         sent[0].body
     );
@@ -195,6 +195,32 @@ fn a_name_reserved_by_an_unconfirmed_sign_up_frees_after_the_grace_period() {
 }
 
 #[test]
+fn emails_link_to_the_hub_pages_not_under_account() {
+    // The hosting site serves other pages under /account/, so the Hub's account pages are
+    // top-level (subspace-foundation/website templates/account/).
+    assert_eq!(mail::CONFIRM_PATH, "/sign-up/confirm/");
+    assert_eq!(mail::RESET_PATH, "/sign-in/reset/");
+    assert_eq!(mail::SIGN_IN_PATH, "/sign-in/");
+    assert_eq!(mail::FORGOT_PATH, "/sign-in/forgot/");
+    let l = Letters::new("https://example.org");
+    let reset = l.reset("nova@example.org", "tok", 60);
+    assert!(
+        reset
+            .body
+            .contains("https://example.org/sign-in/reset/#t=tok\n"),
+        "{}",
+        reset.body
+    );
+    for m in [
+        l.verify("nova@example.org", "Nova", "tok", 48),
+        reset,
+        l.already_registered("nova@example.org"),
+    ] {
+        assert!(!m.body.contains("/account"), "{}", m.body);
+    }
+}
+
+#[test]
 fn signing_up_with_a_registered_address_makes_nothing_and_tells_the_owner() {
     let f = fixture();
     f.member("Nova", "nova@example.org");
@@ -212,6 +238,12 @@ fn signing_up_with_a_registered_address_makes_nothing_and_tells_the_owner() {
     assert!(
         !sent.last().expect("mail").body.contains("#t="),
         "no link in the notice"
+    );
+    let body = &sent.last().expect("mail").body;
+    assert!(
+        body.contains("sign in at https://example.org/sign-in/,")
+            && body.contains("https://example.org/sign-in/forgot/."),
+        "{body}"
     );
     // Vega was not reserved.
     f.accounts
@@ -527,7 +559,7 @@ fn the_database_survives_a_restart() {
         a.sign_up("Nova", "nova@example.org", PW).expect("sign up");
         a.verify_email(
             &mail
-                .last_token("nova@example.org", "/account/verify")
+                .last_token("nova@example.org", mail::CONFIRM_PATH)
                 .expect("t"),
         )
         .expect("verify");
@@ -626,7 +658,7 @@ fn asking_for_a_link_never_waits_for_the_mail_to_go_out() {
     assert_eq!(subjects.len(), 4, "{subjects:?}");
     assert!(
         gate.inner
-            .last_token("nova@example.org", "/account/reset")
+            .last_token("nova@example.org", mail::RESET_PATH)
             .is_some()
     );
 

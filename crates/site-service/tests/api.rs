@@ -10,7 +10,7 @@ use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use site_accounts::{Accounts, ManualClock, MemoryMailer};
+use site_accounts::{Accounts, ManualClock, MemoryMailer, mail};
 use site_service::ratelimit::{Limit, RateLimiter, Scope};
 use site_service::{AppState, router};
 use tower::ServiceExt;
@@ -167,7 +167,7 @@ impl Site {
     /// Signs up and confirms; returns the session token.
     async fn member(&self, name: &str, email: &str) -> String {
         assert_eq!(self.sign_up(name, email).await.status, StatusCode::ACCEPTED);
-        let t = self.token(email, "/account/verify");
+        let t = self.token(email, mail::CONFIRM_PATH);
         let a = self
             .send(req(Method::POST, "/api/accounts/verify").json(json!({"token": t})))
             .await;
@@ -189,7 +189,7 @@ async fn sign_up_then_confirm_signs_in_with_a_host_only_secure_cookie() {
         "no session before the address is confirmed"
     );
 
-    let t = s.token("nova@example.org", "/account/verify");
+    let t = s.token("nova@example.org", mail::CONFIRM_PATH);
     let v = s
         .send(req(Method::POST, "/api/accounts/verify").json(json!({"token": t})))
         .await;
@@ -232,7 +232,7 @@ async fn sign_in_before_confirming_says_so_and_a_used_link_is_refused() {
         (StatusCode::FORBIDDEN, "email_not_verified")
     );
 
-    let t = s.token("nova@example.org", "/account/verify");
+    let t = s.token("nova@example.org", mail::CONFIRM_PATH);
     s.send(req(Method::POST, "/api/accounts/verify").json(json!({"token": t})))
         .await;
     let again = s
@@ -400,7 +400,7 @@ async fn reset_by_email_link_replaces_the_password_and_ends_old_sessions() {
             .await;
         assert_eq!(a.status, StatusCode::ACCEPTED, "same answer for {email}");
     }
-    let t = s.token("nova@example.org", "/account/reset");
+    let t = s.token("nova@example.org", mail::RESET_PATH);
     let a = s
         .send(
             req(Method::POST, "/api/password/reset")
@@ -444,7 +444,7 @@ async fn an_expired_reset_link_is_refused() {
     s.member("Nova", "nova@example.org").await;
     s.send(req(Method::POST, "/api/password/forgot").json(json!({"email": "nova@example.org"})))
         .await;
-    let t = s.token("nova@example.org", "/account/reset");
+    let t = s.token("nova@example.org", mail::RESET_PATH);
     s.clock.advance(site_accounts::RESET_MINUTES * 60);
     let a = s
         .send(
