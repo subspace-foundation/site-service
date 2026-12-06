@@ -1,0 +1,6 @@
+/target
+/outbox
+*.db
+*.db-shm
+*.db-wal
+.env

@@ -1,0 +1,669 @@
+//! The account flows, end to end, against an in-memory database and a manual clock.
+
+use super::*;
+
+const T0: i64 = 1_800_000_000;
+const PW: &str = "correct horse";
+
+struct Fixture {
+    accounts: Accounts,
+    clock: Arc<ManualClock>,
+    mail: Arc<MemoryMailer>,
+}
+
+fn fixture() -> Fixture {
+    let clock = Arc::new(ManualClock::at(T0));
+    let mail = Arc::new(MemoryMailer::new());
+    let accounts =
+        Accounts::in_memory("https://example.org/", clock.clone(), mail.clone()).expect("accounts");
+    Fixture {
+        accounts,
+        clock,
+        mail,
+    }
+}
+
+impl Fixture {
+    fn verify_token(&self, to: &str) -> String {
+        self.mail
+            .last_token(to, "/account/verify")
+            .expect("verify link")
+    }
+    fn reset_token(&self, to: &str) -> String {
+        self.mail
+            .last_token(to, "/account/reset")
+            .expect("reset link")
+    }
+    /// Signs up and confirms; returns a session.
+    fn member(&self, name: &str, email: &str) -> Session {
+        self.accounts.sign_up(name, email, PW).expect("sign up");
+        self.accounts
+            .verify_email(&self.verify_token(email))
+            .expect("verify")
+    }
+}
+
+// --- sign up and confirm ----------------------------------------------------------------------
+
+#[test]
+fn sign_up_sends_a_link_that_confirms_and_signs_in() {
+    let f = fixture();
+    f.accounts
+        .sign_up("Nova", "nova@example.org", PW)
+        .expect("sign up");
+    let sent = f.mail.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].subject, "Confirm your email address");
+    assert!(
+        sent[0]
+            .body
+            .contains("https://example.org/account/verify#t="),
+        "{}",
+        sent[0].body
+    );
+    assert!(sent[0].body.contains("Nova"));
+
+    let s = f
+        .accounts
+        .verify_email(&f.verify_token("nova@example.org"))
+        .expect("verify");
+    assert!(s.account.email_verified);
+    assert_eq!(s.account.names.len(), 1);
+    assert_eq!(s.account.names[0].name, "Nova");
+    assert_eq!(s.expires_at, T0 + SESSION_DAYS * DAY);
+    assert_eq!(
+        f.accounts.account_for_session(&s.token).expect("me"),
+        s.account
+    );
+}
+
+#[test]
+fn an_unconfirmed_account_cannot_sign_in_but_learns_why_only_with_the_right_password() {
+    let f = fixture();
+    f.accounts
+        .sign_up("Nova", "nova@example.org", PW)
+        .expect("sign up");
+    assert_eq!(
+        f.accounts.sign_in("Nova", PW).err(),
+        Some(Error::EmailNotVerified)
+    );
+    assert_eq!(
+        f.accounts.sign_in("Nova", "wrong password").err(),
+        Some(Error::WrongCredentials)
+    );
+}
+
+#[test]
+fn a_confirmation_link_works_once_and_expires() {
+    let f = fixture();
+    f.accounts
+        .sign_up("Nova", "nova@example.org", PW)
+        .expect("sign up");
+    let t = f.verify_token("nova@example.org");
+    f.accounts.verify_email(&t).expect("first use");
+    assert_eq!(f.accounts.verify_email(&t).err(), Some(Error::InvalidToken));
+
+    f.accounts
+        .sign_up("Vega", "vega@example.org", PW)
+        .expect("sign up");
+    let t = f.verify_token("vega@example.org");
+    f.clock.advance(VERIFY_HOURS * HOUR);
+    assert_eq!(f.accounts.verify_email(&t).err(), Some(Error::InvalidToken));
+    assert_eq!(
+        f.accounts.verify_email("made-up").err(),
+        Some(Error::InvalidToken)
+    );
+}
+
+#[test]
+fn resend_sends_a_fresh_link_only_to_an_unconfirmed_account() {
+    let f = fixture();
+    f.accounts
+        .sign_up("Nova", "nova@example.org", PW)
+        .expect("sign up");
+    f.accounts
+        .resend_verification("NOVA@example.org")
+        .expect("resend");
+    assert_eq!(f.mail.sent().len(), 2);
+    let t = f.verify_token("nova@example.org");
+    f.accounts.verify_email(&t).expect("the new link works");
+
+    f.accounts
+        .resend_verification("nova@example.org")
+        .expect("already confirmed");
+    f.accounts
+        .resend_verification("nobody@example.org")
+        .expect("no account");
+    assert_eq!(f.mail.sent().len(), 2, "nothing more sent");
+}
+
+#[test]
+fn sign_up_checks_every_field() {
+    let f = fixture();
+    assert!(matches!(
+        f.accounts.sign_up("x", "a@example.org", PW),
+        Err(Error::InvalidName(_))
+    ));
+    assert_eq!(
+        f.accounts.sign_up("Nova", "not an email", PW).err(),
+        Some(Error::InvalidEmail)
+    );
+    assert!(matches!(
+        f.accounts.sign_up("Nova", "a@example.org", "short"),
+        Err(Error::InvalidPassword(_))
+    ));
+    assert!(matches!(
+        f.accounts
+            .sign_up("Nova12345", "a@example.org", "nova12345"),
+        Err(Error::InvalidPassword(_))
+    ));
+    assert!(f.mail.sent().is_empty());
+}
+
+// --- duplicates -------------------------------------------------------------------------------
+
+#[test]
+fn a_pilot_name_is_taken_whatever_its_case() {
+    let f = fixture();
+    f.accounts
+        .sign_up("Red Five", "a@example.org", PW)
+        .expect("first");
+    assert_eq!(
+        f.accounts.sign_up("red five", "b@example.org", PW).err(),
+        Some(Error::NameTaken)
+    );
+    assert_eq!(
+        f.accounts.sign_up("RED FIVE", "c@example.org", PW).err(),
+        Some(Error::NameTaken)
+    );
+}
+
+#[test]
+fn a_name_reserved_by_an_unconfirmed_sign_up_frees_after_the_grace_period() {
+    let f = fixture();
+    f.accounts
+        .sign_up("Nova", "squatter@example.org", PW)
+        .expect("first");
+    assert_eq!(
+        f.accounts.sign_up("Nova", "b@example.org", PW).err(),
+        Some(Error::NameTaken)
+    );
+    f.clock.advance(UNVERIFIED_DAYS * DAY + 1);
+    f.accounts
+        .sign_up("Nova", "b@example.org", PW)
+        .expect("free again");
+}
+
+#[test]
+fn signing_up_with_a_registered_address_makes_nothing_and_tells_the_owner() {
+    let f = fixture();
+    f.member("Nova", "nova@example.org");
+    let before = f.mail.sent().len();
+    // Looks exactly like success to the caller.
+    f.accounts
+        .sign_up("Vega", "Nova@Example.org", PW)
+        .expect("same answer as success");
+    let sent = f.mail.sent();
+    assert_eq!(sent.len(), before + 1);
+    assert_eq!(
+        sent.last().expect("mail").subject,
+        "You already have an account"
+    );
+    assert!(
+        !sent.last().expect("mail").body.contains("#t="),
+        "no link in the notice"
+    );
+    // Vega was not reserved.
+    f.accounts
+        .sign_up("Vega", "vega@example.org", PW)
+        .expect("Vega is still free");
+}
+
+#[test]
+fn adding_a_name_another_account_holds_is_refused() {
+    let f = fixture();
+    let a = f.member("Nova", "nova@example.org");
+    f.member("Vega", "vega@example.org");
+    assert_eq!(
+        f.accounts.add_name(&a.token, "VEGA").err(),
+        Some(Error::NameTaken)
+    );
+}
+
+// --- several pilot names ----------------------------------------------------------------------
+
+#[test]
+fn an_account_holds_several_names_and_signs_in_with_any_of_them() {
+    let f = fixture();
+    let s = f.member("Nova", "nova@example.org");
+    f.clock.advance(1);
+    let acct = f.accounts.add_name(&s.token, "Nova Two").expect("add");
+    assert_eq!(
+        acct.names
+            .iter()
+            .map(|n| n.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Nova", "Nova Two"]
+    );
+    for login in ["Nova", "nova two", "nova@example.org"] {
+        assert_eq!(
+            f.accounts.sign_in(login, PW).expect(login).account.id,
+            acct.id
+        );
+    }
+    // Adding a name the account already holds changes nothing.
+    assert_eq!(
+        f.accounts
+            .add_name(&s.token, "NOVA TWO")
+            .expect("again")
+            .names
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn an_account_holds_at_most_the_limit() {
+    let f = fixture();
+    let s = f.member("Pilot0", "p@example.org");
+    for i in 1..NAMES_PER_ACCOUNT {
+        f.accounts
+            .add_name(&s.token, &format!("Pilot{i}"))
+            .expect("add");
+    }
+    assert_eq!(
+        f.accounts.add_name(&s.token, "OneMore").err(),
+        Some(Error::NameLimit)
+    );
+}
+
+#[test]
+fn a_released_name_is_held_for_its_old_account_then_freed() {
+    let f = fixture();
+    let a = f.member("Nova", "nova@example.org");
+    f.accounts.add_name(&a.token, "Comet").expect("add");
+    let b = f.member("Vega", "vega@example.org");
+
+    let acct = f.accounts.release_name(&a.token, "comet").expect("release");
+    assert_eq!(acct.names.len(), 1);
+    assert_eq!(
+        f.accounts.sign_in("Comet", PW).err(),
+        Some(Error::WrongCredentials)
+    );
+    assert_eq!(
+        f.accounts.add_name(&b.token, "Comet").err(),
+        Some(Error::NameTaken)
+    );
+
+    // The old account may take it back during the hold.
+    f.accounts.add_name(&a.token, "Comet").expect("back");
+    f.accounts.release_name(&a.token, "Comet").expect("again");
+
+    f.clock.advance(NAME_HOLD_DAYS * DAY);
+    // Sessions last 30 days; sign in again after the wait.
+    let b = f.accounts.sign_in("Vega", PW).expect("sign in");
+    f.accounts
+        .add_name(&b.token, "Comet")
+        .expect("free after the hold");
+}
+
+#[test]
+fn an_account_keeps_one_name_and_releases_only_its_own() {
+    let f = fixture();
+    let a = f.member("Nova", "nova@example.org");
+    f.member("Vega", "vega@example.org");
+    assert_eq!(
+        f.accounts.release_name(&a.token, "Nova").err(),
+        Some(Error::LastName)
+    );
+    assert_eq!(
+        f.accounts.release_name(&a.token, "Vega").err(),
+        Some(Error::NotYourName)
+    );
+}
+
+// --- sign in and sessions ---------------------------------------------------------------------
+
+#[test]
+fn wrong_or_unknown_logins_get_the_same_answer() {
+    let f = fixture();
+    f.member("Nova", "nova@example.org");
+    assert_eq!(
+        f.accounts.sign_in("Nova", "wrong password").err(),
+        Some(Error::WrongCredentials)
+    );
+    assert_eq!(
+        f.accounts.sign_in("Nobody", PW).err(),
+        Some(Error::WrongCredentials)
+    );
+    assert_eq!(
+        f.accounts.sign_in("x@example.org", PW).err(),
+        Some(Error::WrongCredentials)
+    );
+}
+
+#[test]
+fn sessions_end_on_sign_out_and_on_expiry() {
+    let f = fixture();
+    let s = f.member("Nova", "nova@example.org");
+    f.accounts.sign_out(&s.token).expect("out");
+    assert_eq!(
+        f.accounts.account_for_session(&s.token).err(),
+        Some(Error::NotSignedIn)
+    );
+    f.accounts
+        .sign_out(&s.token)
+        .expect("signing out twice is fine");
+
+    let s = f.accounts.sign_in("Nova", PW).expect("in");
+    f.clock.advance(SESSION_DAYS * DAY);
+    assert_eq!(
+        f.accounts.account_for_session(&s.token).err(),
+        Some(Error::NotSignedIn)
+    );
+}
+
+// --- password reset and change ----------------------------------------------------------------
+
+#[test]
+fn reset_sets_a_new_password_and_signs_out_everywhere() {
+    let f = fixture();
+    let old = f.member("Nova", "nova@example.org");
+    f.accounts
+        .forgot_password("nova@example.org")
+        .expect("forgot");
+    let t = f.reset_token("nova@example.org");
+    let s = f
+        .accounts
+        .reset_password(&t, "battery staple")
+        .expect("reset");
+
+    assert_eq!(
+        f.accounts.account_for_session(&old.token).err(),
+        Some(Error::NotSignedIn)
+    );
+    assert_eq!(
+        f.accounts
+            .account_for_session(&s.token)
+            .expect("new session")
+            .id,
+        s.account.id
+    );
+    assert_eq!(
+        f.accounts.sign_in("Nova", PW).err(),
+        Some(Error::WrongCredentials)
+    );
+    f.accounts
+        .sign_in("Nova", "battery staple")
+        .expect("new password");
+    assert_eq!(
+        f.accounts.reset_password(&t, "another one").err(),
+        Some(Error::InvalidToken)
+    );
+}
+
+#[test]
+fn a_reset_link_expires_and_a_bad_new_password_does_not_use_it_up() {
+    let f = fixture();
+    f.member("Nova", "nova@example.org");
+    f.accounts
+        .forgot_password("nova@example.org")
+        .expect("forgot");
+    let t = f.reset_token("nova@example.org");
+    assert!(matches!(
+        f.accounts.reset_password(&t, "short"),
+        Err(Error::InvalidPassword(_))
+    ));
+    assert!(matches!(
+        f.accounts.reset_password(&t, "NOVA"),
+        Err(Error::InvalidPassword(_))
+    ));
+    f.clock.advance(RESET_MINUTES * 60);
+    assert_eq!(
+        f.accounts.reset_password(&t, "battery staple").err(),
+        Some(Error::InvalidToken)
+    );
+}
+
+#[test]
+fn reset_confirms_an_unconfirmed_address() {
+    let f = fixture();
+    f.accounts
+        .sign_up("Nova", "nova@example.org", PW)
+        .expect("sign up");
+    f.accounts
+        .forgot_password("nova@example.org")
+        .expect("forgot");
+    let s = f
+        .accounts
+        .reset_password(&f.reset_token("nova@example.org"), "battery staple")
+        .expect("reset");
+    assert!(s.account.email_verified);
+}
+
+#[test]
+fn forgot_password_for_an_unknown_address_sends_nothing_and_says_nothing() {
+    let f = fixture();
+    f.accounts
+        .forgot_password("nobody@example.org")
+        .expect("same answer");
+    assert!(f.mail.sent().is_empty());
+    assert_eq!(
+        f.accounts.forgot_password("nope").err(),
+        Some(Error::InvalidEmail)
+    );
+}
+
+#[test]
+fn changing_the_password_keeps_this_session_and_ends_the_others() {
+    let f = fixture();
+    let here = f.member("Nova", "nova@example.org");
+    let elsewhere = f.accounts.sign_in("Nova", PW).expect("second device");
+    assert_eq!(
+        f.accounts
+            .change_password(&here.token, "wrong password", "battery staple")
+            .err(),
+        Some(Error::WrongCredentials)
+    );
+    f.accounts
+        .change_password(&here.token, PW, "battery staple")
+        .expect("change");
+    f.accounts
+        .account_for_session(&here.token)
+        .expect("still signed in here");
+    assert_eq!(
+        f.accounts.account_for_session(&elsewhere.token).err(),
+        Some(Error::NotSignedIn)
+    );
+    f.accounts
+        .sign_in("Nova", "battery staple")
+        .expect("new password");
+}
+
+#[test]
+fn a_hash_with_older_parameters_is_upgraded_at_sign_in() {
+    use argon2::{Algorithm, Argon2, Params, PasswordHasher, Version};
+    let f = fixture();
+    let s = f.member("Nova", "nova@example.org");
+    let weak = Argon2::new(
+        Algorithm::Argon2id,
+        Version::V0x13,
+        Params::new(1024, 1, 1, None).expect("p"),
+    )
+    .hash_password_with_salt(PW.as_bytes(), &[7u8; 16])
+    .expect("hash")
+    .to_string();
+    {
+        let mut db = f.accounts.db();
+        let tx = db.tx().expect("tx");
+        tx.set_password_hash(s.account.id, &weak, T0)
+            .expect("weaken");
+        tx.commit().expect("commit");
+    }
+    f.accounts
+        .sign_in("Nova", PW)
+        .expect("old hash still works");
+    let mut db = f.accounts.db();
+    let tx = db.tx().expect("tx");
+    let now = tx
+        .account(s.account.id)
+        .expect("row")
+        .expect("acct")
+        .password_hash;
+    assert!(now.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"), "{now}");
+}
+
+#[test]
+fn the_database_survives_a_restart() {
+    let dir = std::env::temp_dir().join(format!("site-accounts-restart-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("accounts.db");
+    let _ = std::fs::remove_file(&path);
+    let clock: Arc<ManualClock> = Arc::new(ManualClock::at(T0));
+    let mail = Arc::new(MemoryMailer::new());
+    {
+        let a = Accounts::open(&path, "https://example.org", clock.clone(), mail.clone())
+            .expect("open");
+        a.sign_up("Nova", "nova@example.org", PW).expect("sign up");
+        a.verify_email(
+            &mail
+                .last_token("nova@example.org", "/account/verify")
+                .expect("t"),
+        )
+        .expect("verify");
+    }
+    let a = Accounts::open(&path, "https://example.org", clock, mail).expect("reopen");
+    a.sign_in("Nova", PW).expect("still there");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// --- mail off the request path ----------------------------------------------------------------
+
+/// A mailer that, while its gate is shut, blocks every send until the gate opens.
+struct GateMailer {
+    open: std::sync::Mutex<bool>,
+    changed: std::sync::Condvar,
+    inner: MemoryMailer,
+}
+
+impl GateMailer {
+    fn set(&self, open: bool) {
+        *self.open.lock().expect("gate") = open;
+        self.changed.notify_all();
+    }
+}
+
+impl Mailer for GateMailer {
+    fn send(&self, mail: Mail) -> Result<(), Error> {
+        let mut open = self.open.lock().expect("gate");
+        while !*open {
+            open = self.changed.wait(open).expect("gate");
+        }
+        self.inner.send(mail)
+    }
+}
+
+/// Runs `f` on another thread and fails the test if it has not returned within a few seconds.
+fn returns_promptly(what: &str, f: impl FnOnce() -> Result<(), Error> + Send + 'static) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+        Ok(r) => r.unwrap_or_else(|e| panic!("{what}: {e}")),
+        Err(_) => panic!("{what} waited for the mailer"),
+    }
+}
+
+#[test]
+fn asking_for_a_link_never_waits_for_the_mail_to_go_out() {
+    let gate = Arc::new(GateMailer {
+        open: std::sync::Mutex::new(true),
+        changed: std::sync::Condvar::new(),
+        inner: MemoryMailer::new(),
+    });
+    let queue = Arc::new(QueuedMailer::new(gate.clone(), 16).expect("queue"));
+    let clock = Arc::new(ManualClock::at(T0));
+    let accounts = Arc::new(
+        Accounts::in_memory("https://example.org", clock, queue.clone()).expect("accounts"),
+    );
+    accounts
+        .sign_up("Nova", "nova@example.org", PW)
+        .expect("sign up");
+
+    // The mail program hangs. Every flow that sends an email to a registered address still
+    // answers at once, as it does for an unknown address.
+    gate.set(false);
+    let a = accounts.clone();
+    returns_promptly("forgot password", move || {
+        a.forgot_password("nova@example.org")
+    });
+    let a = accounts.clone();
+    returns_promptly("resend the link", move || {
+        a.resend_verification("nova@example.org")
+    });
+    let a = accounts.clone();
+    returns_promptly("sign up again", move || {
+        a.sign_up("Vega", "nova@example.org", PW)
+    });
+    let a = accounts.clone();
+    returns_promptly("unknown address", move || {
+        a.forgot_password("nobody@example.org")
+    });
+
+    // Once the mail program moves again, every email goes out, in order.
+    gate.set(true);
+    queue.close();
+    let subjects: Vec<String> = gate
+        .inner
+        .sent()
+        .into_iter()
+        .map(|m| {
+            assert_eq!(m.to, "nova@example.org");
+            m.subject
+        })
+        .collect();
+    assert_eq!(subjects.len(), 4, "{subjects:?}");
+    assert!(
+        gate.inner
+            .last_token("nova@example.org", "/account/reset")
+            .is_some()
+    );
+
+    // A closed queue refuses rather than waits.
+    assert_eq!(
+        queue.send(Mail {
+            to: "nova@example.org".into(),
+            subject: "late".into(),
+            body: String::new(),
+        }),
+        Err(Error::Internal)
+    );
+}
+
+#[test]
+fn a_full_queue_drops_rather_than_waits() {
+    let gate = Arc::new(GateMailer {
+        open: std::sync::Mutex::new(false),
+        changed: std::sync::Condvar::new(),
+        inner: MemoryMailer::new(),
+    });
+    let queue = QueuedMailer::new(gate.clone(), 1).expect("queue");
+    let mail = || Mail {
+        to: "nova@example.org".into(),
+        subject: "s".into(),
+        body: String::new(),
+    };
+    // One email is held by the blocked thread, one waits in the queue; after that the queue may
+    // be full, and a full queue answers at once.
+    let mut refused = 0;
+    for _ in 0..4 {
+        if queue.send(mail()).is_err() {
+            refused += 1;
+        }
+    }
+    assert!(refused >= 2, "refused {refused}");
+    gate.set(true);
+    queue.close();
+    assert!(gate.inner.sent().len() <= 2);
+}
