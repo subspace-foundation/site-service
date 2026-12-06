@@ -64,9 +64,14 @@ Times are Unix seconds.
 
 The confirmation and reset emails link to pages on the site, with the token after `#`:
 
-- `/account/verify#t=<token>`: the page posts `{token}` to `/api/accounts/verify`;
-- `/account/reset#t=<token>`: the page asks for a new password and posts `{token, password}` to
+- `/sign-up/confirm/#t=<token>`: the page posts `{token}` to `/api/accounts/verify`;
+- `/sign-in/reset/#t=<token>`: the page asks for a new password and posts `{token, password}` to
   `/api/password/reset`.
+
+The notice sent when someone signs up with an address that already has an account links the sign-in
+page `/sign-in/` and the reset request page `/sign-in/forgot/`. The paths are top-level, not under
+`/account/`, because a hosting site may already serve other pages there. They are constants in
+`site-accounts` (`mail::CONFIRM_PATH`, `RESET_PATH`, `SIGN_IN_PATH`, `FORGOT_PATH`).
 
 The token never appears in a request line, so it never reaches a server log or a `Referer`.
 

@@ -11,6 +11,18 @@ use std::thread::JoinHandle;
 
 use crate::error::Error;
 
+// The site's pages the emails link to (the Hub's account pages). They are top-level, not under
+// `/account/`, because a hosting site may already serve other pages there.
+
+/// The page that confirms an address; the link adds `#t=<token>`.
+pub const CONFIRM_PATH: &str = "/sign-up/confirm/";
+/// The page that sets a new password; the link adds `#t=<token>`.
+pub const RESET_PATH: &str = "/sign-in/reset/";
+/// The sign-in page.
+pub const SIGN_IN_PATH: &str = "/sign-in/";
+/// The page that asks for a reset link.
+pub const FORGOT_PATH: &str = "/sign-in/forgot/";
+
 /// One email.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mail {
@@ -46,7 +58,7 @@ impl MemoryMailer {
     }
 
     /// The token in the last link sent to `to` whose path is `path` (for example
-    /// `/account/verify`), if any.
+    /// [`CONFIRM_PATH`]), if any.
     pub fn last_token(&self, to: &str, path: &str) -> Option<String> {
         let marker = format!("{path}#t=");
         self.sent()
@@ -159,7 +171,7 @@ impl Letters {
                 "You signed up for a SubSpace Foundation account with the pilot name {name}.\n\
                  \n\
                  Confirm this email address to finish:\n\
-                 {origin}/account/verify#t={token}\n\
+                 {origin}{CONFIRM_PATH}#t={token}\n\
                  \n\
                  The link works once and expires in {hours} hours. If you did not sign up, \
                  ignore this email; the account is removed if it is not confirmed.\n",
@@ -178,7 +190,7 @@ impl Letters {
                  this email address.\n\
                  \n\
                  Set a new password here:\n\
-                 {origin}/account/reset#t={token}\n\
+                 {origin}{RESET_PATH}#t={token}\n\
                  \n\
                  The link works once and expires in {minutes} minutes. Setting a new password \
                  signs the account out everywhere. If you did not ask, ignore this email; your \
@@ -198,8 +210,8 @@ impl Letters {
                 "Someone tried to sign up for SubSpace Foundation with this email address, \
                  which already has an account. No new account was made.\n\
                  \n\
-                 If it was you, sign in at {origin}/account/sign-in, or reset your password at \
-                 {origin}/account/forgot.\n\
+                 If it was you, sign in at {origin}{SIGN_IN_PATH}, or reset your password at \
+                 {origin}{FORGOT_PATH}.\n\
                  \n\
                  If it was not you, you need do nothing.\n",
                 origin = self.origin
