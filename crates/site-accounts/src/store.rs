@@ -1,0 +1,545 @@
+//! SQLite storage for accounts, pilot names, single-use tokens and sessions.
+//!
+//! The schema is versioned with `PRAGMA user_version`; [`Store::open`] brings an older database up
+//! to [`SCHEMA_VERSION`] in one transaction per step and refuses a newer one. Times are Unix
+//! seconds. Tokens and sessions are stored as the SHA-256 of their text (see [`crate::secret`]).
+
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use crate::error::Error;
+
+/// The schema version this build writes.
+///
+/// - 1: `accounts`, `pilot_names`, `tokens`, `sessions`.
+pub const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA_1: &str = "
+CREATE TABLE accounts (
+    id                  INTEGER PRIMARY KEY,
+    email               TEXT NOT NULL,
+    email_key           TEXT NOT NULL UNIQUE,
+    email_verified_at   INTEGER,
+    password_hash       TEXT NOT NULL,
+    created_at          INTEGER NOT NULL,
+    password_changed_at INTEGER NOT NULL
+);
+CREATE INDEX accounts_unverified ON accounts(created_at) WHERE email_verified_at IS NULL;
+
+-- One row per pilot name ever held and not yet free. A released name keeps its row (with
+-- released_at) for a while, so nobody else can take it at once and pass as its old holder.
+CREATE TABLE pilot_names (
+    name_key    TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    created_at  INTEGER NOT NULL,
+    released_at INTEGER
+);
+CREATE INDEX pilot_names_account ON pilot_names(account_id);
+
+-- Email links. email_key is the address the link was sent to: a link only works while the
+-- account still has that address.
+CREATE TABLE tokens (
+    hash       BLOB PRIMARY KEY,
+    purpose    TEXT NOT NULL CHECK (purpose IN ('verify', 'reset')),
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    email_key  TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX tokens_account ON tokens(account_id);
+
+CREATE TABLE sessions (
+    hash       BLOB PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX sessions_account ON sessions(account_id);
+";
+
+/// What a token is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// Confirms the account's email address.
+    Verify,
+    /// Sets a new password.
+    Reset,
+}
+
+impl Purpose {
+    fn as_str(self) -> &'static str {
+        match self {
+            Purpose::Verify => "verify",
+            Purpose::Reset => "reset",
+        }
+    }
+}
+
+/// An account row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountRow {
+    /// Account id.
+    pub id: i64,
+    /// Email address as given.
+    pub email: String,
+    /// When the address was confirmed.
+    pub email_verified_at: Option<i64>,
+    /// Argon2id PHC string.
+    pub password_hash: String,
+    /// When the account was made.
+    pub created_at: i64,
+}
+
+/// A pilot name an account holds.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PilotName {
+    /// The name as chosen.
+    pub name: String,
+    /// When the account took it.
+    pub created_at: i64,
+}
+
+/// Who holds a pilot name now, if anyone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameHolder {
+    /// Nobody: the name is free.
+    Free,
+    /// An account holds it.
+    Held(i64),
+    /// An account gave it up at `released_at` and still has first claim on it.
+    Released {
+        /// The account that gave it up.
+        account_id: i64,
+        /// When.
+        released_at: i64,
+    },
+}
+
+/// The database.
+pub struct Store {
+    db: Connection,
+}
+
+const ACCOUNT_COLS: &str = "id, email, email_verified_at, password_hash, created_at";
+
+fn account_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AccountRow> {
+    Ok(AccountRow {
+        id: r.get(0)?,
+        email: r.get(1)?,
+        email_verified_at: r.get(2)?,
+        password_hash: r.get(3)?,
+        created_at: r.get(4)?,
+    })
+}
+
+impl Store {
+    /// Opens (or creates) the database at `path` and migrates it.
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        Self::init(Connection::open(path)?)
+    }
+
+    /// A database in memory, for tests.
+    pub fn in_memory() -> Result<Self, Error> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(db: Connection) -> Result<Self, Error> {
+        db.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;",
+        )?;
+        let mut store = Self { db };
+        store.migrate()?;
+        Ok(store)
+    }
+
+    fn migrate(&mut self) -> Result<(), Error> {
+        let version: i64 = self.db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > SCHEMA_VERSION {
+            tracing::error!(
+                target: "accounts",
+                "the database is schema {version}, newer than this build's {SCHEMA_VERSION}; \
+                 refusing to open it"
+            );
+            return Err(Error::Internal);
+        }
+        if version < 1 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_1)?;
+            tx.execute_batch("PRAGMA user_version = 1")?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Starts a transaction. Every multi-step change goes through one.
+    pub fn tx(&mut self) -> Result<Tx<'_>, Error> {
+        Ok(Tx(self.db.transaction()?))
+    }
+}
+
+/// A transaction on the store. Dropped without [`commit`](Tx::commit), it rolls back.
+pub struct Tx<'a>(Transaction<'a>);
+
+impl Tx<'_> {
+    /// Commits.
+    pub fn commit(self) -> Result<(), Error> {
+        Ok(self.0.commit()?)
+    }
+
+    /// The account with this email address (any case).
+    pub fn account_by_email_key(&self, email_key: &str) -> Result<Option<AccountRow>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                &format!("SELECT {ACCOUNT_COLS} FROM accounts WHERE email_key = ?1"),
+                params![email_key],
+                account_row,
+            )
+            .optional()?)
+    }
+
+    /// The account with this id.
+    pub fn account(&self, id: i64) -> Result<Option<AccountRow>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                &format!("SELECT {ACCOUNT_COLS} FROM accounts WHERE id = ?1"),
+                params![id],
+                account_row,
+            )
+            .optional()?)
+    }
+
+    /// The account that holds this pilot name now (not one that released it).
+    pub fn account_by_name_key(&self, name_key: &str) -> Result<Option<AccountRow>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT a.id, a.email, a.email_verified_at, a.password_hash, a.created_at
+                 FROM accounts a JOIN pilot_names n ON n.account_id = a.id
+                 WHERE n.name_key = ?1 AND n.released_at IS NULL",
+                params![name_key],
+                account_row,
+            )
+            .optional()?)
+    }
+
+    /// Makes an account. The caller has checked the address is free.
+    pub fn insert_account(
+        &self,
+        email: &str,
+        email_key: &str,
+        password_hash: &str,
+        now: i64,
+    ) -> Result<i64, Error> {
+        self.0.execute(
+            "INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![email, email_key, password_hash, now],
+        )?;
+        Ok(self.0.last_insert_rowid())
+    }
+
+    /// Marks the account's address as confirmed (if it was not already).
+    pub fn mark_verified(&self, account_id: i64, now: i64) -> Result<(), Error> {
+        self.0.execute(
+            "UPDATE accounts SET email_verified_at = ?2
+             WHERE id = ?1 AND email_verified_at IS NULL",
+            params![account_id, now],
+        )?;
+        Ok(())
+    }
+
+    /// Replaces the password hash.
+    pub fn set_password_hash(&self, account_id: i64, hash: &str, now: i64) -> Result<(), Error> {
+        self.0.execute(
+            "UPDATE accounts SET password_hash = ?2, password_changed_at = ?3 WHERE id = ?1",
+            params![account_id, hash, now],
+        )?;
+        Ok(())
+    }
+
+    /// Replaces the password hash only if it is still `old` (a re-hash after sign-in must never
+    /// undo a password change that happened in between).
+    pub fn upgrade_password_hash(
+        &self,
+        account_id: i64,
+        old: &str,
+        new: &str,
+    ) -> Result<(), Error> {
+        self.0.execute(
+            "UPDATE accounts SET password_hash = ?3 WHERE id = ?1 AND password_hash = ?2",
+            params![account_id, old, new],
+        )?;
+        Ok(())
+    }
+
+    /// Who holds a pilot name.
+    pub fn name_holder(&self, name_key: &str) -> Result<NameHolder, Error> {
+        let row: Option<(i64, Option<i64>)> = self
+            .0
+            .query_row(
+                "SELECT account_id, released_at FROM pilot_names WHERE name_key = ?1",
+                params![name_key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(match row {
+            None => NameHolder::Free,
+            Some((id, None)) => NameHolder::Held(id),
+            Some((account_id, Some(released_at))) => NameHolder::Released {
+                account_id,
+                released_at,
+            },
+        })
+    }
+
+    /// Gives a pilot name to an account, replacing any released row for it. The caller has
+    /// checked the name may be taken.
+    pub fn put_name(
+        &self,
+        account_id: i64,
+        name: &str,
+        name_key: &str,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.0.execute(
+            "INSERT INTO pilot_names (name_key, name, account_id, created_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(name_key) DO UPDATE SET
+                name = excluded.name, account_id = excluded.account_id,
+                created_at = excluded.created_at, released_at = NULL",
+            params![name_key, name, account_id, now],
+        )?;
+        Ok(())
+    }
+
+    /// Marks a held name as released.
+    pub fn release_name(&self, account_id: i64, name_key: &str, now: i64) -> Result<bool, Error> {
+        Ok(self.0.execute(
+            "UPDATE pilot_names SET released_at = ?3
+             WHERE name_key = ?2 AND account_id = ?1 AND released_at IS NULL",
+            params![account_id, name_key, now],
+        )? == 1)
+    }
+
+    /// The names an account holds now, oldest first.
+    pub fn names(&self, account_id: i64) -> Result<Vec<PilotName>, Error> {
+        let mut st = self.0.prepare(
+            "SELECT name, created_at FROM pilot_names
+             WHERE account_id = ?1 AND released_at IS NULL ORDER BY created_at, rowid",
+        )?;
+        let rows = st.query_map(params![account_id], |r| {
+            Ok(PilotName {
+                name: r.get(0)?,
+                created_at: r.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Stores a token.
+    pub fn insert_token(
+        &self,
+        hash: &[u8; 32],
+        purpose: Purpose,
+        account_id: i64,
+        email_key: &str,
+        now: i64,
+        expires_at: i64,
+    ) -> Result<(), Error> {
+        self.0.execute(
+            "INSERT INTO tokens (hash, purpose, account_id, email_key, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                &hash[..],
+                purpose.as_str(),
+                account_id,
+                email_key,
+                now,
+                expires_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Uses a token up: deletes it and returns its account, if it was for `purpose`, has not
+    /// expired, and the account still has the address it was sent to.
+    pub fn take_token(
+        &self,
+        hash: &[u8; 32],
+        purpose: Purpose,
+        now: i64,
+    ) -> Result<Option<i64>, Error> {
+        let row: Option<(i64, i64, bool)> = self
+            .0
+            .query_row(
+                "SELECT t.account_id, t.expires_at, t.email_key = a.email_key
+                 FROM tokens t JOIN accounts a ON a.id = t.account_id
+                 WHERE t.hash = ?1 AND t.purpose = ?2",
+                params![&hash[..], purpose.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((account_id, expires_at, same_address)) = row else {
+            return Ok(None);
+        };
+        self.0
+            .execute("DELETE FROM tokens WHERE hash = ?1", params![&hash[..]])?;
+        Ok((expires_at > now && same_address).then_some(account_id))
+    }
+
+    /// The account a live token is for, without using it up.
+    pub fn peek_token(
+        &self,
+        hash: &[u8; 32],
+        purpose: Purpose,
+        now: i64,
+    ) -> Result<Option<i64>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT t.account_id FROM tokens t JOIN accounts a ON a.id = t.account_id
+                 WHERE t.hash = ?1 AND t.purpose = ?2 AND t.expires_at > ?3
+                   AND t.email_key = a.email_key",
+                params![&hash[..], purpose.as_str(), now],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Deletes an account's tokens for one purpose.
+    pub fn delete_tokens(&self, account_id: i64, purpose: Purpose) -> Result<(), Error> {
+        self.0.execute(
+            "DELETE FROM tokens WHERE account_id = ?1 AND purpose = ?2",
+            params![account_id, purpose.as_str()],
+        )?;
+        Ok(())
+    }
+
+    /// Stores a session.
+    pub fn insert_session(
+        &self,
+        hash: &[u8; 32],
+        account_id: i64,
+        now: i64,
+        expires_at: i64,
+    ) -> Result<(), Error> {
+        self.0.execute(
+            "INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)",
+            params![&hash[..], account_id, now, expires_at],
+        )?;
+        Ok(())
+    }
+
+    /// The account a live session belongs to.
+    pub fn session_account(&self, hash: &[u8; 32], now: i64) -> Result<Option<i64>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT account_id FROM sessions WHERE hash = ?1 AND expires_at > ?2",
+                params![&hash[..], now],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Ends one session.
+    pub fn delete_session(&self, hash: &[u8; 32]) -> Result<(), Error> {
+        self.0
+            .execute("DELETE FROM sessions WHERE hash = ?1", params![&hash[..]])?;
+        Ok(())
+    }
+
+    /// Ends every session of an account except `keep`.
+    pub fn delete_sessions(&self, account_id: i64, keep: Option<&[u8; 32]>) -> Result<(), Error> {
+        let keep: &[u8] = keep.map_or(&[], |k| &k[..]);
+        self.0.execute(
+            "DELETE FROM sessions WHERE account_id = ?1 AND hash != ?2",
+            params![account_id, keep],
+        )?;
+        Ok(())
+    }
+
+    /// Housekeeping: deletes accounts never confirmed and made before `unverified_before` (which
+    /// frees their names), released names held since before `released_before`, and expired
+    /// tokens and sessions. Returns how many accounts were deleted.
+    pub fn tidy(
+        &self,
+        now: i64,
+        unverified_before: i64,
+        released_before: i64,
+    ) -> Result<usize, Error> {
+        let accounts = self.0.execute(
+            "DELETE FROM accounts WHERE email_verified_at IS NULL AND created_at < ?1",
+            params![unverified_before],
+        )?;
+        self.0.execute(
+            "DELETE FROM pilot_names WHERE released_at IS NOT NULL AND released_at < ?1",
+            params![released_before],
+        )?;
+        self.0
+            .execute("DELETE FROM tokens WHERE expires_at <= ?1", params![now])?;
+        self.0
+            .execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now])?;
+        Ok(accounts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_database_is_at_the_current_schema() {
+        let s = Store::in_memory().expect("open");
+        let v: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("v");
+        assert_eq!(v, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn a_newer_database_is_refused() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("newer.db");
+        let _ = std::fs::remove_file(&path);
+        {
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch("PRAGMA user_version = 99").expect("bump");
+        }
+        assert!(Store::open(&path).is_err());
+        // An existing current database opens again.
+        let path2 = dir.join("current.db");
+        let _ = std::fs::remove_file(&path2);
+        drop(Store::open(&path2).expect("first"));
+        assert!(Store::open(&path2).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_an_account_frees_its_names_tokens_and_sessions() {
+        let mut s = Store::in_memory().expect("open");
+        let tx = s.tx().expect("tx");
+        let id = tx
+            .insert_account("a@example.org", "a@example.org", "h", 0)
+            .expect("acct");
+        tx.put_name(id, "Nova", "nova", 0).expect("name");
+        tx.insert_token(&[1; 32], Purpose::Verify, id, "a@example.org", 0, 10)
+            .expect("tok");
+        tx.insert_session(&[2; 32], id, 0, 10).expect("sess");
+        assert_eq!(tx.tidy(5, 1, 0).expect("tidy"), 1);
+        assert_eq!(tx.name_holder("nova").expect("holder"), NameHolder::Free);
+        assert_eq!(tx.session_account(&[2; 32], 5).expect("s"), None);
+        assert_eq!(
+            tx.take_token(&[1; 32], Purpose::Verify, 5).expect("t"),
+            None
+        );
+    }
+}

@@ -1,2 +1,40 @@
 # site-service
-SubSpace Foundation site service: accounts, zone links and My zones for subspacefoundation.com
+
+The SubSpace Foundation site service: the JSON API behind the Hub's account pages, and later
+"My zones", the zone link and the central biller. Rust, one program, one SQLite database. It runs
+on loopback behind a reverse proxy that serves the static site on the same origin.
+
+**State:** the first slice, Foundation accounts. See [`docs/api.md`](docs/api.md) for the API and
+[`docs/design/`](docs/design) for how it is built and what comes next.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `crates/site-accounts` | Accounts: the rules for pilot names, emails and passwords; Argon2id hashes; single-use links; sessions; SQLite storage. No HTTP. |
+| `crates/site-service` | The program: settings, the HTTP API (axum), rate limits, mail delivery. |
+| `docs/api.md` | The HTTP API. |
+| `docs/design/accounts.md` | The account model and its security decisions. |
+| `docs/design/central-biller.md` | How the central biller will use these accounts (designed, not built). |
+| `docs/design/zone-link.md` | How the zone link will attach to them (designed, not built). |
+| `deploy/RUNBOOK.md` | How to host your own copy. |
+
+## Building and testing
+
+```bash
+cargo test --workspace
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo deny check
+```
+
+Run it locally (plain HTTP, emails written to a folder):
+
+```bash
+SITE_DATABASE=:memory: SITE_PUBLIC_ORIGIN=http://localhost:8480 SITE_COOKIE_SECURE=0 \
+SITE_MAIL=outbox:./outbox SITE_MAIL_FROM=site@localhost cargo run
+```
+
+## Licence
+
+GPL-2.0-or-later, like the Open SubSpace server. See `LICENSE`.

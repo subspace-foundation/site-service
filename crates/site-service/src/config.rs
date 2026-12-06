@@ -1,0 +1,164 @@
+//! Settings, read from the environment. See `deploy/RUNBOOK.md` for each one.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+/// Where account emails go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MailSetting {
+    /// Through the host's `sendmail` program at this path.
+    Sendmail(PathBuf),
+    /// Into files in this folder.
+    Outbox(PathBuf),
+    /// Logged and dropped.
+    Log,
+}
+
+/// The service's settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    /// Address to listen on (`SITE_LISTEN`, default `127.0.0.1:8480`).
+    pub listen: SocketAddr,
+    /// SQLite database file (`SITE_DATABASE`), or `None` for an in-memory one (`:memory:`).
+    pub database: Option<PathBuf>,
+    /// The site's public origin, for links in emails and the `Origin` check
+    /// (`SITE_PUBLIC_ORIGIN`, for example `https://example.org`).
+    pub public_origin: String,
+    /// Where emails go (`SITE_MAIL`: `sendmail[:<path>]`, `outbox:<dir>` or `log`).
+    pub mail: MailSetting,
+    /// Sender address (`SITE_MAIL_FROM`); required unless `SITE_MAIL=log`.
+    pub mail_from: String,
+    /// Take the client's address from the last `X-Forwarded-For` entry (`SITE_TRUST_PROXY=1`).
+    /// Only when a reverse proxy on the same host sets that header.
+    pub trust_proxy: bool,
+    /// Mark the session cookie `Secure` and give it the `__Host-` prefix
+    /// (`SITE_COOKIE_SECURE`, default `1`). Turn off only for plain-HTTP local development.
+    pub cookie_secure: bool,
+}
+
+impl Config {
+    /// Reads the settings from `get` (the environment, or a map in tests).
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let flag = |key: &str, default: bool| -> Result<bool, String> {
+            match get(key).as_deref() {
+                None | Some("") => Ok(default),
+                Some("1" | "true" | "yes") => Ok(true),
+                Some("0" | "false" | "no") => Ok(false),
+                Some(v) => Err(format!("{key} must be 1 or 0, not {v:?}")),
+            }
+        };
+        let listen = get("SITE_LISTEN")
+            .unwrap_or_else(|| "127.0.0.1:8480".into())
+            .parse()
+            .map_err(|e| format!("SITE_LISTEN: {e}"))?;
+        let database = match get("SITE_DATABASE").as_deref() {
+            None | Some("") => {
+                return Err("SITE_DATABASE is required (a file path, or :memory:)".into());
+            }
+            Some(":memory:") => None,
+            Some(p) => Some(PathBuf::from(p)),
+        };
+        let public_origin = get("SITE_PUBLIC_ORIGIN")
+            .ok_or("SITE_PUBLIC_ORIGIN is required, for example https://example.org")?
+            .trim_end_matches('/')
+            .to_owned();
+        let scheme_ok =
+            public_origin.starts_with("https://") || public_origin.starts_with("http://");
+        let rest = public_origin.split_once("://").map_or("", |(_, r)| r);
+        if !scheme_ok || rest.is_empty() || rest.contains('/') {
+            return Err(format!(
+                "SITE_PUBLIC_ORIGIN must be a scheme and host only, like https://example.org, not {public_origin:?}"
+            ));
+        }
+        let mail = match get("SITE_MAIL").as_deref() {
+            None | Some("") | Some("log") => MailSetting::Log,
+            Some("sendmail") => MailSetting::Sendmail("/usr/sbin/sendmail".into()),
+            Some(v) if v.starts_with("sendmail:") => {
+                MailSetting::Sendmail(v["sendmail:".len()..].into())
+            }
+            Some(v) if v.starts_with("outbox:") => MailSetting::Outbox(v["outbox:".len()..].into()),
+            Some(v) => {
+                return Err(format!(
+                    "SITE_MAIL must be sendmail[:<path>], outbox:<dir> or log, not {v:?}"
+                ));
+            }
+        };
+        let mail_from = get("SITE_MAIL_FROM").unwrap_or_default();
+        if mail != MailSetting::Log && site_accounts::rules::email(&mail_from).is_err() {
+            return Err("SITE_MAIL_FROM must be an email address when mail is sent".into());
+        }
+        Ok(Self {
+            listen,
+            database,
+            public_origin,
+            mail,
+            mail_from,
+            trust_proxy: flag("SITE_TRUST_PROXY", false)?,
+            cookie_secure: flag("SITE_COOKIE_SECURE", true)?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn cfg(pairs: &[(&str, &str)]) -> Result<Config, String> {
+        let m: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Config::from_lookup(|k| m.get(k).cloned())
+    }
+
+    #[test]
+    fn the_minimum_is_a_database_and_an_origin() {
+        let c = cfg(&[
+            ("SITE_DATABASE", ":memory:"),
+            ("SITE_PUBLIC_ORIGIN", "https://example.org/"),
+        ])
+        .expect("ok");
+        assert_eq!(c.public_origin, "https://example.org");
+        assert_eq!(c.listen, "127.0.0.1:8480".parse().expect("addr"));
+        assert_eq!(c.mail, MailSetting::Log);
+        assert!(c.cookie_secure && !c.trust_proxy && c.database.is_none());
+    }
+
+    #[test]
+    fn bad_settings_are_refused_with_a_reason() {
+        assert!(cfg(&[("SITE_PUBLIC_ORIGIN", "https://example.org")]).is_err());
+        for origin in [
+            "example.org",
+            "https://example.org/path",
+            "ftp://example.org",
+        ] {
+            assert!(
+                cfg(&[
+                    ("SITE_DATABASE", ":memory:"),
+                    ("SITE_PUBLIC_ORIGIN", origin)
+                ])
+                .is_err(),
+                "{origin}"
+            );
+        }
+        let base = [
+            ("SITE_DATABASE", ":memory:"),
+            ("SITE_PUBLIC_ORIGIN", "https://example.org"),
+        ];
+        assert!(
+            cfg(&[base[0], base[1], ("SITE_MAIL", "sendmail")]).is_err(),
+            "needs a sender"
+        );
+        assert!(cfg(&[base[0], base[1], ("SITE_MAIL", "carrier-pigeon")]).is_err());
+        assert!(cfg(&[base[0], base[1], ("SITE_TRUST_PROXY", "maybe")]).is_err());
+        let c = cfg(&[
+            base[0],
+            base[1],
+            ("SITE_MAIL", "sendmail"),
+            ("SITE_MAIL_FROM", "site@example.org"),
+        ])
+        .expect("ok");
+        assert_eq!(c.mail, MailSetting::Sendmail("/usr/sbin/sendmail".into()));
+    }
+}

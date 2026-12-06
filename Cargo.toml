@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/site-service"]
+
+[workspace.package]
+version = "0.1.0-dev1"
+edition = "2024"
+rust-version = "1.89"
+license = "GPL-2.0-or-later"
+repository = "https://github.com/subspace-foundation/site-service"
+publish = false
+
+[workspace.dependencies]
+site-accounts = { path = "crates/site-accounts" }
+rusqlite = { version = "0.41", features = ["bundled"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
+sha2 = "0.11"
+getrandom = "0.3"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+# Argon2id at the production parameters (19 MiB, two passes) is slow unoptimised, and the tests
+# hash many passwords. Optimising just the hashing crates keeps debug builds and tests quick
+# without lowering the parameters under test (the same choice oss-server's biller makes).
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

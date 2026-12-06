@@ -1,0 +1,534 @@
+//! The SubSpace Foundation site service: the JSON API behind the Hub.
+//!
+//! This first slice serves Foundation accounts under `/api/` (see `docs/api.md`). The service
+//! listens on loopback behind a reverse proxy that terminates TLS and serves the static site on
+//! the same origin, so the API needs no CORS and the session cookie can be `__Host-` prefixed.
+
+pub mod config;
+pub mod mailers;
+pub mod ratelimit;
+
+use std::convert::Infallible;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Request, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use ratelimit::{RateLimiter, RetryAfter, Scope};
+use site_accounts::{Account, Accounts, Clock, Error, Session, rules};
+
+/// Largest request body accepted, in bytes. Every request is a few short fields.
+pub const BODY_LIMIT: usize = 16 * 1024;
+
+/// What the handlers share.
+#[derive(Clone)]
+pub struct AppState(Arc<Inner>);
+
+struct Inner {
+    accounts: Accounts,
+    limits: RateLimiter,
+    clock: Arc<dyn Clock>,
+    origin: String,
+    trust_proxy: bool,
+    cookie_secure: bool,
+}
+
+impl AppState {
+    /// Builds the state. `origin` is the site's public origin (`https://example.org`).
+    pub fn new(
+        accounts: Accounts,
+        limits: RateLimiter,
+        clock: Arc<dyn Clock>,
+        origin: &str,
+        trust_proxy: bool,
+        cookie_secure: bool,
+    ) -> Self {
+        Self(Arc::new(Inner {
+            accounts,
+            limits,
+            clock,
+            origin: origin.trim_end_matches('/').to_owned(),
+            trust_proxy,
+            cookie_secure,
+        }))
+    }
+
+    /// The account service (for housekeeping).
+    pub fn accounts(&self) -> &Accounts {
+        &self.0.accounts
+    }
+
+    fn cookie_name(&self) -> &'static str {
+        if self.0.cookie_secure {
+            "__Host-fsid"
+        } else {
+            "fsid"
+        }
+    }
+}
+
+/// The HTTP routes.
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/accounts", post(sign_up))
+        .route("/api/accounts/verify", post(verify))
+        .route("/api/accounts/verify/resend", post(resend))
+        .route("/api/sessions", post(sign_in))
+        .route("/api/sessions/current", delete(sign_out))
+        .route("/api/me", get(me))
+        .route("/api/me/names", post(add_name))
+        .route("/api/me/names/{name}", delete(release_name))
+        .route("/api/me/password", post(change_password))
+        .route("/api/password/forgot", post(forgot))
+        .route("/api/password/reset", post(reset))
+        .fallback(not_found)
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .layer(middleware::from_fn_with_state(state.clone(), guard))
+        .with_state(state)
+}
+
+// --- errors -----------------------------------------------------------------------------------
+
+/// An error answer: `{"error": {"code", "message"}}` with a fitting status.
+#[derive(Debug)]
+pub struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+    retry_after: Option<u64>,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+            retry_after: None,
+        }
+    }
+
+    fn internal() -> Self {
+        Error::Internal.into()
+    }
+
+    fn bad_request(e: JsonRejection) -> Self {
+        Self::new(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            format!("The request could not be read: {}", e.body_text()),
+        )
+    }
+}
+
+impl From<Error> for ApiError {
+    fn from(e: Error) -> Self {
+        let status = match e {
+            Error::InvalidName(_) | Error::InvalidEmail | Error::InvalidPassword(_) => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            Error::NameTaken | Error::NameLimit | Error::LastName => StatusCode::CONFLICT,
+            Error::NotYourName => StatusCode::NOT_FOUND,
+            Error::WrongCredentials | Error::NotSignedIn => StatusCode::UNAUTHORIZED,
+            Error::EmailNotVerified => StatusCode::FORBIDDEN,
+            Error::InvalidToken => StatusCode::BAD_REQUEST,
+            Error::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self::new(status, e.code(), e.to_string())
+    }
+}
+
+impl From<RetryAfter> for ApiError {
+    fn from(r: RetryAfter) -> Self {
+        let minutes = r.0.div_ceil(60);
+        let mut e = Self::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            format!(
+                "Too many tries. Try again in {minutes} minute{}.",
+                if minutes == 1 { "" } else { "s" }
+            ),
+        );
+        e.retry_after = Some(r.0);
+        e
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let mut res = (
+            self.status,
+            Json(json!({"error": {"code": self.code, "message": self.message}})),
+        )
+            .into_response();
+        if let Some(s) = self.retry_after {
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(s));
+        }
+        res
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+// --- plumbing ---------------------------------------------------------------------------------
+
+/// Runs an account call on a blocking thread (it hashes passwords and uses SQLite).
+async fn run<T: Send + 'static>(
+    st: &AppState,
+    f: impl FnOnce(&Accounts) -> Result<T, Error> + Send + 'static,
+) -> ApiResult<T> {
+    let inner = st.0.clone();
+    tokio::task::spawn_blocking(move || f(&inner.accounts))
+        .await
+        .map_err(|e| {
+            tracing::error!(target: "api", "an account call panicked: {e}");
+            ApiError::internal()
+        })?
+        .map_err(ApiError::from)
+}
+
+/// Checks every bucket first, then takes from all of them, so one refusal costs nothing.
+fn take_all(st: &AppState, keys: &[(Scope, &str)]) -> ApiResult<()> {
+    for (scope, key) in keys {
+        st.0.limits.check(*scope, key)?;
+    }
+    for (scope, key) in keys {
+        st.0.limits.take(*scope, key)?;
+    }
+    Ok(())
+}
+
+/// The client's address: the connection's peer, or (behind a trusted proxy on the same host) the
+/// last `X-Forwarded-For` entry, which is the one that proxy wrote.
+pub struct ClientIp(pub IpAddr);
+
+impl FromRequestParts<AppState> for ClientIp {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, st: &AppState) -> Result<Self, Infallible> {
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0.ip());
+        let forwarded = || {
+            parts
+                .headers
+                .get_all("x-forwarded-for")
+                .iter()
+                .next_back()?
+                .to_str()
+                .ok()?
+                .rsplit(',')
+                .next()?
+                .trim()
+                .parse::<IpAddr>()
+                .ok()
+        };
+        let ip = if st.0.trust_proxy {
+            forwarded().or(peer)
+        } else {
+            peer
+        };
+        Ok(ClientIp(ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))))
+    }
+}
+
+impl ClientIp {
+    fn key(&self) -> String {
+        ratelimit::ip_key(self.0)
+    }
+}
+
+fn session_token(st: &AppState, headers: &HeaderMap) -> Option<String> {
+    let name = st.cookie_name();
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v.to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+fn require_session(st: &AppState, headers: &HeaderMap) -> ApiResult<String> {
+    session_token(st, headers).ok_or_else(|| Error::NotSignedIn.into())
+}
+
+fn cookie(st: &AppState, value: &str, max_age: i64) -> HeaderValue {
+    let secure = if st.0.cookie_secure { "; Secure" } else { "" };
+    let c = format!(
+        "{}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
+        st.cookie_name(),
+        max_age.max(0)
+    );
+    HeaderValue::from_str(&c).expect("cookie header is ASCII")
+}
+
+#[derive(Serialize)]
+struct SessionBody {
+    account: Account,
+    expires_at: i64,
+}
+
+fn signed_in(st: &AppState, s: Session) -> Response {
+    let max_age = s.expires_at - st.0.clock.now();
+    let mut res = Json(SessionBody {
+        account: s.account,
+        expires_at: s.expires_at,
+    })
+    .into_response();
+    res.headers_mut()
+        .insert(header::SET_COOKIE, cookie(st, &s.token, max_age));
+    res
+}
+
+fn accepted() -> Response {
+    (StatusCode::ACCEPTED, Json(json!({"status": "check_email"}))).into_response()
+}
+
+/// Refuses state-changing requests from other sites, and marks every answer uncacheable.
+async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response {
+    if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        let h = req.headers();
+        let cross = match h.get(header::ORIGIN) {
+            Some(o) => o.as_bytes() != st.0.origin.as_bytes(),
+            None => h.get("sec-fetch-site").is_some_and(|v| v == "cross-site"),
+        };
+        if cross {
+            return ApiError::new(
+                StatusCode::FORBIDDEN,
+                "bad_origin",
+                "This request came from another site.",
+            )
+            .into_response();
+        }
+    }
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    res
+}
+
+async fn not_found() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "not_found", "There is nothing here.")
+}
+
+// --- handlers ---------------------------------------------------------------------------------
+
+async fn health() -> Json<serde_json::Value> {
+    Json(json!({"ok": true, "version": env!("CARGO_PKG_VERSION")}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignUpBody {
+    name: String,
+    email: String,
+    password: String,
+}
+
+async fn sign_up(
+    State(st): State<AppState>,
+    ip: ClientIp,
+    body: Result<Json<SignUpBody>, JsonRejection>,
+) -> ApiResult<Response> {
+    let Json(b) = body.map_err(ApiError::bad_request)?;
+    let ip = ip.key();
+    let email_key = rules::email_key(b.email.trim());
+    // Only sign-ups that go through (and send an email) count, so a typo costs nothing.
+    let keys = [
+        (Scope::SignUpIp, ip.as_str()),
+        (Scope::MailAddress, email_key.as_str()),
+    ];
+    for (scope, key) in &keys {
+        st.0.limits.check(*scope, key)?;
+    }
+    run(&st, move |a| a.sign_up(&b.name, &b.email, &b.password)).await?;
+    take_all(&st, &keys).ok(); // checked above; a race may let one extra through
+    Ok(accepted())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TokenBody {
+    token: String,
+}
+
+async fn verify(
+    State(st): State<AppState>,
+    ip: ClientIp,
+    body: Result<Json<TokenBody>, JsonRejection>,
+) -> ApiResult<Response> {
+    let Json(b) = body.map_err(ApiError::bad_request)?;
+    take_all(&st, &[(Scope::TokenIp, &ip.key())])?;
+    let s = run(&st, move |a| a.verify_email(&b.token)).await?;
+    Ok(signed_in(&st, s))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmailBody {
+    email: String,
+}
+
+async fn mail_request(
+    st: AppState,
+    ip: ClientIp,
+    body: Result<Json<EmailBody>, JsonRejection>,
+    f: fn(&Accounts, &str) -> Result<(), Error>,
+) -> ApiResult<Response> {
+    let Json(b) = body.map_err(ApiError::bad_request)?;
+    let email = rules::email(&b.email)?;
+    let key = rules::email_key(&email);
+    take_all(
+        &st,
+        &[(Scope::MailIp, &ip.key()), (Scope::MailAddress, &key)],
+    )?;
+    run(&st, move |a| f(a, &email)).await?;
+    Ok(accepted())
+}
+
+async fn resend(
+    State(st): State<AppState>,
+    ip: ClientIp,
+    body: Result<Json<EmailBody>, JsonRejection>,
+) -> ApiResult<Response> {
+    mail_request(st, ip, body, Accounts::resend_verification).await
+}
+
+async fn forgot(
+    State(st): State<AppState>,
+    ip: ClientIp,
+    body: Result<Json<EmailBody>, JsonRejection>,
+) -> ApiResult<Response> {
+    mail_request(st, ip, body, Accounts::forgot_password).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignInBody {
+    login: String,
+    password: String,
+}
+
+async fn sign_in(
+    State(st): State<AppState>,
+    ip: ClientIp,
+    body: Result<Json<SignInBody>, JsonRejection>,
+) -> ApiResult<Response> {
+    let Json(b) = body.map_err(ApiError::bad_request)?;
+    let login_key = b.login.trim().to_lowercase();
+    st.0.limits.check(Scope::SignInLogin, &login_key)?;
+    take_all(&st, &[(Scope::SignInIp, &ip.key())])?;
+    match run(&st, move |a| a.sign_in(&b.login, &b.password)).await {
+        Ok(s) => Ok(signed_in(&st, s)),
+        Err(e) => {
+            if e.code == Error::WrongCredentials.code() {
+                let _ = st.0.limits.take(Scope::SignInLogin, &login_key);
+            }
+            Err(e)
+        }
+    }
+}
+
+async fn sign_out(State(st): State<AppState>, headers: HeaderMap) -> ApiResult<Response> {
+    if let Some(t) = session_token(&st, &headers) {
+        run(&st, move |a| a.sign_out(&t)).await?;
+    }
+    let mut res = StatusCode::NO_CONTENT.into_response();
+    res.headers_mut()
+        .insert(header::SET_COOKIE, cookie(&st, "", 0));
+    Ok(res)
+}
+
+async fn me(State(st): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Account>> {
+    let t = require_session(&st, &headers)?;
+    Ok(Json(run(&st, move |a| a.account_for_session(&t)).await?))
+}
+
+/// Resolves the session and takes from the account's bucket.
+async fn signed_in_account(st: &AppState, headers: &HeaderMap) -> ApiResult<String> {
+    let t = require_session(st, headers)?;
+    let t2 = t.clone();
+    let acct = run(st, move |a| a.account_for_session(&t2)).await?;
+    take_all(st, &[(Scope::Account, &acct.id.to_string())])?;
+    Ok(t)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NameBody {
+    name: String,
+}
+
+async fn add_name(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<NameBody>, JsonRejection>,
+) -> ApiResult<Json<Account>> {
+    let Json(b) = body.map_err(ApiError::bad_request)?;
+    let t = signed_in_account(&st, &headers).await?;
+    Ok(Json(run(&st, move |a| a.add_name(&t, &b.name)).await?))
+}
+
+async fn release_name(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> ApiResult<Json<Account>> {
+    let t = signed_in_account(&st, &headers).await?;
+    Ok(Json(run(&st, move |a| a.release_name(&t, &name)).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangePasswordBody {
+    current: String,
+    new: String,
+}
+
+async fn change_password(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<ChangePasswordBody>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    let Json(b) = body.map_err(ApiError::bad_request)?;
+    let t = signed_in_account(&st, &headers).await?;
+    run(&st, move |a| a.change_password(&t, &b.current, &b.new)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResetBody {
+    token: String,
+    password: String,
+}
+
+async fn reset(
+    State(st): State<AppState>,
+    ip: ClientIp,
+    body: Result<Json<ResetBody>, JsonRejection>,
+) -> ApiResult<Response> {
+    let Json(b) = body.map_err(ApiError::bad_request)?;
+    take_all(&st, &[(Scope::TokenIp, &ip.key())])?;
+    let s = run(&st, move |a| a.reset_password(&b.token, &b.password)).await?;
+    Ok(signed_in(&st, s))
+}
