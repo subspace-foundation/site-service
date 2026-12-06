@@ -565,10 +565,10 @@ async fn sign_ups_are_limited_per_client_address_and_typos_are_free() {
 }
 
 #[tokio::test]
-async fn failed_sign_ins_are_limited_per_login_from_any_address() {
+async fn failed_sign_ins_are_limited_per_account_and_client_address() {
     let s = site_with(|rl| {
         rl.with_limit(
-            Scope::SignInLogin,
+            Scope::SignInAccount,
             Limit {
                 burst: 3,
                 per_secs: 900,
@@ -576,41 +576,91 @@ async fn failed_sign_ins_are_limited_per_login_from_any_address() {
         )
     });
     s.member("Nova", "nova@example.org").await;
-    for i in 0..3 {
-        let ip = format!("203.0.113.{i}");
+    let n = s.member("Vega", "vega@example.org").await;
+    let a = s
+        .send(
+            req(Method::POST, "/api/me/names")
+                .session(&n)
+                .json(json!({"name": "Vega Two"})),
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+
+    // A stranger guesses at Vega by one name, the other name and the email address: one bucket.
+    let stranger = "203.0.113.7";
+    for login in ["Vega", "vega two", "VEGA@example.org"] {
         let a = s
             .send(
                 req(Method::POST, "/api/sessions")
-                    .from(&ip)
-                    .json(json!({"login": "Nova", "password": "wrong password"})),
+                    .from(stranger)
+                    .json(json!({"login": login, "password": "wrong password"})),
             )
             .await;
-        assert_eq!(a.code(), "wrong_credentials");
+        assert_eq!(a.code(), "wrong_credentials", "{login}");
     }
-    // Even the right password waits now, from a fresh address, for this login only.
+    for login in ["Vega", "Vega Two", "vega@example.org"] {
+        let a = s
+            .send(
+                req(Method::POST, "/api/sessions")
+                    .from(stranger)
+                    .json(json!({"login": login, "password": PW})),
+            )
+            .await;
+        assert_eq!(
+            (a.status, a.code()),
+            (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            "{login}: even the right password waits, from the stranger's address"
+        );
+    }
+
+    // The owner, from their own address, is not locked out by any of it.
     let a = s
         .send(
             req(Method::POST, "/api/sessions")
-                .from("203.0.113.99")
-                .json(json!({"login": "NOVA", "password": PW})),
+                .from("198.51.100.20")
+                .json(json!({"login": "Vega", "password": PW})),
         )
         .await;
-    assert_eq!(
-        (a.status, a.code()),
-        (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
-    );
-    s.member("Vega", "vega@example.org").await;
+    assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+
+    // And the stranger's address is held back for Vega only.
     let a = s
-        .send(req(Method::POST, "/api/sessions").json(json!({"login": "Vega", "password": PW})))
+        .send(
+            req(Method::POST, "/api/sessions")
+                .from(stranger)
+                .json(json!({"login": "Nova", "password": PW})),
+        )
         .await;
-    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+}
+
+#[tokio::test]
+async fn failed_sign_ins_at_unknown_logins_are_limited_too() {
+    let s = site_with(|rl| {
+        rl.with_limit(
+            Scope::SignInAccount,
+            Limit {
+                burst: 2,
+                per_secs: 900,
+            },
+        )
+    });
+    for want in ["wrong_credentials", "wrong_credentials", "rate_limited"] {
+        let a = s
+            .send(
+                req(Method::POST, "/api/sessions")
+                    .json(json!({"login": "Nobody", "password": "wrong password"})),
+            )
+            .await;
+        assert_eq!(a.code(), want);
+    }
 }
 
 #[tokio::test]
 async fn successful_sign_ins_do_not_lock_a_login() {
     let s = site_with(|rl| {
         rl.with_limit(
-            Scope::SignInLogin,
+            Scope::SignInAccount,
             Limit {
                 burst: 2,
                 per_secs: 900,

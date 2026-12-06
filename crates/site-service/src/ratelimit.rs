@@ -1,10 +1,15 @@
 //! Rate limits: token buckets in memory, keyed by what is being protected.
 //!
-//! Every account action that sends email, checks a password or tries a token is limited twice:
-//! by the client's address (so one machine cannot sweep many accounts) and, where there is one, by
-//! the account or address it is aimed at (so many machines cannot hammer one). Sign-in failures
-//! count against the login; successes do not, so nobody can lock a pilot out by failing on purpose
-//! faster than the pilot signs in.
+//! Every account action that sends email, checks a password or tries a token is limited by the
+//! client's address (so one machine cannot sweep many accounts) and, where there is one, by the
+//! address it is aimed at (so many machines cannot flood one inbox).
+//!
+//! Failed sign-ins are counted per account *and* client address: all of an account's logins (any
+//! pilot name, or the email address) share one bucket, but each client address has its own. Ten
+//! wrong passwords from a stranger's machine therefore stop that machine guessing at the account,
+//! and never stop its owner signing in from theirs. Successes do not count. Guessing from many
+//! machines at once is held back by the per-address sign-in limit on each of them and by the cost
+//! of every password check.
 //!
 //! IPv6 clients are keyed by their /64, the block a single household or server usually gets.
 //! Buckets live in memory only; a restart forgives everyone, which is acceptable for limits this
@@ -23,8 +28,8 @@ pub enum Scope {
     SignUpIp,
     /// Sign-in attempts from one client address.
     SignInIp,
-    /// Failed sign-ins for one login (pilot name or email).
-    SignInLogin,
+    /// Failed sign-ins at one account (by any of its logins) from one client address.
+    SignInAccount,
     /// Emails asked for ("resend the link", "forgot password") from one client address.
     MailIp,
     /// Emails asked for, to one address.
@@ -51,7 +56,7 @@ impl Scope {
         match self {
             Scope::SignUpIp => l(5, 3600),
             Scope::SignInIp => l(20, 900),
-            Scope::SignInLogin => l(10, 900),
+            Scope::SignInAccount => l(10, 900),
             Scope::MailIp => l(10, 3600),
             Scope::MailAddress => l(3, 3600),
             Scope::TokenIp => l(20, 900),
@@ -194,17 +199,17 @@ mod tests {
     fn check_does_not_take() {
         let clock = Arc::new(ManualClock::at(0));
         let rl = RateLimiter::new(clock).with_limit(
-            Scope::SignInLogin,
+            Scope::SignInAccount,
             Limit {
                 burst: 1,
                 per_secs: 60,
             },
         );
         for _ in 0..5 {
-            rl.check(Scope::SignInLogin, "nova").expect("check only");
+            rl.check(Scope::SignInAccount, "nova").expect("check only");
         }
-        rl.take(Scope::SignInLogin, "nova").expect("take");
-        assert_eq!(rl.check(Scope::SignInLogin, "nova"), Err(RetryAfter(60)));
+        rl.take(Scope::SignInAccount, "nova").expect("take");
+        assert_eq!(rl.check(Scope::SignInAccount, "nova"), Err(RetryAfter(60)));
     }
 
     #[test]

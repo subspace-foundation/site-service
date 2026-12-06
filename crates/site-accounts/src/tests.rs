@@ -536,3 +536,134 @@ fn the_database_survives_a_restart() {
     a.sign_in("Nova", PW).expect("still there");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// --- mail off the request path ----------------------------------------------------------------
+
+/// A mailer that, while its gate is shut, blocks every send until the gate opens.
+struct GateMailer {
+    open: std::sync::Mutex<bool>,
+    changed: std::sync::Condvar,
+    inner: MemoryMailer,
+}
+
+impl GateMailer {
+    fn set(&self, open: bool) {
+        *self.open.lock().expect("gate") = open;
+        self.changed.notify_all();
+    }
+}
+
+impl Mailer for GateMailer {
+    fn send(&self, mail: Mail) -> Result<(), Error> {
+        let mut open = self.open.lock().expect("gate");
+        while !*open {
+            open = self.changed.wait(open).expect("gate");
+        }
+        self.inner.send(mail)
+    }
+}
+
+/// Runs `f` on another thread and fails the test if it has not returned within a few seconds.
+fn returns_promptly(what: &str, f: impl FnOnce() -> Result<(), Error> + Send + 'static) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+        Ok(r) => r.unwrap_or_else(|e| panic!("{what}: {e}")),
+        Err(_) => panic!("{what} waited for the mailer"),
+    }
+}
+
+#[test]
+fn asking_for_a_link_never_waits_for_the_mail_to_go_out() {
+    let gate = Arc::new(GateMailer {
+        open: std::sync::Mutex::new(true),
+        changed: std::sync::Condvar::new(),
+        inner: MemoryMailer::new(),
+    });
+    let queue = Arc::new(QueuedMailer::new(gate.clone(), 16).expect("queue"));
+    let clock = Arc::new(ManualClock::at(T0));
+    let accounts = Arc::new(
+        Accounts::in_memory("https://example.org", clock, queue.clone()).expect("accounts"),
+    );
+    accounts
+        .sign_up("Nova", "nova@example.org", PW)
+        .expect("sign up");
+
+    // The mail program hangs. Every flow that sends an email to a registered address still
+    // answers at once, as it does for an unknown address.
+    gate.set(false);
+    let a = accounts.clone();
+    returns_promptly("forgot password", move || {
+        a.forgot_password("nova@example.org")
+    });
+    let a = accounts.clone();
+    returns_promptly("resend the link", move || {
+        a.resend_verification("nova@example.org")
+    });
+    let a = accounts.clone();
+    returns_promptly("sign up again", move || {
+        a.sign_up("Vega", "nova@example.org", PW)
+    });
+    let a = accounts.clone();
+    returns_promptly("unknown address", move || {
+        a.forgot_password("nobody@example.org")
+    });
+
+    // Once the mail program moves again, every email goes out, in order.
+    gate.set(true);
+    queue.close();
+    let subjects: Vec<String> = gate
+        .inner
+        .sent()
+        .into_iter()
+        .map(|m| {
+            assert_eq!(m.to, "nova@example.org");
+            m.subject
+        })
+        .collect();
+    assert_eq!(subjects.len(), 4, "{subjects:?}");
+    assert!(
+        gate.inner
+            .last_token("nova@example.org", "/account/reset")
+            .is_some()
+    );
+
+    // A closed queue refuses rather than waits.
+    assert_eq!(
+        queue.send(Mail {
+            to: "nova@example.org".into(),
+            subject: "late".into(),
+            body: String::new(),
+        }),
+        Err(Error::Internal)
+    );
+}
+
+#[test]
+fn a_full_queue_drops_rather_than_waits() {
+    let gate = Arc::new(GateMailer {
+        open: std::sync::Mutex::new(false),
+        changed: std::sync::Condvar::new(),
+        inner: MemoryMailer::new(),
+    });
+    let queue = QueuedMailer::new(gate.clone(), 1).expect("queue");
+    let mail = || Mail {
+        to: "nova@example.org".into(),
+        subject: "s".into(),
+        body: String::new(),
+    };
+    // One email is held by the blocked thread, one waits in the queue; after that the queue may
+    // be full, and a full queue answers at once.
+    let mut refused = 0;
+    for _ in 0..4 {
+        if queue.send(mail()).is_err() {
+            refused += 1;
+        }
+    }
+    assert!(refused >= 2, "refused {refused}");
+    gate.set(true);
+    queue.close();
+    assert!(gate.inner.sent().len() <= 2);
+}

@@ -5,7 +5,9 @@
 //! reaches a server log or a `Referer` header; the page at the link reads it and posts it to the
 //! API.
 
-use std::sync::Mutex;
+use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use crate::error::Error;
 
@@ -64,6 +66,73 @@ impl Mailer for MemoryMailer {
     fn send(&self, mail: Mail) -> Result<(), Error> {
         self.sent.lock().expect("mailer lock").push(mail);
         Ok(())
+    }
+}
+
+/// Hands each email to another mailer on a background thread, so whoever asked for the email
+/// never waits for it to go out.
+///
+/// This is what keeps "resend the link" and "forgot password" answering in the same time whether
+/// or not the address has an account: without it, a registered address would answer only once
+/// the mail program had taken the email. The queue holds up to `capacity` emails; when it is full,
+/// further emails are dropped and logged (the person can ask again), never waited for.
+pub struct QueuedMailer {
+    tx: Mutex<Option<SyncSender<Mail>>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl QueuedMailer {
+    /// Starts the background thread, which sends through `inner`.
+    pub fn new(inner: Arc<dyn Mailer>, capacity: usize) -> std::io::Result<Self> {
+        let (tx, rx) = mpsc::sync_channel::<Mail>(capacity);
+        let worker = std::thread::Builder::new()
+            .name("mail".into())
+            .spawn(move || {
+                for mail in rx {
+                    // A failed send is logged; the person can ask for the link again. Neither
+                    // the address nor the body is logged.
+                    if let Err(e) = inner.send(mail) {
+                        tracing::error!(target: "mail", "sending an account email failed: {e}");
+                    }
+                }
+            })?;
+        Ok(Self {
+            tx: Mutex::new(Some(tx)),
+            worker: Mutex::new(Some(worker)),
+        })
+    }
+
+    /// Stops taking emails, sends the ones queued, and waits for the thread to finish. Emails
+    /// handed over afterwards are dropped and logged.
+    pub fn close(&self) {
+        drop(self.tx.lock().unwrap_or_else(|p| p.into_inner()).take());
+        if let Some(w) = self.worker.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            let _ = w.join();
+        }
+    }
+}
+
+impl Drop for QueuedMailer {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl Mailer for QueuedMailer {
+    fn send(&self, mail: Mail) -> Result<(), Error> {
+        let tx = self.tx.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(tx) = tx.as_ref() else {
+            tracing::error!(target: "mail", "an account email was dropped: the mailer is closed");
+            return Err(Error::Internal);
+        };
+        tx.try_send(mail).map_err(|e| {
+            let why = match e {
+                TrySendError::Full(_) => "the queue is full",
+                TrySendError::Disconnected(_) => "the mail thread stopped",
+            };
+            tracing::error!(target: "mail", "an account email was dropped: {why}");
+            Error::Internal
+        })
     }
 }
 

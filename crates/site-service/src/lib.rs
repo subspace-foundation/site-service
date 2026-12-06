@@ -434,14 +434,21 @@ async fn sign_in(
     body: Result<Json<SignInBody>, JsonRejection>,
 ) -> ApiResult<Response> {
     let Json(b) = body.map_err(ApiError::bad_request)?;
-    let login_key = b.login.trim().to_lowercase();
-    st.0.limits.check(Scope::SignInLogin, &login_key)?;
-    take_all(&st, &[(Scope::SignInIp, &ip.key())])?;
+    let ip = ip.key();
+    // Failures count per account and client address: every login of one account (its names, its
+    // email) shares the bucket, and a stranger failing on purpose fills only their own.
+    let login = b.login.clone();
+    let key = match run(&st, move |a| a.account_id_for_login(&login)).await? {
+        Some(id) => format!("account {id} from {ip}"),
+        None => format!("login {} from {ip}", b.login.trim().to_lowercase()),
+    };
+    st.0.limits.check(Scope::SignInAccount, &key)?;
+    take_all(&st, &[(Scope::SignInIp, &ip)])?;
     match run(&st, move |a| a.sign_in(&b.login, &b.password)).await {
         Ok(s) => Ok(signed_in(&st, s)),
         Err(e) => {
             if e.code == Error::WrongCredentials.code() {
-                let _ = st.0.limits.take(Scope::SignInLogin, &login_key);
+                let _ = st.0.limits.take(Scope::SignInAccount, &key);
             }
             Err(e)
         }

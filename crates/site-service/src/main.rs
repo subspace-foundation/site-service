@@ -4,11 +4,14 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use site_accounts::{Accounts, Clock, Mailer, SystemClock};
+use site_accounts::{Accounts, Clock, Mailer, QueuedMailer, SystemClock};
 use site_service::config::{Config, MailSetting};
 use site_service::mailers::{LogMailer, OutboxMailer, SendmailMailer};
 use site_service::ratelimit::RateLimiter;
 use site_service::{AppState, router};
+
+/// Emails waiting to go out before more are dropped. Rate limits keep real use far below this.
+const MAIL_QUEUE: usize = 1024;
 
 #[tokio::main]
 async fn main() {
@@ -26,7 +29,7 @@ async fn main() {
 async fn serve() -> Result<(), String> {
     let cfg = Config::from_lookup(|k| std::env::var(k).ok())?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let mailer: Arc<dyn Mailer> = match &cfg.mail {
+    let delivery: Arc<dyn Mailer> = match &cfg.mail {
         MailSetting::Sendmail(p) => Arc::new(SendmailMailer::new(p.clone(), cfg.mail_from.clone())),
         MailSetting::Outbox(d) => Arc::new(
             OutboxMailer::new(d.clone(), cfg.mail_from.clone())
@@ -39,6 +42,13 @@ async fn serve() -> Result<(), String> {
             Arc::new(LogMailer)
         }
     };
+    // Emails go out on their own thread, so no request waits on the mail program (and an address
+    // with an account answers as fast as one without).
+    let queue = Arc::new(
+        QueuedMailer::new(delivery, MAIL_QUEUE)
+            .map_err(|e| format!("starting the mail thread: {e}"))?,
+    );
+    let mailer: Arc<dyn Mailer> = queue.clone();
     let accounts = match &cfg.database {
         Some(p) => Accounts::open(p, &cfg.public_origin, clock.clone(), mailer),
         None => {
@@ -92,7 +102,11 @@ async fn serve() -> Result<(), String> {
     )
     .with_graceful_shutdown(shutdown())
     .await
-    .map_err(|e| format!("serving: {e}"))
+    .map_err(|e| format!("serving: {e}"))?;
+    // Send what is still queued before exiting.
+    tokio::task::spawn_blocking(move || queue.close())
+        .await
+        .map_err(|e| format!("closing the mail queue: {e}"))
 }
 
 async fn shutdown() {

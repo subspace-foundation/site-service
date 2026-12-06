@@ -13,6 +13,7 @@ zones that use the central biller (`central-biller.md`). So the rules are the ga
 | Reserved names | `admin`, `sysop`, `staff`, `system` and a few more, compared on letters and digits only | Nobody can pass as staff |
 | Password | 8 to 31 printable ASCII characters, no space at either end, not one of the account's names | The login packet's password field is 32 bytes with its terminator; classic clients send ASCII |
 | Email | One account per address, compared without regard to case | Recovery goes to one person |
+| Email form | One plain address: a local part of ASCII letters, digits and RFC 5322 `atext` punctuation (never `, ; < > ( ) " \ [ ] :`), one `@`, a domain of ASCII letter-digit-hyphen labels (`xn--` for international names) | The address goes into a `To:` header that `sendmail -t` reads, so it can never name a second recipient |
 
 ## Flows
 
@@ -46,8 +47,12 @@ zones that use the central biller (`central-biller.md`). So the rules are the ga
 - **Cross-site writes** are refused by an `Origin` check on every `POST` and `DELETE`, on top of
   `SameSite` and JSON-only bodies.
 - **Rate limits** on every action that sends email, checks a password or tries a token, per client
-  address and per target (`docs/api.md`). Failed sign-ins count against the login; successes do
-  not, so a pilot cannot be locked out by someone failing on purpose.
+  address and per target (`docs/api.md`). Failed sign-ins count per account (all of its logins
+  together) and client address; successes do not, so a pilot cannot be locked out by someone
+  failing on purpose from elsewhere.
+- **Mail never holds up an answer.** Emails go to a queue that a background thread delivers, so
+  "resend the link" and "forgot password" take the same time whether or not the address has an
+  account.
 - **Email** goes through the host's `sendmail`, so the mail provider's credentials live in the
   mail relay's configuration, not in this service. Header values are checked for line breaks.
 - **Storage**: SQLite in WAL mode, foreign keys on, schema versioned with `user_version`; a newer

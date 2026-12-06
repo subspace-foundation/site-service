@@ -78,11 +78,12 @@ Token buckets, per client address (IPv6: per /64) and per target:
 |---|---|---|
 | Sign-ups that go through | client address | 5 an hour |
 | Sign-in attempts | client address | 20 per 15 minutes |
-| Failed sign-ins | login (name or email) | 10 per 15 minutes |
+| Failed sign-ins | account (any of its names, or its email) and client address | 10 per 15 minutes |
 | "Resend the link", "forgot password" | client address | 10 an hour |
 | Emails (any kind) | email address | 3 an hour |
 | Link tokens tried (confirm, reset) | client address | 20 per 15 minutes |
 | Name and password changes | account | 30 an hour |
 
 Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not count against the
-login, so nobody can lock a pilot out by failing on purpose.
+account. Failed sign-ins are counted per account *and* client address, so a stranger's wrong
+guesses stop only the stranger's address, and nobody can lock a pilot out by failing on purpose.

@@ -99,28 +99,52 @@ pub fn name_key(name: &str) -> String {
     name.to_ascii_lowercase()
 }
 
-/// Checks an email address and returns it trimmed. The check is deliberately loose (one `@`, a
-/// dotted domain, no spaces or control characters): the verification email is the real test.
+/// Characters an email address's local part may hold besides ASCII letters and digits: RFC 5322's
+/// `atext`, which leaves out everything with a meaning in a header (`, ; < > ( ) " \ [ ] :`
+/// and `@`). Quoted local parts are not accepted.
+pub const LOCAL_PUNCTUATION: &str = "!#$%&'*+-/=?^_`{|}~.";
+
+/// Checks an email address and returns it trimmed.
+///
+/// The address goes into a `To:` header that `sendmail -t` reads, so it must be exactly one plain
+/// address: a local part of ASCII letters, digits and [`LOCAL_PUNCTUATION`] (no leading, trailing
+/// or doubled dot), one `@`, and a domain of dotted labels made of ASCII letters, digits and
+/// inner hyphens (an international domain is entered in its `xn--` form, as browsers send it).
+/// Beyond that the check is loose: the confirmation email is the real test.
 pub fn email(input: &str) -> Result<String, Error> {
     let bad = || Err(Error::InvalidEmail);
     let e = input.trim();
     if e.len() < 3 || e.len() > EMAIL_MAX {
         return bad();
     }
-    if e.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return bad();
-    }
     let Some((local, domain)) = e.split_once('@') else {
         return bad();
     };
-    if local.is_empty() || local.len() > 64 || domain.contains('@') {
+    if local.is_empty() || local.len() > 64 {
         return bad();
     }
-    if !domain.contains('.') || domain.starts_with('.') || domain.ends_with('.') {
+    if !local
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || LOCAL_PUNCTUATION.contains(c))
+    {
         return bad();
     }
-    if domain.contains("..") {
+    if local.starts_with('.') || local.ends_with('.') || local.contains("..") {
         return bad();
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2 {
+        return bad();
+    }
+    for label in labels {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return bad();
+        }
     }
     Ok(e.to_owned())
 }
@@ -214,10 +238,49 @@ mod tests {
             "a b@example.org",
             "a@b@example.org",
             "a@example.org.",
+            ".a@example.org",
+            "a.@example.org",
+            "a..b@example.org",
+            "a@-b.org",
+            "a@b-.org",
+            "a@b_c.org",
+            "pilot@exämple.org",
+            "pïlot@example.org",
         ] {
             assert_eq!(email(e), Err(Error::InvalidEmail), "{e}");
         }
+        for e in [
+            "o'brien+site@mail.example.org",
+            "first.last@example.org",
+            "x_y-z@sub-domain.example.org",
+            "a@xn--exmple-cua.org",
+        ] {
+            assert_eq!(email(e).as_deref(), Ok(e), "{e}");
+        }
         assert_eq!(email_key("Pilot@Example.ORG"), "pilot@example.org");
+    }
+
+    #[test]
+    fn an_email_address_is_one_recipient_and_nothing_else() {
+        // Each of these would reach sendmail -t as more than one recipient, a display name, a
+        // comment or a header; none is a plain address.
+        for e in [
+            "a,b@example.org",
+            "a@example.org,b@example.org",
+            "a@x,y.org",
+            "a;b@example.org",
+            "a<b>@example.org",
+            "<a@example.org>",
+            "a(c)@example.org",
+            "\"a b\"@example.org",
+            "a\\b@example.org",
+            "a:b@example.org",
+            "a[b]@example.org",
+            "a@example.org\r\nBcc: c@example.org",
+            "a@exa\u{0}mple.org",
+        ] {
+            assert_eq!(email(e), Err(Error::InvalidEmail), "{e:?}");
+        }
     }
 
     #[test]

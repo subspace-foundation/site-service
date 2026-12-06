@@ -25,6 +25,10 @@
 //! [`Accounts`] is synchronous and holds the database behind a mutex. Password hashing (tens of
 //! milliseconds) happens outside the lock. Callers on an async runtime run these calls on a
 //! blocking thread.
+//!
+//! The mailer given to [`Accounts`] must not make the caller wait for delivery, or a registered
+//! address would answer more slowly than an unknown one. In production it is a [`QueuedMailer`]
+//! in front of the real one.
 
 pub mod error;
 pub mod mail;
@@ -37,7 +41,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub use error::Error;
-pub use mail::{Letters, Mail, Mailer, MemoryMailer};
+pub use mail::{Letters, Mail, Mailer, MemoryMailer, QueuedMailer};
 pub use store::PilotName;
 use store::{NameHolder, Purpose, Store};
 
@@ -275,15 +279,10 @@ impl Accounts {
 
     /// Signs in with a pilot name or the email address, and the password.
     pub fn sign_in(&self, login: &str, password: &str) -> Result<Session, Error> {
-        let login = login.trim();
         let acct = {
             let mut db = self.db();
             let tx = db.tx()?;
-            if login.contains('@') {
-                tx.account_by_email_key(&rules::email_key(login))?
-            } else {
-                tx.account_by_name_key(&rules::name_key(login))?
-            }
+            account_for_login(&tx, login)?
         };
         let Some(acct) = acct else {
             secret::check_nothing(password);
@@ -310,6 +309,15 @@ impl Accounts {
         let session = new_session(&tx, acct.id, now)?;
         tx.commit()?;
         Ok(session)
+    }
+
+    /// The id of the account a login (any of its pilot names, or its email address) belongs to,
+    /// whether or not it is confirmed. Rate limits use it, so that every login of one account
+    /// counts against the same bucket.
+    pub fn account_id_for_login(&self, login: &str) -> Result<Option<i64>, Error> {
+        let mut db = self.db();
+        let tx = db.tx()?;
+        Ok(account_for_login(&tx, login)?.map(|a| a.id))
     }
 
     /// The account a session token belongs to.
@@ -485,6 +493,15 @@ impl Accounts {
         let n = tx.tidy(now, now - UNVERIFIED_DAYS * DAY, now - NAME_HOLD_DAYS * DAY)?;
         tx.commit()?;
         Ok(n)
+    }
+}
+
+fn account_for_login(tx: &store::Tx<'_>, login: &str) -> Result<Option<store::AccountRow>, Error> {
+    let login = login.trim();
+    if login.contains('@') {
+        tx.account_by_email_key(&rules::email_key(login))
+    } else {
+        tx.account_by_name_key(&rules::name_key(login))
     }
 }
 
