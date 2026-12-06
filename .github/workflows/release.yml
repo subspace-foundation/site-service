@@ -1,0 +1,47 @@
+name: release
+# A v* tag builds the Linux x86-64 binary and attaches it, with its SHA-256 checksum, to the tag's
+# GitHub release (made here if it does not exist yet), so a host deploys an artifact instead of
+# building on the server. deploy/RUNBOOK.md says how to fetch and verify it.
+on:
+  push:
+    tags: ["v*"]
+
+# Its output runs as root on a server, so every action is pinned to a full commit SHA (the version
+# in a comment) and the Rust toolchain to an exact version; bump them in a change of their own.
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_PINNED: "1.100.0" # the same toolchain as CI
+  TARGET: x86_64-unknown-linux-gnu
+
+jobs:
+  linux-x86_64:
+    # The oldest supported Ubuntu runner, so the binary's glibc floor is as low as the runners allow.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # rust-toolchain has no releases; this is master on 2026-11-15. The toolchain itself is pinned below.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-15
+        with:
+          toolchain: ${{ env.RUST_PINNED }}
+          targets: ${{ env.TARGET }}
+      - name: the tag is the crate's version
+        run: deploy/package-release.sh --check "$GITHUB_REF_NAME"
+      - name: build
+        run: cargo build --release --locked -p site-service --target "$TARGET"
+      - name: package
+        run: deploy/package-release.sh "$GITHUB_REF_NAME" "$TARGET" "target/$TARGET/release/site-service" dist
+      - name: attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            pre=(); case $tag in *-*) pre=(--prerelease) ;; esac
+            gh release create "$tag" --verify-tag --title "site-service $tag" --notes "Linux x86-64 binary and its SHA-256 checksum. To verify and install it, see deploy/RUNBOOK.md." "${pre[@]}"
+          fi
+          gh release upload "$tag" --clobber dist/*

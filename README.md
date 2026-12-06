@@ -35,6 +35,14 @@ SITE_DATABASE=:memory: SITE_PUBLIC_ORIGIN=http://localhost:8480 SITE_COOKIE_SECU
 SITE_MAIL=outbox:./outbox SITE_MAIL_FROM=site@localhost cargo run
 ```
 
+## Releases
+
+Bump `[workspace.package] version` in `Cargo.toml` through a pull request, then tag that commit on
+`main` `v<version>` and push the tag. `.github/workflows/release.yml` builds the Linux x86-64
+binary and attaches it, with its `.sha256`, to the tag's release. A tag that is not the crate's
+version is refused (`deploy/package-release.sh --check <tag>` says so before you push).
+`deploy/RUNBOOK.md` says how to fetch and verify it.
+
 ## Licence
 
 GPL-2.0-or-later, like the Open SubSpace server. See `LICENSE`.

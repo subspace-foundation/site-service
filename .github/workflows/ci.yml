@@ -28,6 +28,14 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: release packaging (deploy/package-release.sh)
+        if: runner.os == 'Linux'
+        run: |
+          v=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "site-service") | .version')
+          cargo build --locked -p site-service
+          deploy/package-release.sh "v$v" x86_64-unknown-linux-gnu target/debug/site-service "$RUNNER_TEMP/rel"
+          (cd "$RUNNER_TEMP/rel" && sha256sum -c "site-service-v$v-x86_64-unknown-linux-gnu.sha256")
+          if deploy/package-release.sh --check v0.0.0-not-this; then echo "a wrong tag was accepted"; exit 1; fi
 
   docs:
     runs-on: ubuntu-latest
