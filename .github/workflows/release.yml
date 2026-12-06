@@ -6,6 +6,8 @@ on:
   push:
     tags: ["v*"]
 
+# Its output runs as root on a server, so every action is pinned to a full commit SHA (the version
+# in a comment) and the Rust toolchain to an exact version; bump them in a change of their own.
 permissions:
   contents: write
 
@@ -19,8 +21,11 @@ jobs:
     # The oldest supported Ubuntu runner, so the binary's glibc floor is as low as the runners allow.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # rust-toolchain has no releases; this is master on 2026-11-15. The toolchain itself is pinned below.
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-15
         with:
           toolchain: ${{ env.RUST_PINNED }}
           targets: ${{ env.TARGET }}
