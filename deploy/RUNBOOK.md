@@ -67,6 +67,43 @@ WantedBy=multi-user.target
 
 If the mail relay keeps a queue or log, add its folders to `ReadWritePaths`.
 
+### Mail through an SMTP relay (msmtp)
+
+The service hands each email to `sendmail -t -i` and never sees a mail password. The simplest
+`sendmail` is msmtp relaying to your provider's SMTP server. With Resend, for example:
+
+```bash
+apt install msmtp msmtp-mta          # msmtp-mta provides /usr/sbin/sendmail
+groupadd --system msmtp 2>/dev/null || true
+usermod -aG msmtp site-service
+```
+
+`/etc/msmtprc` (owner root, group msmtp, mode 640):
+
+```text
+defaults
+auth           on
+tls            on
+tls_trust_file /etc/ssl/certs/ca-certificates.crt
+syslog         LOG_MAIL
+
+account        provider
+host           smtp.resend.com
+port           587
+from           accounts@example.org
+user           resend
+password       <YOUR_RESEND_API_KEY>
+
+account default : provider
+```
+
+- The sender's domain (`example.org` here) must be verified with the provider, or it refuses the
+  email. Set `SITE_MAIL_FROM` to the same address as `from`.
+- Use a key that can only send. Type it into the file on the server; never commit it.
+- Any other provider works the same way: change `host`, `port`, `user` and `password`.
+- Test as the service user: `printf 'To: you@example.org\nSubject: test\n\nhello\n' | sudo -u site-service /usr/sbin/sendmail -t -i`,
+  then `journalctl -t msmtp` for the result.
+
 ```bash
 systemctl daemon-reload && systemctl enable --now site-service
 curl -s http://127.0.0.1:8480/api/health
