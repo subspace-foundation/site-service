@@ -10,7 +10,24 @@ specific to any real server.
   command-line tool for backups;
 - a way to send mail through `sendmail`: a full MTA, or a relay such as msmtp configured with your
   mail provider's SMTP login (its credentials live in the relay's configuration, not here);
-- the release binary (`cargo build --release -p site-service`, or a release asset built by CI).
+- the release binary: a release asset (below), or your own build (`cargo build --release -p site-service`).
+
+## Fetch and verify a release
+
+Each `v*` tag's GitHub release carries the Linux x86-64 binary, built by CI
+(`.github/workflows/release.yml`) from that tag, and its SHA-256 checksum:
+
+```bash
+tag=v0.1.0
+asset=site-service-$tag-x86_64-unknown-linux-gnu
+gh release download "$tag" -R subspace-foundation/site-service -p "$asset" -p "$asset.sha256"
+sha256sum -c "$asset.sha256"      # must print "$asset: OK"; install nothing otherwise
+mv "$asset" site-service
+```
+
+Without `gh`, download both files from the release page. The tag is always the crate's version (the
+workflow refuses any other). The binary links glibc dynamically, built on the oldest Ubuntu runner
+GitHub offers; SQLite is built in. Other platforms: build from the tag.
 
 ## Install
 
