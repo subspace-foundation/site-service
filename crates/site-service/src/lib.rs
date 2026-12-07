@@ -7,6 +7,7 @@
 pub mod config;
 mod link;
 pub mod mailers;
+pub mod names;
 pub mod ratelimit;
 
 use std::convert::Infallible;
