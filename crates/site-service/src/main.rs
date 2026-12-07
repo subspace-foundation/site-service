@@ -114,6 +114,14 @@ async fn serve() -> Result<(), String> {
                 Ok(Err(e)) => tracing::warn!("housekeeping: {e}"),
                 Err(e) => tracing::warn!("housekeeping panicked: {e}"),
             }
+            if let Some(link) = tidy.link() {
+                match tokio::task::spawn_blocking(move || link.tidy()).await {
+                    Ok(Ok(n)) if n > 0 => tracing::info!("removed {n} expired link codes"),
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => tracing::warn!("housekeeping (link codes): {e}"),
+                    Err(e) => tracing::warn!("housekeeping panicked: {e}"),
+                }
+            }
         }
     });
 

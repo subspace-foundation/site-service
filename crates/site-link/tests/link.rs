@@ -68,7 +68,7 @@ impl Site {
     }
 
     fn zone(&self) -> Zone {
-        let (session, rx) = self.link.session();
+        let (session, rx) = self.link.session().expect("room for a connection");
         Zone { session, rx }
     }
 
@@ -121,6 +121,7 @@ impl Zone {
                     frames.push(proto::parse_frame(&t, proto::MAX_FRAME).expect("frame"))
                 }
                 Out::Close => closed = true,
+                Out::Pause(_) => {}
             }
         }
         (frames, closed)
@@ -249,7 +250,7 @@ fn a_linked_zone_proves_its_secret_on_every_connection() {
     // The secret is sealed with the link key: another key can't use the stored secret.
     let other =
         Arc::new(Link::open(&s.path, LinkKey::from_bytes([6; 32]), s.clock.clone()).expect("link"));
-    let (session, rx) = other.session();
+    let (session, rx) = other.session().expect("room");
     let mut z = Zone { session, rx };
     let (out, _) = z.prove(&zone_id, &secret);
     assert_eq!(error_code(&out), Some("unauthorized"));
@@ -489,4 +490,131 @@ fn an_account_can_drop_its_own_binding_on_the_site() {
     assert_eq!(s.link.unbind(vega, &b), Err(LinkError::NotFound));
     s.link.unbind(nova, &b).expect("unbind");
     assert!(s.link.zones(nova).expect("zones")[0].bindings.is_empty());
+}
+
+fn wrong_bind(z: &mut Zone, n: usize) -> (Vec<Frame>, bool) {
+    z.say_raw(
+        &Frame::Bind {
+            reference: format!("w{n}"),
+            code: format!("ABCD{n:04}"),
+            name: "Vega".into(),
+        }
+        .to_text(),
+    )
+}
+
+#[test]
+fn a_connection_is_closed_after_five_wrong_bind_codes_and_each_is_answered_late() {
+    let s = site("bind-tries");
+    let nova = s.member("Nova", "nova@example.org");
+    let (mut z, _, _) = s.linked(nova, None);
+    for n in 1..site_link::BIND_TRIES_PER_CONNECTION as usize {
+        z.session.on_text(
+            &Frame::Bind {
+                reference: format!("w{n}"),
+                code: format!("ABCD{n:04}"),
+                name: "Vega".into(),
+            }
+            .to_text(),
+        );
+        let mut paused = false;
+        let mut failed = false;
+        while let Ok(o) = z.rx.try_recv() {
+            match o {
+                Out::Pause(d) => {
+                    assert!(!failed, "the pause comes before the answer");
+                    assert_eq!(d, site_link::BIND_FAIL_PAUSE);
+                    paused = true;
+                }
+                Out::Text(t) => {
+                    let f = proto::parse_frame(&t, proto::MAX_FRAME).expect("frame");
+                    assert!(matches!(f, Frame::BindFailed { .. }), "{f:?}");
+                    failed = true;
+                }
+                Out::Close => panic!("closed after {n} wrong codes"),
+            }
+        }
+        assert!(paused && failed);
+    }
+    let (out, closed) = wrong_bind(&mut z, 99);
+    assert_eq!(error_code(&out), Some("unknown_code"));
+    assert!(closed, "the fifth wrong code closes the connection");
+}
+
+#[test]
+fn a_zone_that_sends_too_many_wrong_bind_codes_is_barred_for_an_hour() {
+    let s = site("bind-zone");
+    let nova = s.member("Nova", "nova@example.org");
+    let vega = s.member("Vega", "vega@example.org");
+    let (_, zone_id, secret) = s.linked(nova, None);
+    let mut n = 0;
+    // Reconnecting does not reset the zone's count.
+    while n < site_link::BIND_TRIES_PER_ZONE as usize {
+        let mut z = s.zone();
+        let (_, closed) = z.prove(&zone_id, &secret);
+        assert!(!closed);
+        for _ in 0..site_link::BIND_TRIES_PER_CONNECTION - 1 {
+            if n == site_link::BIND_TRIES_PER_ZONE as usize {
+                break;
+            }
+            n += 1;
+            wrong_bind(&mut z, n);
+        }
+    }
+    let mut z = s.zone();
+    z.prove(&zone_id, &secret);
+    let code = s.code(vega, CodeKind::Bind);
+    let (out, closed) = z.say_raw(
+        &Frame::Bind {
+            reference: "r".into(),
+            code,
+            name: "Vega".into(),
+        }
+        .to_text(),
+    );
+    assert_eq!(error_code(&out), Some("too_many_tries"));
+    assert!(closed);
+    assert!(
+        s.link.zones(vega).expect("zones").is_empty(),
+        "a right code does not help"
+    );
+
+    s.clock.advance(site_link::BIND_WINDOW);
+    let mut z = s.zone();
+    z.prove(&zone_id, &secret);
+    let out = z.say(&Frame::Bind {
+        reference: "r".into(),
+        code: s.code(vega, CodeKind::Bind),
+        name: "Vega".into(),
+    });
+    assert!(matches!(out.first(), Some(Frame::Bound { .. })), "{out:?}");
+}
+
+#[test]
+fn connections_that_are_not_ready_are_capped() {
+    let s = site("unready");
+    let nova = s.member("Nova", "nova@example.org");
+    let (_, zone_id, secret) = s.linked(nova, None);
+    let mut waiting: Vec<_> = (0..site_link::MAX_UNREADY - 1).map(|_| s.zone()).collect();
+    let mut last = s.zone();
+    assert!(s.link.session().is_none(), "no room for another");
+    // A connection that becomes ready makes room.
+    last.prove(&zone_id, &secret);
+    let extra = s.zone();
+    assert!(s.link.session().is_none());
+    // So does one that goes away.
+    drop(extra);
+    waiting.pop();
+    assert!(s.link.session().is_some());
+    drop(waiting);
+}
+
+#[test]
+fn housekeeping_removes_expired_codes() {
+    let s = site("tidy");
+    let nova = s.member("Nova", "nova@example.org");
+    s.code(nova, CodeKind::Bind);
+    assert_eq!(s.link.tidy().expect("tidy"), 0, "a code still good stays");
+    s.clock.advance(site_link::CODE_SECONDS);
+    assert_eq!(s.link.tidy().expect("tidy"), 1);
 }

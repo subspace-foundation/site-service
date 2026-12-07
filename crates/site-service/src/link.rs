@@ -122,19 +122,43 @@ pub(crate) async fn zone_socket(
         .on_upgrade(move |socket| pump(link, socket)))
 }
 
-/// Moves frames between one zone's socket and its session until either side closes.
+/// Moves frames between one zone's socket and its session until either side closes, or until
+/// [`site_link::PRE_AUTH`] passes with the zone not yet ready.
 async fn pump(link: Arc<Link>, mut socket: WebSocket) {
-    let (mut session, mut out) = link.session();
+    let Some((session, mut out)) = link.session() else {
+        let _ = socket.send(Message::Close(None)).await;
+        return;
+    };
+    let mut session = Some(session);
     let mut ping = tokio::time::interval(PING);
     let mut heard = Instant::now();
+    let pre_auth = tokio::time::sleep(site_link::PRE_AUTH);
+    tokio::pin!(pre_auth);
     loop {
         tokio::select! {
+            () = &mut pre_auth, if session.as_ref().is_some_and(|s| s.zone_id().is_none()) => {
+                tracing::debug!(target: "link", "a zone connection was not ready in time; closing");
+                break;
+            }
             m = socket.recv() => match m {
                 Some(Ok(Message::Text(t))) => {
                     heard = Instant::now();
-                    // On false the session has queued its last frames and a Close; the arm
-                    // below sends them and ends the loop.
-                    session.on_text(t.as_str());
+                    // The session's work is SQLite, so it runs off the async threads. On false
+                    // it has queued its last frames and a Close; the arm below sends them and
+                    // ends the loop.
+                    let Some(mut s) = session.take() else { break };
+                    match tokio::task::spawn_blocking(move || {
+                        s.on_text(t.as_str());
+                        s
+                    })
+                    .await
+                    {
+                        Ok(s) => session = Some(s),
+                        Err(e) => {
+                            tracing::error!(target: "link", "a zone frame's handling panicked: {e}");
+                            break;
+                        }
+                    }
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => heard = Instant::now(),
                 // A binary frame is a protocol error; a close or an error ends the connection.
@@ -146,6 +170,7 @@ async fn pump(link: Arc<Link>, mut socket: WebSocket) {
                         break;
                     }
                 }
+                Some(Out::Pause(d)) => tokio::time::sleep(d).await,
                 Some(Out::Close) | None => break,
             },
             _ = ping.tick() => {

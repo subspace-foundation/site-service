@@ -65,10 +65,20 @@ both copies later.
   `unauthorized`.
 - A request is relayed as the account's binding in that zone (the first, or the one named), with
   at most 8 in flight per zone and a 10-second wait. The site relays only the five read ops.
+- A binding's name is the zone's claim; the site cannot check who a zone's player is. Binding a
+  name the zone already has a binding for (in any case) **replaces** it, whichever account had
+  it. So a bind needs a code from the account it binds to, and wrong codes are limited: each is
+  answered after a 1-second pause, a connection is closed at its 5th, and a zone that sends 20 in
+  an hour (over all its connections) has every bind refused (`too_many_tries`) for the rest of
+  that hour. A linked zone cannot guess its way through the 40-bit codes.
+- A connection must be ready (claimed, or proved) within 10 seconds of opening, or it is closed.
+  At most 64 connections may be open and not yet ready at once; past that, new ones are closed
+  at once.
+- Hourly housekeeping removes expired link codes.
 
 ## Order of work
 
 1. Done: `site-link`: claim, challenge, `ready`, `revoked`; the zones table; the conformance
    vectors as tests.
-2. Done here: bindings, link codes and the "My zones" API. The pages are the website's (#9104).
+2. Done here: bindings, link codes and the "My zones" API. The pages are the website's.
 3. Requests the zone checks one by one (settings, maps), as the spec grows.

@@ -18,7 +18,7 @@ mod seal;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -38,6 +38,19 @@ pub const CODE_SECONDS: i64 = 600;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Requests in flight on one zone's connection at most (the spec's limit).
 pub const MAX_IN_FLIGHT: usize = 8;
+/// A connection that is not ready (proved or claimed) this long after it opened is closed.
+pub const PRE_AUTH: Duration = Duration::from_secs(10);
+/// At most this many connections may be open and not yet ready, across the site.
+pub const MAX_UNREADY: usize = 64;
+/// Failed bind codes a connection may send; it is closed at this many.
+pub const BIND_TRIES_PER_CONNECTION: u32 = 5;
+/// Failed bind codes a zone may send in [`BIND_WINDOW`] over all its connections; past this its
+/// binds are refused without looking at the code until the window has passed.
+pub const BIND_TRIES_PER_ZONE: u32 = 20;
+/// The window [`BIND_TRIES_PER_ZONE`] counts in, in seconds.
+pub const BIND_WINDOW: i64 = 3600;
+/// How long the site waits before answering a failed bind.
+pub const BIND_FAIL_PAUSE: Duration = Duration::from_secs(1);
 /// The operations of zone-link 0.1.0, all read-only, that the site relays.
 pub const READ_OPS: &[&str] = &[
     "zone_info",
@@ -146,6 +159,8 @@ pub enum Out {
     Text(String),
     /// Close the connection (after sending what came before).
     Close,
+    /// Wait this long before sending what comes after (it slows down guessing).
+    Pause(Duration),
 }
 
 type Pending = HashMap<String, oneshot::Sender<Result<Map<String, Value>, ErrorObj>>>;
@@ -167,6 +182,10 @@ pub struct Link {
     clock: Arc<dyn Clock>,
     live: Mutex<HashMap<String, Live>>,
     next_conn: AtomicU64,
+    /// Connections open and not yet ready.
+    unready: AtomicUsize,
+    /// Per zone: the start of its bind window and its failed binds in it.
+    bind_misses: Mutex<HashMap<String, (i64, u32)>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -225,6 +244,8 @@ impl Link {
             clock,
             live: Mutex::new(HashMap::new()),
             next_conn: AtomicU64::new(1),
+            unready: AtomicUsize::new(0),
+            bind_misses: Mutex::new(HashMap::new()),
         })
     }
 
@@ -414,20 +435,74 @@ impl Link {
 
     // --- for the WebSocket ---------------------------------------------------------------------
 
-    /// A new zone connection. The driver passes each text frame from the zone to
-    /// [`ZoneSession::on_text`], sends everything that arrives on the receiver, and drops the
-    /// session when the socket closes.
-    pub fn session(self: &Arc<Self>) -> (ZoneSession, mpsc::UnboundedReceiver<Out>) {
+    /// A new zone connection, or None while [`MAX_UNREADY`] connections are open and not yet
+    /// ready. The driver passes each text frame from the zone to [`ZoneSession::on_text`], sends
+    /// everything that arrives on the receiver (waiting at each [`Out::Pause`]), closes the
+    /// connection if it is not ready [`PRE_AUTH`] after it opened, and drops the session when the
+    /// socket closes.
+    pub fn session(self: &Arc<Self>) -> Option<(ZoneSession, mpsc::UnboundedReceiver<Out>)> {
+        let mut n = self.unready.load(Ordering::Acquire);
+        let taken = loop {
+            if n >= MAX_UNREADY {
+                break false;
+            }
+            match self
+                .unready
+                .compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => break true,
+                Err(now) => n = now,
+            }
+        };
+        if !taken {
+            tracing::warn!(target: "link", "{MAX_UNREADY} zone connections are waiting to be ready; refusing another");
+            return None;
+        }
         let (out, rx) = mpsc::unbounded_channel();
-        (
+        Some((
             ZoneSession {
                 link: self.clone(),
                 conn: self.next_conn.fetch_add(1, Ordering::Relaxed),
                 out,
                 state: State::Hello,
+                unready: true,
+                bind_misses: 0,
             },
             rx,
-        )
+        ))
+    }
+
+    /// Removes link codes that have expired; how many.
+    pub fn tidy(&self) -> rusqlite::Result<usize> {
+        let now = self.clock.now();
+        let n = lock(&self.db).execute(
+            "DELETE FROM link_codes WHERE expires_at <= ?1",
+            params![now],
+        )?;
+        lock(&self.bind_misses).retain(|_, (start, _)| *start + BIND_WINDOW > now);
+        Ok(n)
+    }
+
+    /// Whether `zone_id` has used up its failed binds for now.
+    fn zone_barred(&self, zone_id: &str) -> bool {
+        let now = self.clock.now();
+        lock(&self.bind_misses)
+            .get(zone_id)
+            .is_some_and(|&(start, n)| start + BIND_WINDOW > now && n >= BIND_TRIES_PER_ZONE)
+    }
+
+    /// Counts a failed bind against `zone_id`.
+    fn zone_missed(&self, zone_id: &str) {
+        let now = self.clock.now();
+        let mut m = lock(&self.bind_misses);
+        let e = m.entry(zone_id.to_owned()).or_insert((now, 0));
+        if e.0 + BIND_WINDOW <= now {
+            *e = (now, 0);
+        }
+        e.1 += 1;
+        if e.1 == BIND_TRIES_PER_ZONE {
+            tracing::warn!(target: "link", zone = zone_id, "a zone sent {BIND_TRIES_PER_ZONE} wrong bind codes; its binds are refused for now");
+        }
     }
 
     /// Uses up a code of `kind`: the account it was for, or the error to send.
@@ -458,6 +533,11 @@ impl Link {
     }
 
     /// Records (or moves to `account_id`) the binding for `name` in `zone_id`.
+    ///
+    /// The name is the zone's claim: the site cannot check who a zone's player is. A binding
+    /// already there for the same name (in any case) is replaced, whichever account had it, so a
+    /// zone decides which of its players a binding stands for. That is why a bind needs a code
+    /// from the account it binds to, and why failed codes are limited.
     fn bind(&self, zone_id: &str, account_id: i64, name: &str) -> Option<String> {
         let id = new_id('b')?;
         let now = self.clock.now();
@@ -547,9 +627,20 @@ pub struct ZoneSession {
     conn: u64,
     out: mpsc::UnboundedSender<Out>,
     state: State,
+    /// Whether this connection still counts against [`MAX_UNREADY`].
+    unready: bool,
+    /// Failed bind codes on this connection.
+    bind_misses: u32,
 }
 
 impl ZoneSession {
+    /// Stops counting this connection against [`MAX_UNREADY`] (it is ready, or gone).
+    fn release_unready(&mut self) {
+        if std::mem::take(&mut self.unready) {
+            self.link.unready.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
     fn send(&self, f: &Frame) {
         let _ = self.out.send(Out::Text(f.to_text()));
     }
@@ -677,6 +768,7 @@ impl ZoneSession {
         });
         self.link.go_live(&zone_id, self.conn, &self.out, &hello);
         self.state = State::Ready { zone_id };
+        self.release_unready();
         true
     }
 
@@ -724,6 +816,7 @@ impl ZoneSession {
         });
         self.link.go_live(&zone_id, self.conn, &self.out, &hello);
         self.state = State::Ready { zone_id };
+        self.release_unready();
         true
     }
 
@@ -734,8 +827,29 @@ impl ZoneSession {
                 code,
                 name,
             } => {
+                if self.link.zone_barred(zone_id) {
+                    let _ = self.out.send(Out::Pause(BIND_FAIL_PAUSE));
+                    self.send(&Frame::BindFailed {
+                        reference,
+                        error: ErrorObj::new(
+                            "too_many_tries",
+                            "This zone sent too many wrong codes. Try again in an hour.",
+                        ),
+                    });
+                    return self.close();
+                }
                 let answer = match self.link.take_code(&code, CodeKind::Bind) {
-                    Err(error) => Frame::BindFailed { reference, error },
+                    Err(error) => {
+                        self.bind_misses += 1;
+                        self.link.zone_missed(zone_id);
+                        let _ = self.out.send(Out::Pause(BIND_FAIL_PAUSE));
+                        self.send(&Frame::BindFailed { reference, error });
+                        if self.bind_misses >= BIND_TRIES_PER_CONNECTION {
+                            tracing::info!(target: "link", zone = zone_id, "{BIND_TRIES_PER_CONNECTION} wrong bind codes on one connection; closing it");
+                            return self.close();
+                        }
+                        return true;
+                    }
                     Ok(account_id) => match self.link.bind(zone_id, account_id, &name) {
                         Some(binding) => Frame::Bound { reference, binding },
                         None => Frame::BindFailed {
@@ -789,6 +903,7 @@ impl ZoneSession {
 
 impl Drop for ZoneSession {
     fn drop(&mut self) {
+        self.release_unready();
         let Ok(mut live) = self.link.live.lock() else {
             return;
         };

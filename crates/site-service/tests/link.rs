@@ -304,3 +304,23 @@ async fn zone_calls_need_a_session() {
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn a_connection_that_is_not_ready_in_time_is_closed() {
+    let s = site("pre-auth", true).await;
+    let mut ws = s.dial(true).await.expect("dial");
+    let started = std::time::Instant::now();
+    // The zone says nothing; the site closes it once PRE_AUTH has passed.
+    let end = tokio::time::timeout(site_link::PRE_AUTH * 2, async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                Some(Ok(other)) => panic!("unexpected {other:?}"),
+            }
+        }
+    })
+    .await;
+    assert!(end.is_ok(), "closed within twice PRE_AUTH");
+    assert!(started.elapsed() >= site_link::PRE_AUTH - std::time::Duration::from_millis(500));
+}
