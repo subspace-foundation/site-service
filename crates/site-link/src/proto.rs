@@ -171,8 +171,12 @@ pub fn is_identifier(s: &str) -> bool {
 
 /// A player name: 1–24 characters, no control character.
 pub fn is_name(s: &str) -> bool {
-    (1..=24).contains(&s.chars().count()) && !s.chars().any(char::is_control)
+    (1..=NAME_MAX).contains(&s.chars().count()) && !s.chars().any(char::is_control)
 }
+
+/// The longest player name a frame may carry, in characters. Zones keep names longer than a site
+/// account's pilot names (up to 23 on oss-server), so this is the spec's bound, not the site's.
+pub const NAME_MAX: usize = 24;
 
 fn is_hex64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
