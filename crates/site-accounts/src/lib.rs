@@ -12,7 +12,8 @@
 //! - **Confirm** the address with the single-use link emailed at sign-up (valid
 //!   [`VERIFY_HOURS`] hours). Confirming signs the account in.
 //! - **Sign in** with any pilot name, or the email address, and the password.
-//! - **Forgot password**: a single-use link (valid [`RESET_MINUTES`] minutes). Setting a new
+//! - **Forgot password**, by pilot name or email address: a single-use link, sent to the
+//!   account's address (valid [`RESET_MINUTES`] minutes). Setting a new
 //!   password signs the account out everywhere, confirms the address, and signs in.
 //! - **Pilot names**: a confirmed account holds up to [`NAMES_PER_ACCOUNT`]. A released name stays
 //!   held for [`NAME_HOLD_DAYS`] days, during which only its old account may take it back, so
@@ -357,19 +358,42 @@ impl Accounts {
     /// not it does.
     pub fn forgot_password(&self, email: &str) -> Result<(), Error> {
         let email = rules::email(email)?;
-        let email_key = rules::email_key(&email);
+        self.send_reset(|tx| tx.account_by_email_key(&rules::email_key(&email)))
+    }
+
+    /// Sends a password-reset link to the account a login belongs to: a pilot name, or an email
+    /// address if it holds an `@`. The link goes to the account's own address, never to anything
+    /// the caller typed. Answers the same whether or not an account holds the login.
+    ///
+    /// A pilot name is only checked for length (an answer that depends on the name's characters
+    /// says nothing about any account); any name of the right length is looked up as it is.
+    pub fn forgot_password_for_login(&self, login: &str) -> Result<(), Error> {
+        let login = login.trim();
+        if login.contains('@') {
+            return self.forgot_password(login);
+        }
+        let key = rules::forgot_login_key(login)?;
+        self.send_reset(|tx| tx.account_by_name_key(&key))
+    }
+
+    /// Issues a reset link to the account `find` returns, if any, and mails it to the account's
+    /// address.
+    fn send_reset(
+        &self,
+        find: impl FnOnce(&store::Tx<'_>) -> Result<Option<store::AccountRow>, Error>,
+    ) -> Result<(), Error> {
         let (token, token_hash) = secret::new_token()?;
         let now = self.clock.now();
         let mut db = self.db();
         let tx = db.tx()?;
-        let Some(acct) = tx.account_by_email_key(&email_key)? else {
+        let Some(acct) = find(&tx)? else {
             return Ok(());
         };
         tx.insert_token(
             &token_hash,
             Purpose::Reset,
             acct.id,
-            &email_key,
+            &rules::email_key(&acct.email),
             now,
             now + RESET_MINUTES * 60,
         )?;

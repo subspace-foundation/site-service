@@ -99,6 +99,18 @@ pub fn name_key(name: &str) -> String {
     name.to_ascii_lowercase()
 }
 
+/// The key "forgot password" looks a pilot name up by, and rate-limits it by: the trimmed name
+/// in lower case. Only the length is checked, so the answer says nothing about which names exist.
+pub fn forgot_login_key(input: &str) -> Result<String, Error> {
+    let name = input.trim();
+    if !(NAME_MIN..=NAME_MAX).contains(&name.chars().count()) {
+        return Err(Error::InvalidName(format!(
+            "A pilot name is {NAME_MIN} to {NAME_MAX} characters."
+        )));
+    }
+    Ok(name_key(name))
+}
+
 /// Characters an email address's local part may hold besides ASCII letters and digits: RFC 5322's
 /// `atext`, which leaves out everything with a meaning in a header (`, ; < > ( ) " \ [ ] :`
 /// and `@`). Quoted local parts are not accepted.

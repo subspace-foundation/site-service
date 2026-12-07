@@ -34,6 +34,8 @@ pub enum Scope {
     MailIp,
     /// Emails asked for, to one address.
     MailAddress,
+    /// "Forgot password" asked for by one pilot name.
+    MailName,
     /// Tries of a link token (confirm, reset) from one client address.
     TokenIp,
     /// Account changes (names, password) by one signed-in account.
@@ -63,6 +65,7 @@ impl Scope {
             Scope::SignInAccount => l(10, 900),
             Scope::MailIp => l(10, 3600),
             Scope::MailAddress => l(3, 3600),
+            Scope::MailName => l(3, 3600),
             Scope::TokenIp => l(20, 900),
             Scope::Account => l(30, 3600),
             Scope::ZoneRequests => l(120, 600),

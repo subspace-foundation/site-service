@@ -158,6 +158,10 @@ impl ApiError {
             format!("The request could not be read: {}", e.body_text()),
         )
     }
+
+    fn bad_request_text(text: &str) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "bad_request", text.to_owned())
+    }
 }
 
 impl From<Error> for ApiError {
@@ -424,7 +428,18 @@ async fn mail_request(
     f: fn(&Accounts, &str) -> Result<(), Error>,
 ) -> ApiResult<Response> {
     let Json(b) = body.map_err(ApiError::bad_request)?;
-    let email = rules::email(&b.email)?;
+    email_request(st, ip, b.email, f).await
+}
+
+/// Mails the owner of an address ("resend the link", "forgot password"), limited per client
+/// address and per email address.
+async fn email_request(
+    st: AppState,
+    ip: ClientIp,
+    email: String,
+    f: fn(&Accounts, &str) -> Result<(), Error>,
+) -> ApiResult<Response> {
+    let email = rules::email(&email)?;
     let key = rules::email_key(&email);
     take_all(
         &st,
@@ -442,12 +457,42 @@ async fn resend(
     mail_request(st, ip, body, Accounts::resend_verification).await
 }
 
+/// `{login}` (a pilot name, or an email address if it holds an `@`) or, from older pages,
+/// `{email}`. Exactly one of the two.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForgotBody {
+    login: Option<String>,
+    email: Option<String>,
+}
+
 async fn forgot(
     State(st): State<AppState>,
     ip: ClientIp,
-    body: Result<Json<EmailBody>, JsonRejection>,
+    body: Result<Json<ForgotBody>, JsonRejection>,
 ) -> ApiResult<Response> {
-    mail_request(st, ip, body, Accounts::forgot_password).await
+    let Json(b) = body.map_err(ApiError::bad_request)?;
+    let login = match (b.login, b.email) {
+        (Some(login), None) => login,
+        (None, Some(email)) => {
+            return email_request(st, ip, email, Accounts::forgot_password).await;
+        }
+        _ => {
+            return Err(ApiError::bad_request_text(
+                "Send either a login (a pilot name or an email address) or an email.",
+            ));
+        }
+    };
+    if login.contains('@') {
+        return email_request(st, ip, login, Accounts::forgot_password).await;
+    }
+    // A pilot name: limited per name as well as per client address. The account's own address is
+    // not used as a key, since a limit that trips for a name because of its email would say which
+    // name the address holds.
+    let key = rules::forgot_login_key(&login)?;
+    take_all(&st, &[(Scope::MailIp, &ip.key()), (Scope::MailName, &key)])?;
+    run(&st, move |a| a.forgot_password_for_login(&login)).await?;
+    Ok(accepted())
 }
 
 #[derive(Deserialize)]
