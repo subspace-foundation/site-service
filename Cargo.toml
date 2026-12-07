@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/site-service"]
 
 [workspace.package]
-version = "0.1.0-dev2"
+version = "0.1.0-dev3"
 edition = "2024"
 rust-version = "1.89"
 license = "GPL-2.0-or-later"
