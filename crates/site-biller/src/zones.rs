@@ -4,12 +4,11 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use oss_biller::ZonePasswords;
-use oss_biller::db::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use site_accounts::{Clock, secret};
 
-use crate::{connect, refused};
+use crate::{Result, connect, refused};
 
 /// Length of a generated zone password: the most a zone can send (oss-biller's
 /// `ZONE_PASSWORD_MAX`), in base64url characters, so about 186 random bits.
@@ -94,7 +93,7 @@ impl SiteZones {
                 revoked_at: r.get(2)?,
             })
         })?;
-        rows.collect()
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
 
