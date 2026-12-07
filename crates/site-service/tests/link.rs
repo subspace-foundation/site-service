@@ -324,3 +324,81 @@ async fn a_connection_that_is_not_ready_in_time_is_closed() {
     assert!(end.is_ok(), "closed within twice PRE_AUTH");
     assert!(started.elapsed() >= site_link::PRE_AUTH - std::time::Duration::from_millis(500));
 }
+
+#[tokio::test]
+async fn binds_sent_together_are_each_looked_at_after_the_pause() {
+    let s = site("pipelined", true).await;
+    let (_, code) = s
+        .call(
+            Method::POST,
+            "/api/me/link-codes",
+            Some(json!({"kind": "claim"})),
+        )
+        .await;
+    let mut ws = s.dial(true).await.expect("dial");
+    let hello = Frame::Hello {
+        protocol: 1,
+        software: Software {
+            name: "test-zone".into(),
+            version: "1.0.0".into(),
+        },
+        ops: Vec::new(),
+        scopes: Vec::new(),
+        zone_id: None,
+        claim: Some(Claim {
+            code: proto::normalize_code(code["code"].as_str().expect("code")).expect("code"),
+            name: None,
+        }),
+    };
+    ws.send(Message::Text(hello.to_text().into()))
+        .await
+        .expect("send");
+    assert!(matches!(next_frame(&mut ws).await, Frame::Welcome { .. }));
+
+    // Two wrong codes and then a right one, in one go before any answer. The site must not even
+    // look at a code until the pause of the wrong one before it has passed, or a zone could guess
+    // at full speed and only wait for the answers.
+    let (_, right) = s
+        .call(
+            Method::POST,
+            "/api/me/link-codes",
+            Some(json!({"kind": "bind"})),
+        )
+        .await;
+    let right = proto::normalize_code(right["code"].as_str().expect("code")).expect("code");
+    let started = std::time::Instant::now();
+    for (n, code) in ["ABCD0000".to_string(), "ABCD0001".to_string(), right]
+        .into_iter()
+        .enumerate()
+    {
+        let bind = Frame::Bind {
+            reference: format!("r{n}"),
+            code,
+            name: "Nova".into(),
+        };
+        ws.send(Message::Text(bind.to_text().into()))
+            .await
+            .expect("send");
+    }
+    tokio::time::sleep(site_link::BIND_FAIL_PAUSE / 2).await;
+    let (_, zones) = s.call(Method::GET, "/api/me/zones", None).await;
+    assert_eq!(
+        zones["zones"][0]["bindings"],
+        json!([]),
+        "the right code was not looked at during the first pause"
+    );
+    assert!(matches!(
+        next_frame(&mut ws).await,
+        Frame::BindFailed { .. }
+    ));
+    assert!(matches!(
+        next_frame(&mut ws).await,
+        Frame::BindFailed { .. }
+    ));
+    assert!(matches!(next_frame(&mut ws).await, Frame::Bound { .. }));
+    let took = started.elapsed();
+    assert!(
+        took >= site_link::BIND_FAIL_PAUSE * 2 - std::time::Duration::from_millis(100),
+        "each failed bind waited its pause: {took:?}"
+    );
+}

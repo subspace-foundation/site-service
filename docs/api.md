@@ -105,5 +105,5 @@ Zones dial `wss://<site>/link/v1` with the WebSocket subprotocol `zone-link.1` (
 0.1.0 in subspace-extensions). The routes above are off (`503 link_off`) unless the service has a
 link key (`SITE_LINK_KEY`). Relayed requests are limited per account (120 per 10 minutes), zone
 connections per client address (30 per 10 minutes). A zone connection must be ready within 10 seconds, at most 64 may wait
-to be ready at once, and wrong bind codes are limited (5 per connection, 20 per zone an hour,
-each answered after a 1-second pause).
+to be ready at once, and wrong bind codes are limited (5 per connection, 5 per player and 60 per zone an
+hour, each followed by a 1-second pause before the zone's next frame is read).

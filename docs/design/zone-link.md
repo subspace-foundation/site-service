@@ -67,10 +67,13 @@ both copies later.
   at most 8 in flight per zone and a 10-second wait. The site relays only the five read ops.
 - A binding's name is the zone's claim; the site cannot check who a zone's player is. Binding a
   name the zone already has a binding for (in any case) **replaces** it, whichever account had
-  it. So a bind needs a code from the account it binds to, and wrong codes are limited: each is
-  answered after a 1-second pause, a connection is closed at its 5th, and a zone that sends 20 in
-  an hour (over all its connections) has every bind refused (`too_many_tries`) for the rest of
-  that hour. A linked zone cannot guess its way through the 40-bit codes.
+  it. So a bind needs a code from the account it binds to, and wrong codes are limited: the site
+  waits 1 second after each before it reads the zone's next frame (so codes sent together are
+  still checked one a second), a connection is closed at its 5th, a player (by name) who types 5
+  in an hour has their binds refused (`too_many_tries`) for the rest of that hour, and a zone that
+  sends 60 in an hour (over all its connections and names) has every bind refused. An expired
+  code was real, so it does not count. A linked zone cannot guess its way through the 40-bit
+  codes, and one player's typos hold up only that player.
 - A connection must be ready (claimed, or proved) within 10 seconds of opening, or it is closed.
   At most 64 connections may be open and not yet ready at once; past that, new ones are closed
   at once.

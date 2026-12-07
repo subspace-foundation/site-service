@@ -497,7 +497,7 @@ fn wrong_bind(z: &mut Zone, n: usize) -> (Vec<Frame>, bool) {
         &Frame::Bind {
             reference: format!("w{n}"),
             code: format!("ABCD{n:04}"),
-            name: "Vega".into(),
+            name: format!("P{n}"),
         }
         .to_text(),
     )
@@ -617,4 +617,74 @@ fn housekeeping_removes_expired_codes() {
     assert_eq!(s.link.tidy().expect("tidy"), 0, "a code still good stays");
     s.clock.advance(site_link::CODE_SECONDS);
     assert_eq!(s.link.tidy().expect("tidy"), 1);
+}
+
+#[test]
+fn one_players_wrong_codes_bar_only_that_player() {
+    let s = site("bind-name");
+    let nova = s.member("Nova", "nova@example.org");
+    let vega = s.member("Vega", "vega@example.org");
+    let rigel = s.member("Rigel", "rigel@example.org");
+    let (_, zone_id, secret) = s.linked(nova, None);
+    let bind = |z: &mut Zone, code: String, name: &str| {
+        z.say_raw(
+            &Frame::Bind {
+                reference: "r".into(),
+                code,
+                name: name.into(),
+            }
+            .to_text(),
+        )
+    };
+    let mut z = s.zone();
+    z.prove(&zone_id, &secret);
+    for n in 0..site_link::BIND_TRIES_PER_NAME {
+        let (out, _) = bind(&mut z, format!("WXYZ{n:04}"), "vega");
+        assert_eq!(error_code(&out), Some("unknown_code"));
+    }
+    // The connection closed at its fifth wrong code; the zone dials again.
+    let mut z = s.zone();
+    z.prove(&zone_id, &secret);
+    let (out, closed) = bind(&mut z, s.code(vega, CodeKind::Bind), "Vega");
+    assert_eq!(
+        error_code(&out),
+        Some("too_many_tries"),
+        "Vega is barred, any case"
+    );
+    assert!(!closed, "the zone stays connected");
+    assert!(s.link.zones(vega).expect("zones").is_empty());
+    let (out, _) = bind(&mut z, s.code(rigel, CodeKind::Bind), "Rigel");
+    assert!(
+        matches!(out.first(), Some(Frame::Bound { .. })),
+        "another player binds: {out:?}"
+    );
+
+    s.clock.advance(site_link::BIND_WINDOW);
+    let (out, _) = bind(&mut z, s.code(vega, CodeKind::Bind), "Vega");
+    assert!(
+        matches!(out.first(), Some(Frame::Bound { .. })),
+        "after the hour: {out:?}"
+    );
+}
+
+#[test]
+fn an_expired_code_is_not_counted_as_a_guess() {
+    let s = site("bind-expired");
+    let nova = s.member("Nova", "nova@example.org");
+    let vega = s.member("Vega", "vega@example.org");
+    let (mut z, _, _) = s.linked(nova, None);
+    for _ in 0..site_link::BIND_TRIES_PER_CONNECTION + 1 {
+        let code = s.code(vega, CodeKind::Bind);
+        s.clock.advance(site_link::CODE_SECONDS);
+        let (out, closed) = z.say_raw(
+            &Frame::Bind {
+                reference: "r".into(),
+                code,
+                name: "Vega".into(),
+            }
+            .to_text(),
+        );
+        assert_eq!(error_code(&out), Some("expired_code"));
+        assert!(!closed, "expired codes do not count toward the limits");
+    }
 }
