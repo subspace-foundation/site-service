@@ -44,10 +44,15 @@ pub const PRE_AUTH: Duration = Duration::from_secs(10);
 pub const MAX_UNREADY: usize = 64;
 /// Failed bind codes a connection may send; it is closed at this many.
 pub const BIND_TRIES_PER_CONNECTION: u32 = 5;
-/// Failed bind codes a zone may send in [`BIND_WINDOW`] over all its connections; past this its
-/// binds are refused without looking at the code until the window has passed.
-pub const BIND_TRIES_PER_ZONE: u32 = 20;
-/// The window [`BIND_TRIES_PER_ZONE`] counts in, in seconds.
+/// Wrong bind codes one of a zone's players (by name) may send in [`BIND_WINDOW`]; past this that
+/// name's binds are refused, without looking at the code, until the window has passed. Other
+/// players in the zone are not held up by one player's typos.
+pub const BIND_TRIES_PER_NAME: u32 = 5;
+/// Wrong bind codes a zone may send in [`BIND_WINDOW`] over all its connections and names; past
+/// this all its binds are refused, without looking at the code, until the window has passed. It
+/// is the bound on a zone that guesses (by making up names); far above what typos reach.
+pub const BIND_TRIES_PER_ZONE: u32 = 60;
+/// The window the bind limits count in, in seconds.
 pub const BIND_WINDOW: i64 = 3600;
 /// How long the site waits before answering a failed bind.
 pub const BIND_FAIL_PAUSE: Duration = Duration::from_secs(1);
@@ -483,26 +488,24 @@ impl Link {
         Ok(n)
     }
 
-    /// Whether `zone_id` has used up its failed binds for now.
-    fn zone_barred(&self, zone_id: &str) -> bool {
+    /// Whether the counter `key` has reached `limit` in the current window.
+    fn barred(&self, key: &str, limit: u32) -> bool {
         let now = self.clock.now();
         lock(&self.bind_misses)
-            .get(zone_id)
-            .is_some_and(|&(start, n)| start + BIND_WINDOW > now && n >= BIND_TRIES_PER_ZONE)
+            .get(key)
+            .is_some_and(|&(start, n)| start + BIND_WINDOW > now && n >= limit)
     }
 
-    /// Counts a failed bind against `zone_id`.
-    fn zone_missed(&self, zone_id: &str) {
+    /// Counts a wrong bind code against the counter `key`; the count in this window.
+    fn missed(&self, key: &str) -> u32 {
         let now = self.clock.now();
         let mut m = lock(&self.bind_misses);
-        let e = m.entry(zone_id.to_owned()).or_insert((now, 0));
+        let e = m.entry(key.to_owned()).or_insert((now, 0));
         if e.0 + BIND_WINDOW <= now {
             *e = (now, 0);
         }
         e.1 += 1;
-        if e.1 == BIND_TRIES_PER_ZONE {
-            tracing::warn!(target: "link", zone = zone_id, "a zone sent {BIND_TRIES_PER_ZONE} wrong bind codes; its binds are refused for now");
-        }
+        e.1
     }
 
     /// Uses up a code of `kind`: the account it was for, or the error to send.
@@ -827,7 +830,9 @@ impl ZoneSession {
                 code,
                 name,
             } => {
-                if self.link.zone_barred(zone_id) {
+                // The counters: the zone's, and its player's (by name, as the site matches it).
+                let player = format!("{zone_id}\n{}", name.to_ascii_lowercase());
+                if self.link.barred(zone_id, BIND_TRIES_PER_ZONE) {
                     let _ = self.out.send(Out::Pause(BIND_FAIL_PAUSE));
                     self.send(&Frame::BindFailed {
                         reference,
@@ -838,10 +843,28 @@ impl ZoneSession {
                     });
                     return self.close();
                 }
+                if self.link.barred(&player, BIND_TRIES_PER_NAME) {
+                    let _ = self.out.send(Out::Pause(BIND_FAIL_PAUSE));
+                    self.send(&Frame::BindFailed {
+                        reference,
+                        error: ErrorObj::new(
+                            "too_many_tries",
+                            "You typed too many wrong codes. Try again in an hour.",
+                        ),
+                    });
+                    return true;
+                }
                 let answer = match self.link.take_code(&code, CodeKind::Bind) {
+                    // A code that was real but ran out is not a guess: not counted.
+                    Err(error) if error.code == "expired_code" => {
+                        Frame::BindFailed { reference, error }
+                    }
                     Err(error) => {
                         self.bind_misses += 1;
-                        self.link.zone_missed(zone_id);
+                        self.link.missed(&player);
+                        if self.link.missed(zone_id) == BIND_TRIES_PER_ZONE {
+                            tracing::warn!(target: "link", zone = zone_id, "a zone sent {BIND_TRIES_PER_ZONE} wrong bind codes; its binds are refused for now");
+                        }
                         let _ = self.out.send(Out::Pause(BIND_FAIL_PAUSE));
                         self.send(&Frame::BindFailed { reference, error });
                         if self.bind_misses >= BIND_TRIES_PER_CONNECTION {

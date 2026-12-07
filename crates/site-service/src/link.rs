@@ -122,6 +122,18 @@ pub(crate) async fn zone_socket(
         .on_upgrade(move |socket| pump(link, socket)))
 }
 
+/// Carries out one thing a session queued; false when the connection is to end.
+async fn deliver(socket: &mut WebSocket, o: Out) -> bool {
+    match o {
+        Out::Text(t) => socket.send(Message::Text(t.into())).await.is_ok(),
+        Out::Pause(d) => {
+            tokio::time::sleep(d).await;
+            true
+        }
+        Out::Close => false,
+    }
+}
+
 /// Moves frames between one zone's socket and its session until either side closes, or until
 /// [`site_link::PRE_AUTH`] passes with the zone not yet ready.
 async fn pump(link: Arc<Link>, mut socket: WebSocket) {
@@ -143,9 +155,10 @@ async fn pump(link: Arc<Link>, mut socket: WebSocket) {
             m = socket.recv() => match m {
                 Some(Ok(Message::Text(t))) => {
                     heard = Instant::now();
-                    // The session's work is SQLite, so it runs off the async threads. On false
-                    // it has queued its last frames and a Close; the arm below sends them and
-                    // ends the loop.
+                    // The session's work is SQLite, so it runs off the async threads. What it
+                    // queued (its answer, any Pause before it, a Close) is sent before the next
+                    // frame is read, so a zone that sends several binds at once still waits out
+                    // each failed one's pause.
                     let Some(mut s) = session.take() else { break };
                     match tokio::task::spawn_blocking(move || {
                         s.on_text(t.as_str());
@@ -159,19 +172,28 @@ async fn pump(link: Arc<Link>, mut socket: WebSocket) {
                             break;
                         }
                     }
+                    let mut open = true;
+                    while let Ok(o) = out.try_recv() {
+                        if !deliver(&mut socket, o).await {
+                            open = false;
+                            break;
+                        }
+                    }
+                    if !open {
+                        break;
+                    }
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => heard = Instant::now(),
                 // A binary frame is a protocol error; a close or an error ends the connection.
                 _ => break,
             },
             o = out.recv() => match o {
-                Some(Out::Text(t)) => {
-                    if socket.send(Message::Text(t.into())).await.is_err() {
+                Some(o) => {
+                    if !deliver(&mut socket, o).await {
                         break;
                     }
                 }
-                Some(Out::Pause(d)) => tokio::time::sleep(d).await,
-                Some(Out::Close) | None => break,
+                None => break,
             },
             _ = ping.tick() => {
                 if heard.elapsed() > IDLE
