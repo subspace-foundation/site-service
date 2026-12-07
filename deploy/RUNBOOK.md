@@ -57,6 +57,7 @@ SITE_TRUST_PROXY=1                 # the proxy below is on the same host and set
 | `SITE_MAIL_FROM` | (required to send) | Sender address of account emails. |
 | `SITE_TRUST_PROXY` | `0` | Take the client address from the last `X-Forwarded-For` entry. Only behind a proxy on the same host. |
 | `SITE_COOKIE_SECURE` | `1` | `0` only for plain-HTTP local development. |
+| `SITE_LINK_KEY` | (off) | 64 hex digits (`openssl rand -hex 32`) sealing zone-link secrets in the database. Turns on `/link/v1` and the zone routes. Needs `SITE_DATABASE` to be a file. Keep it out of backups of the database; losing it unlinks every zone (each must be linked again). |
 | `SITE_BILLER_LISTEN` | (off) | UDP `address:port` for the central biller, for example `0.0.0.0:1850`. Needs `SITE_DATABASE` to be a file. See "The central biller". |
 | `RUST_LOG` | `info` | Log filter. |
 
@@ -135,6 +136,10 @@ CORS). In Caddy, inside the site's block:
 ```
 example.org {
     handle /api/* {
+        reverse_proxy 127.0.0.1:8480
+    }
+    # Zones dial in here (WebSocket); Caddy passes the upgrade through.
+    handle /link/* {
         reverse_proxy 127.0.0.1:8480
     }
     # ... the static site

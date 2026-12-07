@@ -5,6 +5,7 @@
 //! the same origin, so the API needs no CORS and the session cookie can be `__Host-` prefixed.
 
 pub mod config;
+mod link;
 pub mod mailers;
 pub mod ratelimit;
 
@@ -40,6 +41,7 @@ struct Inner {
     origin: String,
     trust_proxy: bool,
     cookie_secure: bool,
+    link: Option<Arc<site_link::Link>>,
 }
 
 impl AppState {
@@ -59,7 +61,23 @@ impl AppState {
             origin: origin.trim_end_matches('/').to_owned(),
             trust_proxy,
             cookie_secure,
+            link: None,
         }))
+    }
+
+    /// Turns on the zone link (`/link/v1` and the zone routes under `/api/me/`). Call before the
+    /// state is shared.
+    pub fn with_link(self, link: Arc<site_link::Link>) -> Self {
+        let Ok(mut inner) = Arc::try_unwrap(self.0) else {
+            panic!("AppState::with_link is called before the state is cloned");
+        };
+        inner.link = Some(link);
+        Self(Arc::new(inner))
+    }
+
+    /// The zone link, if it is on.
+    pub fn link(&self) -> Option<Arc<site_link::Link>> {
+        self.0.link.clone()
     }
 
     /// The account service (for housekeeping).
@@ -90,6 +108,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/names/{name}", delete(release_name))
         .route("/api/me/password", post(change_password))
         .route("/api/me/game-pass", post(game_pass))
+        .route("/api/me/link-codes", post(link::new_code))
+        .route("/api/me/zones", get(link::zones))
+        .route("/api/me/zones/{zone_id}", delete(link::revoke))
+        .route("/api/me/zones/{zone_id}/ops", post(link::op))
+        .route("/api/me/bindings/{binding}", delete(link::unbind))
+        .route("/link/v1", get(link::zone_socket))
         .route("/api/password/forgot", post(forgot))
         .route("/api/password/reset", post(reset))
         .fallback(not_found)
@@ -107,6 +131,8 @@ pub struct ApiError {
     code: &'static str,
     message: String,
     retry_after: Option<u64>,
+    /// For `zone_error`: the code the zone answered with.
+    zone_code: Option<String>,
 }
 
 impl ApiError {
@@ -116,6 +142,7 @@ impl ApiError {
             code,
             message: message.into(),
             retry_after: None,
+            zone_code: None,
         }
     }
 
@@ -167,11 +194,11 @@ impl From<RetryAfter> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let mut res = (
-            self.status,
-            Json(json!({"error": {"code": self.code, "message": self.message}})),
-        )
-            .into_response();
+        let mut error = json!({"code": self.code, "message": self.message});
+        if let Some(z) = self.zone_code {
+            error["zone_code"] = json!(z);
+        }
+        let mut res = (self.status, Json(json!({ "error": error }))).into_response();
         if let Some(s) = self.retry_after {
             res.headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from(s));
@@ -469,6 +496,12 @@ async fn sign_out(State(st): State<AppState>, headers: HeaderMap) -> ApiResult<R
 async fn me(State(st): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Account>> {
     let t = require_session(&st, &headers)?;
     Ok(Json(run(&st, move |a| a.account_for_session(&t)).await?))
+}
+
+/// The signed-in account (no rate limit taken).
+async fn session_account(st: &AppState, headers: &HeaderMap) -> ApiResult<Account> {
+    let t = require_session(st, headers)?;
+    run(st, move |a| a.account_for_session(&t)).await
 }
 
 /// Resolves the session and takes from the account's bucket.
