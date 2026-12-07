@@ -1,8 +1,9 @@
 # Seam: the zone link
 
-**Designed, not built.** The zone link (spec `zone-link`, 0.1.0) is the authenticated WebSocket a
-zone dials out to the site on. This page says where the site end will live in this service and
-what it needs from accounts.
+**Built: phase 1** (crate `site-link`, on when `SITE_LINK_KEY` is set). The zone link (spec
+`zone-link`, 0.1.0) is the authenticated WebSocket a zone dials out to the site on. This page says
+where the site end lives in this service and what it needs from accounts. The routes are in
+`docs/api.md`.
 
 ## Where it lives
 
@@ -10,7 +11,8 @@ A new crate, `site-link`, beside `site-accounts`:
 
 - the WebSocket endpoint `wss://<site>/link/v1` (subprotocol `zone-link.1`), served by the same
   HTTP server under `/link/`;
-- tables `zones`, `claim_codes`, `bindings`, and the live status cache (in memory);
+- tables `link_zones`, `link_codes` (claim and bind codes) and `link_bindings` (schema 3), and the
+  live connections (in memory);
 - the "My zones" API under `/api/me/zones`.
 
 `site-link` depends on `site-accounts` for exactly two things, both already there:
@@ -33,7 +35,8 @@ checks before acting on a request from the site.
   `bindings (id, zone_id, account_id, zone_name, bound_at)`. The profile then shows "*name* in
   *Zone*". No password crosses.
 - **Shared-account zones** (central biller): a login through the biller already proves the name,
-  so the site can bind on the first login it sees, with no code.
+  so the site can bind on the first login it sees, with no code. *Not built yet*: phase 1 binds by
+  code everywhere.
 - Unbinding (`?unlink`, or from the site) deletes the row and sends `unbind`.
 - Deleting an account deletes its bindings (`ON DELETE CASCADE` from `accounts`).
 
@@ -46,14 +49,36 @@ impersonate a zone. Revoking a zone deletes its secret and sends `revoked`.
 
 ## Types shared with the zone end
 
-oss-server's `zonelink` module speaks the same messages. The message types should come from one
-place so the two ends cannot drift; where that crate lives (in oss-server's workspace, or a small
-crate of its own) is decided when this is built. Until then both ends test against the spec's
-conformance vectors.
+oss-server's `zonelink` module speaks the same messages. `site-link`'s `proto` module is a copy of
+oss-server's, and both test against the spec's conformance vectors (copied in
+`crates/site-link/tests/vectors/`), so they cannot drift unnoticed. A small shared crate can replace
+both copies later.
+
+## As built
+
+- A zone belongs to the account whose claim code linked it; only that account can revoke it.
+  Accounts with a binding there see it too, without the revoke.
+- Zone and binding ids are random (`z` or `b` and 16 hex digits). Codes are 40 random bits,
+  stored as the SHA-256 of their normal form, single use, valid 10 minutes.
+- The secret is sealed with XChaCha20-Poly1305 under `SITE_LINK_KEY`, bound to its zone id. A
+  proof is compared in constant time; an unknown zone and a wrong proof get the same
+  `unauthorized`.
+- A request is relayed as the account's binding in that zone (the first, or the one named), with
+  at most 8 in flight per zone and a 10-second wait. The site relays only the five read ops.
+- A binding's name is the zone's claim; the site cannot check who a zone's player is. Binding a
+  name the zone already has a binding for (in any case) **replaces** it, whichever account had
+  it. So a bind needs a code from the account it binds to, and wrong codes are limited: each is
+  answered after a 1-second pause, a connection is closed at its 5th, and a zone that sends 20 in
+  an hour (over all its connections) has every bind refused (`too_many_tries`) for the rest of
+  that hour. A linked zone cannot guess its way through the 40-bit codes.
+- A connection must be ready (claimed, or proved) within 10 seconds of opening, or it is closed.
+  At most 64 connections may be open and not yet ready at once; past that, new ones are closed
+  at once.
+- Hourly housekeeping removes expired link codes.
 
 ## Order of work
 
-1. `site-link`: claim, challenge, `ready`, `revoked`; the zones table; the conformance vectors as
-   tests.
-2. Bindings and link codes; "My zones" read-only (status, settings view).
+1. Done: `site-link`: claim, challenge, `ready`, `revoked`; the zones table; the conformance
+   vectors as tests.
+2. Done here: bindings, link codes and the "My zones" API. The pages are the website's.
 3. Requests the zone checks one by one (settings, maps), as the spec grows.

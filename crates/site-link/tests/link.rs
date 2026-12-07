@@ -1,0 +1,620 @@
+//! The site end of the link, driven frame by frame with no network: claims, proofs, binds,
+//! relayed requests, revocation and unlinking.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::{Map, Value, json};
+use site_accounts::{Accounts, ManualClock, MemoryMailer, mail};
+use site_link::proto::{self, Claim, ErrorObj, Frame, Software};
+use site_link::{CodeKind, Link, LinkError, LinkKey, Out, ZoneSession};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+const T0: i64 = 1_800_000_000;
+
+struct Site {
+    dir: PathBuf,
+    accounts: Accounts,
+    clock: Arc<ManualClock>,
+    mail: Arc<MemoryMailer>,
+    link: Arc<Link>,
+    path: PathBuf,
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn site(tag: &str) -> Site {
+    let dir = std::env::temp_dir().join(format!("site-link-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("site.db");
+    let clock = Arc::new(ManualClock::at(T0));
+    let mail = Arc::new(MemoryMailer::new());
+    let accounts =
+        Accounts::open(&path, "https://example.org", clock.clone(), mail.clone()).expect("open");
+    let link =
+        Arc::new(Link::open(&path, LinkKey::from_bytes([5; 32]), clock.clone()).expect("link"));
+    Site {
+        dir,
+        accounts,
+        clock,
+        mail,
+        link,
+        path,
+    }
+}
+
+impl Site {
+    /// A confirmed account; its id.
+    fn member(&self, name: &str, email: &str) -> i64 {
+        self.accounts
+            .sign_up(name, email, "correct horse")
+            .expect("sign up");
+        let t = self
+            .mail
+            .last_token(email, mail::CONFIRM_PATH)
+            .expect("link");
+        self.accounts.verify_email(&t).expect("verify").account.id
+    }
+
+    fn code(&self, account: i64, kind: CodeKind) -> String {
+        let c = self.link.new_code(account, kind).expect("code");
+        assert_eq!(c.code.len(), 9, "shown as two groups of four");
+        proto::normalize_code(&c.code).expect("a code")
+    }
+
+    fn zone(&self) -> Zone {
+        let (session, rx) = self.link.session().expect("room for a connection");
+        Zone { session, rx }
+    }
+
+    /// Links a new zone with a claim from `account`, typed by `name`; the zone id and secret.
+    fn linked(&self, account: i64, name: Option<&str>) -> (Zone, String, [u8; 32]) {
+        let mut z = self.zone();
+        let code = self.code(account, CodeKind::Claim);
+        let out = z.say(&hello(None, Some((&code, name))));
+        let Some(Frame::Welcome {
+            zone_id,
+            secret,
+            binding,
+        }) = out.first().cloned()
+        else {
+            panic!("welcome: {out:?}");
+        };
+        assert_eq!(binding.is_some(), name.is_some());
+        let secret = proto::unhex32(&secret).expect("secret");
+        (z, zone_id, secret)
+    }
+}
+
+struct Zone {
+    session: ZoneSession,
+    rx: UnboundedReceiver<Out>,
+}
+
+impl Zone {
+    /// Sends a frame; returns the frames the site sent back (and whether it closed).
+    fn say_raw(&mut self, text: &str) -> (Vec<Frame>, bool) {
+        let open = self.session.on_text(text);
+        let (frames, closed) = self.drain();
+        assert_eq!(
+            open, !closed,
+            "on_text says close exactly when Close is queued"
+        );
+        (frames, closed)
+    }
+
+    fn say(&mut self, f: &Frame) -> Vec<Frame> {
+        self.say_raw(&f.to_text()).0
+    }
+
+    fn drain(&mut self) -> (Vec<Frame>, bool) {
+        let mut frames = Vec::new();
+        let mut closed = false;
+        while let Ok(o) = self.rx.try_recv() {
+            match o {
+                Out::Text(t) => {
+                    frames.push(proto::parse_frame(&t, proto::MAX_FRAME).expect("frame"))
+                }
+                Out::Close => closed = true,
+                Out::Pause(_) => {}
+            }
+        }
+        (frames, closed)
+    }
+
+    /// Reconnects with a proof made from `secret`; the site's answer and whether it closed.
+    fn prove(&mut self, zone_id: &str, secret: &[u8]) -> (Vec<Frame>, bool) {
+        let out = self.say(&hello(Some(zone_id), None));
+        let Some(Frame::Challenge { nonce }) = out.first().cloned() else {
+            panic!("challenge: {out:?}");
+        };
+        self.say_raw(
+            &Frame::Auth {
+                proof: proto::auth_proof(secret, zone_id, &nonce),
+            }
+            .to_text(),
+        )
+    }
+}
+
+fn hello(zone_id: Option<&str>, claim: Option<(&str, Option<&str>)>) -> Frame {
+    Frame::Hello {
+        protocol: 1,
+        software: Software {
+            name: "test-zone".into(),
+            version: "1.0.0".into(),
+        },
+        ops: site_link::READ_OPS.iter().map(|s| s.to_string()).collect(),
+        scopes: vec!["read".into()],
+        zone_id: zone_id.map(str::to_owned),
+        claim: claim.map(|(code, name)| Claim {
+            code: code.to_owned(),
+            name: name.map(str::to_owned),
+        }),
+    }
+}
+
+fn error_code(f: &[Frame]) -> Option<&str> {
+    match f.first() {
+        Some(Frame::Error { error }) | Some(Frame::BindFailed { error, .. }) => {
+            Some(error.code.as_str())
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn a_claim_links_the_zone_to_its_account_and_binds_the_claimer() {
+    let s = site("claim");
+    let nova = s.member("Nova", "nova@example.org");
+    let (_z, zone_id, _) = s.linked(nova, Some("Nova"));
+    assert!(proto::is_identifier(&zone_id));
+
+    let zones = s.link.zones(nova).expect("zones");
+    assert_eq!(zones.len(), 1);
+    let z = &zones[0];
+    assert!(z.owner && z.online);
+    assert_eq!(z.software, "test-zone 1.0.0");
+    assert_eq!(z.scopes, ["read"]);
+    assert_eq!(z.bindings.len(), 1);
+    assert_eq!(z.bindings[0].name, "Nova");
+
+    // A config claim binds nobody.
+    let (_z2, _, _) = s.linked(nova, None);
+    assert_eq!(s.link.zones(nova).expect("zones").len(), 2);
+}
+
+#[test]
+fn a_code_works_once_and_not_after_ten_minutes() {
+    let s = site("codes");
+    let nova = s.member("Nova", "nova@example.org");
+    let code = s.code(nova, CodeKind::Claim);
+    let mut z = s.zone();
+    assert!(matches!(
+        z.say(&hello(None, Some((&code, None)))).first(),
+        Some(Frame::Welcome { .. })
+    ));
+    let mut again = s.zone();
+    let (out, closed) = again.say_raw(&hello(None, Some((&code, None))).to_text());
+    assert_eq!((error_code(&out), closed), (Some("unknown_code"), true));
+
+    let late = s.code(nova, CodeKind::Claim);
+    s.clock.advance(601);
+    let (out, closed) = s
+        .zone()
+        .say_raw(&hello(None, Some((&late, None))).to_text());
+    assert_eq!((error_code(&out), closed), (Some("expired_code"), true));
+
+    // A bind code is not a claim code.
+    let bind = s.code(nova, CodeKind::Bind);
+    let (out, _) = s
+        .zone()
+        .say_raw(&hello(None, Some((&bind, None))).to_text());
+    assert_eq!(error_code(&out), Some("unknown_code"));
+}
+
+#[test]
+fn a_linked_zone_proves_its_secret_on_every_connection() {
+    let s = site("proof");
+    let nova = s.member("Nova", "nova@example.org");
+    let (first, zone_id, secret) = s.linked(nova, None);
+    drop(first);
+    assert!(
+        !s.link.online(&zone_id),
+        "offline once its connection is gone"
+    );
+
+    let mut z = s.zone();
+    let (out, closed) = z.prove(&zone_id, &secret);
+    assert_eq!(
+        out,
+        vec![Frame::Ready {
+            zone_id: zone_id.clone()
+        }]
+    );
+    assert!(!closed);
+    assert_eq!(z.session.zone_id(), Some(zone_id.as_str()));
+    assert!(s.link.online(&zone_id));
+    assert!(s.link.zones(nova).expect("zones")[0].seen_at.is_some());
+
+    let (out, closed) = s.zone().prove(&zone_id, &[1; 32]);
+    assert_eq!((error_code(&out), closed), (Some("unauthorized"), true));
+    let (out, closed) = s.zone().prove("z_unknown", &secret);
+    assert_eq!((error_code(&out), closed), (Some("unauthorized"), true));
+
+    // The secret is sealed with the link key: another key can't use the stored secret.
+    let other =
+        Arc::new(Link::open(&s.path, LinkKey::from_bytes([6; 32]), s.clock.clone()).expect("link"));
+    let (session, rx) = other.session().expect("room");
+    let mut z = Zone { session, rx };
+    let (out, _) = z.prove(&zone_id, &secret);
+    assert_eq!(error_code(&out), Some("unauthorized"));
+}
+
+#[test]
+fn bad_or_unexpected_frames_close_the_connection() {
+    let s = site("bad");
+    let mut z = s.zone();
+    let (_, closed) = z.say_raw("not json");
+    assert!(closed);
+
+    let mut z = s.zone();
+    let (out, closed) = z.say_raw(r#"{"type":"from_the_future"}"#);
+    assert!(out.is_empty() && !closed, "unknown types are ignored");
+    let (_, closed) = z.say_raw(&Frame::Unlink.to_text());
+    assert!(closed, "nothing but hello before the connection is ready");
+
+    let mut z = s.zone();
+    let mut h = serde_json::to_value(hello(Some("z1"), None)).expect("v");
+    h["protocol"] = json!(2);
+    let (out, closed) = z.say_raw(&h.to_string());
+    assert_eq!(
+        (error_code(&out), closed),
+        (Some("unsupported_protocol"), true)
+    );
+}
+
+#[test]
+fn a_bind_code_binds_the_player_who_types_it_to_its_account() {
+    let s = site("bind");
+    let nova = s.member("Nova", "nova@example.org");
+    let vega = s.member("Vega", "vega@example.org");
+    let rigel = s.member("Rigel", "rigel@example.org");
+    let (mut z, zone_id, _) = s.linked(nova, Some("Nova"));
+    assert!(s.link.zones(vega).expect("zones").is_empty());
+
+    let code = s.code(vega, CodeKind::Bind);
+    let out = z.say(&Frame::Bind {
+        reference: "r1".into(),
+        code,
+        name: "Vega".into(),
+    });
+    let Some(Frame::Bound { reference, binding }) = out.first().cloned() else {
+        panic!("bound: {out:?}");
+    };
+    assert_eq!(reference, "r1");
+    let zones = s.link.zones(vega).expect("zones");
+    assert_eq!(zones.len(), 1);
+    assert!(!zones[0].owner);
+    assert_eq!(zones[0].bindings[0].binding, binding);
+
+    // The same name bound again (for another account) moves the binding.
+    let code = s.code(rigel, CodeKind::Bind);
+    z.say(&Frame::Bind {
+        reference: "r2".into(),
+        code,
+        name: "VEGA".into(),
+    });
+    assert!(s.link.zones(vega).expect("zones").is_empty());
+    assert_eq!(
+        s.link.zones(rigel).expect("zones")[0].bindings[0].name,
+        "VEGA"
+    );
+
+    let out = z.say(&Frame::Bind {
+        reference: "r3".into(),
+        code: "ABCD1234".into(),
+        name: "Vega".into(),
+    });
+    assert_eq!(error_code(&out), Some("unknown_code"));
+
+    // The zone forgets a binding.
+    let b = s.link.zones(nova).expect("zones")[0].bindings[0]
+        .binding
+        .clone();
+    z.say(&Frame::Unbind { binding: b });
+    assert!(s.link.zones(nova).expect("zones")[0].bindings.is_empty());
+    let _ = zone_id;
+}
+
+/// Runs `request` on a task, answers it as the zone with `answer`, and returns the result.
+async fn relay(
+    s: &Site,
+    z: &mut Zone,
+    account: i64,
+    zone_id: &str,
+    op: &str,
+    answer: impl FnOnce(String, String) -> Frame,
+) -> Result<Map<String, Value>, LinkError> {
+    let link = s.link.clone();
+    let (zid, op2) = (zone_id.to_owned(), op.to_owned());
+    let task =
+        tokio::spawn(async move { link.request(account, &zid, None, &op2, Map::new()).await });
+    let (id, binding) = loop {
+        tokio::task::yield_now().await;
+        if let (frames, _) = z.drain()
+            && let Some(Frame::Req {
+                id, binding, op: o, ..
+            }) = frames.into_iter().next()
+        {
+            assert_eq!(o, op);
+            break (id, binding);
+        }
+    };
+    assert!(z.session.on_text(&answer(id, binding).to_text()));
+    task.await.expect("task")
+}
+
+#[tokio::test]
+async fn requests_are_relayed_for_the_accounts_binding_and_answered() {
+    let s = site("relay");
+    let nova = s.member("Nova", "nova@example.org");
+    let (mut z, zone_id, _) = s.linked(nova, Some("Nova"));
+    let mine = s.link.zones(nova).expect("zones")[0].bindings[0]
+        .binding
+        .clone();
+
+    let got = relay(&s, &mut z, nova, &zone_id, "list_arenas", |id, binding| {
+        assert_eq!(binding, mine);
+        let mut ok = Map::new();
+        ok.insert("arenas".into(), json!([]));
+        Frame::Res {
+            id,
+            ok: Some(ok),
+            error: None,
+        }
+    })
+    .await;
+    assert_eq!(got.expect("ok")["arenas"], json!([]));
+
+    let got = relay(&s, &mut z, nova, &zone_id, "get_settings", |id, _| {
+        Frame::Res {
+            id,
+            ok: None,
+            error: Some(ErrorObj::new("forbidden", "")),
+        }
+    })
+    .await;
+    assert_eq!(got, Err(LinkError::Zone(ErrorObj::new("forbidden", ""))));
+
+    let r = s
+        .link
+        .request(nova, &zone_id, None, "set_settings", Map::new());
+    assert_eq!(r.await, Err(LinkError::UnknownOp));
+}
+
+#[tokio::test]
+async fn a_request_needs_a_binding_a_connected_zone_and_room() {
+    let s = site("needs");
+    let nova = s.member("Nova", "nova@example.org");
+    let vega = s.member("Vega", "vega@example.org");
+    let (z, zone_id, _) = s.linked(nova, None);
+    let ask = |who| s.link.request(who, &zone_id, None, "zone_info", Map::new());
+    assert_eq!(
+        ask(nova).await,
+        Err(LinkError::NoBinding),
+        "owner, no binding"
+    );
+    assert_eq!(ask(vega).await, Err(LinkError::NotFound), "not their zone");
+    drop(z);
+
+    let (z, zone_id, _) = s.linked(nova, Some("Nova"));
+    let mut waiting = Vec::new();
+    for _ in 0..site_link::MAX_IN_FLIGHT {
+        let link = s.link.clone();
+        let zid = zone_id.clone();
+        waiting.push(tokio::spawn(async move {
+            link.request(nova, &zid, None, "zone_info", Map::new())
+                .await
+        }));
+    }
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    let busy = s
+        .link
+        .request(nova, &zone_id, None, "zone_info", Map::new());
+    assert_eq!(busy.await, Err(LinkError::Busy));
+    drop(z); // the zone goes away: everything waiting ends
+    for w in waiting {
+        assert_eq!(w.await.expect("task"), Err(LinkError::Offline));
+    }
+    let r = s
+        .link
+        .request(nova, &zone_id, None, "zone_info", Map::new());
+    assert_eq!(r.await, Err(LinkError::Offline));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_zone_that_does_not_answer_times_out() {
+    let s = site("timeout");
+    let nova = s.member("Nova", "nova@example.org");
+    let (_z, zone_id, _) = s.linked(nova, Some("Nova"));
+    let r = s
+        .link
+        .request(nova, &zone_id, None, "zone_info", Map::new());
+    assert_eq!(r.await, Err(LinkError::Timeout));
+}
+
+#[test]
+fn revoking_a_zone_tells_it_and_refuses_it_after() {
+    let s = site("revoke");
+    let nova = s.member("Nova", "nova@example.org");
+    let vega = s.member("Vega", "vega@example.org");
+    let (mut z, zone_id, secret) = s.linked(nova, Some("Nova"));
+    assert_eq!(s.link.revoke(vega, &zone_id), Err(LinkError::NotFound));
+    s.link.revoke(nova, &zone_id).expect("revoke");
+    let (frames, closed) = z.drain();
+    assert_eq!((frames, closed), (vec![Frame::Revoked], true));
+    assert!(s.link.zones(nova).expect("zones").is_empty());
+    let (out, _) = s.zone().prove(&zone_id, &secret);
+    assert_eq!(error_code(&out), Some("unauthorized"));
+}
+
+#[test]
+fn a_zone_that_unlinks_is_forgotten() {
+    let s = site("unlink");
+    let nova = s.member("Nova", "nova@example.org");
+    let (mut z, zone_id, secret) = s.linked(nova, Some("Nova"));
+    let (_, closed) = z.say_raw(&Frame::Unlink.to_text());
+    assert!(closed);
+    assert!(s.link.zones(nova).expect("zones").is_empty());
+    let (out, _) = s.zone().prove(&zone_id, &secret);
+    assert_eq!(error_code(&out), Some("unauthorized"));
+}
+
+#[test]
+fn an_account_can_drop_its_own_binding_on_the_site() {
+    let s = site("unbind");
+    let nova = s.member("Nova", "nova@example.org");
+    let vega = s.member("Vega", "vega@example.org");
+    let (_z, _, _) = s.linked(nova, Some("Nova"));
+    let b = s.link.zones(nova).expect("zones")[0].bindings[0]
+        .binding
+        .clone();
+    assert_eq!(s.link.unbind(vega, &b), Err(LinkError::NotFound));
+    s.link.unbind(nova, &b).expect("unbind");
+    assert!(s.link.zones(nova).expect("zones")[0].bindings.is_empty());
+}
+
+fn wrong_bind(z: &mut Zone, n: usize) -> (Vec<Frame>, bool) {
+    z.say_raw(
+        &Frame::Bind {
+            reference: format!("w{n}"),
+            code: format!("ABCD{n:04}"),
+            name: "Vega".into(),
+        }
+        .to_text(),
+    )
+}
+
+#[test]
+fn a_connection_is_closed_after_five_wrong_bind_codes_and_each_is_answered_late() {
+    let s = site("bind-tries");
+    let nova = s.member("Nova", "nova@example.org");
+    let (mut z, _, _) = s.linked(nova, None);
+    for n in 1..site_link::BIND_TRIES_PER_CONNECTION as usize {
+        z.session.on_text(
+            &Frame::Bind {
+                reference: format!("w{n}"),
+                code: format!("ABCD{n:04}"),
+                name: "Vega".into(),
+            }
+            .to_text(),
+        );
+        let mut paused = false;
+        let mut failed = false;
+        while let Ok(o) = z.rx.try_recv() {
+            match o {
+                Out::Pause(d) => {
+                    assert!(!failed, "the pause comes before the answer");
+                    assert_eq!(d, site_link::BIND_FAIL_PAUSE);
+                    paused = true;
+                }
+                Out::Text(t) => {
+                    let f = proto::parse_frame(&t, proto::MAX_FRAME).expect("frame");
+                    assert!(matches!(f, Frame::BindFailed { .. }), "{f:?}");
+                    failed = true;
+                }
+                Out::Close => panic!("closed after {n} wrong codes"),
+            }
+        }
+        assert!(paused && failed);
+    }
+    let (out, closed) = wrong_bind(&mut z, 99);
+    assert_eq!(error_code(&out), Some("unknown_code"));
+    assert!(closed, "the fifth wrong code closes the connection");
+}
+
+#[test]
+fn a_zone_that_sends_too_many_wrong_bind_codes_is_barred_for_an_hour() {
+    let s = site("bind-zone");
+    let nova = s.member("Nova", "nova@example.org");
+    let vega = s.member("Vega", "vega@example.org");
+    let (_, zone_id, secret) = s.linked(nova, None);
+    let mut n = 0;
+    // Reconnecting does not reset the zone's count.
+    while n < site_link::BIND_TRIES_PER_ZONE as usize {
+        let mut z = s.zone();
+        let (_, closed) = z.prove(&zone_id, &secret);
+        assert!(!closed);
+        for _ in 0..site_link::BIND_TRIES_PER_CONNECTION - 1 {
+            if n == site_link::BIND_TRIES_PER_ZONE as usize {
+                break;
+            }
+            n += 1;
+            wrong_bind(&mut z, n);
+        }
+    }
+    let mut z = s.zone();
+    z.prove(&zone_id, &secret);
+    let code = s.code(vega, CodeKind::Bind);
+    let (out, closed) = z.say_raw(
+        &Frame::Bind {
+            reference: "r".into(),
+            code,
+            name: "Vega".into(),
+        }
+        .to_text(),
+    );
+    assert_eq!(error_code(&out), Some("too_many_tries"));
+    assert!(closed);
+    assert!(
+        s.link.zones(vega).expect("zones").is_empty(),
+        "a right code does not help"
+    );
+
+    s.clock.advance(site_link::BIND_WINDOW);
+    let mut z = s.zone();
+    z.prove(&zone_id, &secret);
+    let out = z.say(&Frame::Bind {
+        reference: "r".into(),
+        code: s.code(vega, CodeKind::Bind),
+        name: "Vega".into(),
+    });
+    assert!(matches!(out.first(), Some(Frame::Bound { .. })), "{out:?}");
+}
+
+#[test]
+fn connections_that_are_not_ready_are_capped() {
+    let s = site("unready");
+    let nova = s.member("Nova", "nova@example.org");
+    let (_, zone_id, secret) = s.linked(nova, None);
+    let mut waiting: Vec<_> = (0..site_link::MAX_UNREADY - 1).map(|_| s.zone()).collect();
+    let mut last = s.zone();
+    assert!(s.link.session().is_none(), "no room for another");
+    // A connection that becomes ready makes room.
+    last.prove(&zone_id, &secret);
+    let extra = s.zone();
+    assert!(s.link.session().is_none());
+    // So does one that goes away.
+    drop(extra);
+    waiting.pop();
+    assert!(s.link.session().is_some());
+    drop(waiting);
+}
+
+#[test]
+fn housekeeping_removes_expired_codes() {
+    let s = site("tidy");
+    let nova = s.member("Nova", "nova@example.org");
+    s.code(nova, CodeKind::Bind);
+    assert_eq!(s.link.tidy().expect("tidy"), 0, "a code still good stays");
+    s.clock.advance(site_link::CODE_SECONDS);
+    assert_eq!(s.link.tidy().expect("tidy"), 1);
+}

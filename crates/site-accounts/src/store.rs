@@ -15,7 +15,9 @@ use crate::error::Error;
 /// - 1: `accounts`, `pilot_names`, `tokens`, `sessions`.
 /// - 2: the central biller's tables (`biller_users`, `biller_scores`, `biller_squads`,
 ///   `biller_zones`) and `game_passes`. The `site-biller` crate reads and writes them.
-pub const SCHEMA_VERSION: i64 = 2;
+/// - 3: the zone link's tables (`link_zones`, `link_codes`, `link_bindings`). The `site-link`
+///   crate reads and writes them.
+pub const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA_1: &str = "
 CREATE TABLE accounts (
@@ -120,6 +122,44 @@ CREATE TABLE game_passes (
     expires_at INTEGER NOT NULL
 );
 CREATE INDEX game_passes_expiry ON game_passes(expires_at);
+";
+
+/// The zone link (`docs/design/zone-link.md`). A zone belongs to the account whose claim code linked
+/// it. Its secret is stored sealed with the service's link key, never in the clear. Removing an
+/// account removes its zones, codes and bindings; removing a zone removes its bindings.
+const SCHEMA_3: &str = "
+CREATE TABLE link_zones (
+    zone_id    TEXT PRIMARY KEY,
+    owner_id   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    secret     BLOB NOT NULL,
+    software   TEXT NOT NULL DEFAULT '',
+    linked_at  INTEGER NOT NULL,
+    seen_at    INTEGER
+);
+CREATE INDEX link_zones_owner ON link_zones(owner_id);
+
+-- Codes a person types in a zone: 'claim' links a zone, 'bind' binds a player. Stored as the
+-- SHA-256 of their normal form.
+CREATE TABLE link_codes (
+    hash       BLOB PRIMARY KEY,
+    kind       TEXT NOT NULL CHECK (kind IN ('claim', 'bind')),
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX link_codes_account ON link_codes(account_id);
+
+-- 'This account is the player zone_name in zone zone_id.' One account per name in a zone.
+CREATE TABLE link_bindings (
+    binding_id TEXT PRIMARY KEY,
+    zone_id    TEXT NOT NULL REFERENCES link_zones(zone_id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    zone_name  TEXT NOT NULL,
+    name_key   TEXT NOT NULL,
+    bound_at   INTEGER NOT NULL,
+    UNIQUE (zone_id, name_key)
+);
+CREATE INDEX link_bindings_account ON link_bindings(account_id);
 ";
 
 /// What a token is for.
@@ -240,6 +280,12 @@ impl Store {
             let tx = self.db.transaction()?;
             tx.execute_batch(SCHEMA_2)?;
             tx.execute_batch("PRAGMA user_version = 2")?;
+            tx.commit()?;
+        }
+        if version < 3 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_3)?;
+            tx.execute_batch("PRAGMA user_version = 3")?;
             tx.commit()?;
         }
         Ok(())

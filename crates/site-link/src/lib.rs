@@ -1,0 +1,934 @@
+//! The site end of the zone link (spec `zone-link` 0.1.0; `docs/design/zone-link.md`).
+//!
+//! Zones dial in over a WebSocket and keep it open. A signed-in account gets a **claim code** to
+//! link a zone (it then owns that zone on the site) or a **bind code** to bind one of its players
+//! in an already linked zone. The site then relays read-only requests from its pages down the
+//! zone's connection, on behalf of one of the account's bindings; the zone checks each one against
+//! its own staff groups.
+//!
+//! This crate knows nothing of HTTP. A web server hands each WebSocket to [`Link::session`] and
+//! pumps text frames between the socket and the [`ZoneSession`]; the account pages call
+//! [`Link::new_code`], [`Link::zones`], [`Link::request`] and friends.
+//!
+//! The link's tables live in the site's database (schema 3 of `site-accounts`). Zone secrets are
+//! stored sealed with a key from the environment ([`LinkKey`]).
+
+pub mod proto;
+mod seal;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use site_accounts::Clock;
+use tokio::sync::{mpsc, oneshot};
+
+pub use proto::{ErrorObj, Frame, Software};
+pub use seal::LinkKey;
+
+/// How long a claim or bind code works, in seconds (the spec's limit is 10 minutes).
+pub const CODE_SECONDS: i64 = 600;
+/// How long the site waits for a zone's answer to a relayed request.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Requests in flight on one zone's connection at most (the spec's limit).
+pub const MAX_IN_FLIGHT: usize = 8;
+/// A connection that is not ready (proved or claimed) this long after it opened is closed.
+pub const PRE_AUTH: Duration = Duration::from_secs(10);
+/// At most this many connections may be open and not yet ready, across the site.
+pub const MAX_UNREADY: usize = 64;
+/// Failed bind codes a connection may send; it is closed at this many.
+pub const BIND_TRIES_PER_CONNECTION: u32 = 5;
+/// Failed bind codes a zone may send in [`BIND_WINDOW`] over all its connections; past this its
+/// binds are refused without looking at the code until the window has passed.
+pub const BIND_TRIES_PER_ZONE: u32 = 20;
+/// The window [`BIND_TRIES_PER_ZONE`] counts in, in seconds.
+pub const BIND_WINDOW: i64 = 3600;
+/// How long the site waits before answering a failed bind.
+pub const BIND_FAIL_PAUSE: Duration = Duration::from_secs(1);
+/// The operations of zone-link 0.1.0, all read-only, that the site relays.
+pub const READ_OPS: &[&str] = &[
+    "zone_info",
+    "list_arenas",
+    "get_settings",
+    "get_map",
+    "list_files",
+];
+
+/// Something the link could not do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkError {
+    /// The database failed; details are in the log.
+    Internal,
+    /// No such zone among this account's, or no such binding of this account.
+    NotFound,
+    /// The account has no binding in this zone to act as.
+    NoBinding,
+    /// The zone is not connected now.
+    Offline,
+    /// The zone has as many requests in flight as it takes.
+    Busy,
+    /// The zone did not answer in time.
+    Timeout,
+    /// The site does not relay that operation.
+    UnknownOp,
+    /// The zone answered with an error.
+    Zone(ErrorObj),
+}
+
+impl From<rusqlite::Error> for LinkError {
+    fn from(e: rusqlite::Error) -> Self {
+        tracing::error!(target: "link", "storage: {e}");
+        LinkError::Internal
+    }
+}
+
+/// What a claim or bind code does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeKind {
+    /// Links a zone to the account (and binds the player who typed it, if a player did).
+    Claim,
+    /// Binds the player who types it, in a linked zone, to the account.
+    Bind,
+}
+
+impl CodeKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            CodeKind::Claim => "claim",
+            CodeKind::Bind => "bind",
+        }
+    }
+}
+
+/// A new code, shown once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NewCode {
+    /// What it does.
+    pub kind: CodeKind,
+    /// The code as a person types it: two groups of four (`7KQ2-M9XD`).
+    pub code: String,
+    /// When it stops working (Unix seconds).
+    pub expires_at: i64,
+}
+
+/// One of an account's bindings in a zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BindingView {
+    /// The binding id.
+    pub binding: String,
+    /// The player's name in the zone.
+    pub name: String,
+    /// When it was made (Unix seconds).
+    pub bound_at: i64,
+}
+
+/// A zone as an account sees it: one it owns, or one it has a binding in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ZoneView {
+    /// The zone id.
+    pub zone_id: String,
+    /// Whether this account linked it (and may revoke it).
+    pub owner: bool,
+    /// Whether it is connected now.
+    pub online: bool,
+    /// Its server software, as it last said (`name version`).
+    pub software: String,
+    /// The operations it said it implements, while it is connected.
+    pub ops: Vec<String>,
+    /// The scopes it allows, while it is connected.
+    pub scopes: Vec<String>,
+    /// When it was linked (Unix seconds).
+    pub linked_at: i64,
+    /// When it last connected, if it has since being linked.
+    pub seen_at: Option<i64>,
+    /// This account's bindings there.
+    pub bindings: Vec<BindingView>,
+}
+
+/// What a connection's driver must send to the zone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Out {
+    /// A text frame.
+    Text(String),
+    /// Close the connection (after sending what came before).
+    Close,
+    /// Wait this long before sending what comes after (it slows down guessing).
+    Pause(Duration),
+}
+
+type Pending = HashMap<String, oneshot::Sender<Result<Map<String, Value>, ErrorObj>>>;
+
+/// A connected, ready zone.
+struct Live {
+    conn: u64,
+    out: mpsc::UnboundedSender<Out>,
+    pending: Pending,
+    ops: Vec<String>,
+    scopes: Vec<String>,
+    next_req: u64,
+}
+
+/// The link service.
+pub struct Link {
+    db: Mutex<Connection>,
+    key: LinkKey,
+    clock: Arc<dyn Clock>,
+    live: Mutex<HashMap<String, Live>>,
+    next_conn: AtomicU64,
+    /// Connections open and not yet ready.
+    unready: AtomicUsize,
+    /// Per zone: the start of its bind window and its failed binds in it.
+    bind_misses: Mutex<HashMap<String, (i64, u32)>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    // SQLite stays consistent, and the live map holds no invariant a panic could break.
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn random<const N: usize>() -> Option<[u8; N]> {
+    let mut b = [0u8; N];
+    getrandom::fill(&mut b).ok().map(|()| b)
+}
+
+fn code_hash(normal: &str) -> [u8; 32] {
+    Sha256::digest(normal.as_bytes()).into()
+}
+
+/// A new code: 40 random bits in Crockford's base 32, in normal form.
+fn new_code_text() -> Option<String> {
+    let b = random::<5>()?;
+    let n = b.iter().fold(0u64, |n, &x| (n << 8) | u64::from(x));
+    Some(
+        (0..8)
+            .rev()
+            .map(|i| proto::ALPHABET[((n >> (i * 5)) & 31) as usize] as char)
+            .collect(),
+    )
+}
+
+fn new_id(prefix: char) -> Option<String> {
+    Some(format!("{prefix}{}", proto::hex(&random::<8>()?)))
+}
+
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+impl Link {
+    /// Opens the site's database at `path` (already at the current schema).
+    pub fn open(path: &Path, key: LinkKey, clock: Arc<dyn Clock>) -> rusqlite::Result<Self> {
+        let db = Connection::open(path)?;
+        db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version != site_accounts::store::SCHEMA_VERSION {
+            return Err(rusqlite::Error::ToSqlConversionFailure(
+                format!(
+                    "the database is schema {version}, but the link needs {}; \
+                     open it with the accounts store first",
+                    site_accounts::store::SCHEMA_VERSION
+                )
+                .into(),
+            ));
+        }
+        Ok(Self {
+            db: Mutex::new(db),
+            key,
+            clock,
+            live: Mutex::new(HashMap::new()),
+            next_conn: AtomicU64::new(1),
+            unready: AtomicUsize::new(0),
+            bind_misses: Mutex::new(HashMap::new()),
+        })
+    }
+
+    // --- for the account pages ----------------------------------------------------------------
+
+    /// A new claim or bind code for an account, valid [`CODE_SECONDS`].
+    pub fn new_code(&self, account_id: i64, kind: CodeKind) -> Result<NewCode, LinkError> {
+        let code = new_code_text().ok_or(LinkError::Internal)?;
+        let now = self.clock.now();
+        let expires_at = now + CODE_SECONDS;
+        lock(&self.db).execute(
+            "INSERT INTO link_codes (hash, kind, account_id, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                &code_hash(&code)[..],
+                kind.as_str(),
+                account_id,
+                now,
+                expires_at
+            ],
+        )?;
+        Ok(NewCode {
+            kind,
+            code: format!("{}-{}", &code[..4], &code[4..]),
+            expires_at,
+        })
+    }
+
+    /// The zones an account owns or has bindings in, by zone id.
+    pub fn zones(&self, account_id: i64) -> Result<Vec<ZoneView>, LinkError> {
+        let db = lock(&self.db);
+        let mut st = db.prepare(
+            "SELECT zone_id, owner_id, software, linked_at, seen_at FROM link_zones
+             WHERE owner_id = ?1
+                OR zone_id IN (SELECT zone_id FROM link_bindings WHERE account_id = ?1)
+             ORDER BY zone_id",
+        )?;
+        let rows: Vec<(String, i64, String, i64, Option<i64>)> = st
+            .query_map(params![account_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut bst = db.prepare(
+            "SELECT binding_id, zone_name, bound_at FROM link_bindings
+             WHERE zone_id = ?1 AND account_id = ?2 ORDER BY bound_at, binding_id",
+        )?;
+        let live = lock(&self.live);
+        let mut out = Vec::with_capacity(rows.len());
+        for (zone_id, owner_id, software, linked_at, seen_at) in rows {
+            let bindings = bst
+                .query_map(params![zone_id, account_id], |r| {
+                    Ok(BindingView {
+                        binding: r.get(0)?,
+                        name: r.get(1)?,
+                        bound_at: r.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            let l = live.get(&zone_id);
+            out.push(ZoneView {
+                owner: owner_id == account_id,
+                online: l.is_some(),
+                software,
+                ops: l.map(|l| l.ops.clone()).unwrap_or_default(),
+                scopes: l.map(|l| l.scopes.clone()).unwrap_or_default(),
+                linked_at,
+                seen_at,
+                bindings,
+                zone_id,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Revokes a zone the account owns: forgets it, its secret and its bindings, and tells it
+    /// `revoked` if it is connected. A zone that dials in later is refused.
+    pub fn revoke(&self, account_id: i64, zone_id: &str) -> Result<(), LinkError> {
+        let n = lock(&self.db).execute(
+            "DELETE FROM link_zones WHERE zone_id = ?1 AND owner_id = ?2",
+            params![zone_id, account_id],
+        )?;
+        if n == 0 {
+            return Err(LinkError::NotFound);
+        }
+        tracing::info!(target: "link", zone = zone_id, "zone revoked by its owner");
+        if let Some(l) = lock(&self.live).remove(zone_id) {
+            let _ = l.out.send(Out::Text(Frame::Revoked.to_text()));
+            let _ = l.out.send(Out::Close);
+        }
+        Ok(())
+    }
+
+    /// Deletes one of the account's bindings on the site. (The zone keeps its record until its
+    /// operator removes it; the site never uses this binding again.)
+    pub fn unbind(&self, account_id: i64, binding: &str) -> Result<(), LinkError> {
+        let n = lock(&self.db).execute(
+            "DELETE FROM link_bindings WHERE binding_id = ?1 AND account_id = ?2",
+            params![binding, account_id],
+        )?;
+        if n == 0 {
+            Err(LinkError::NotFound)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Relays a read-only request to a zone, as one of the account's bindings there (`binding`,
+    /// or the first one), and waits up to [`REQUEST_TIMEOUT`] for the answer.
+    pub async fn request(
+        &self,
+        account_id: i64,
+        zone_id: &str,
+        binding: Option<&str>,
+        op: &str,
+        args: Map<String, Value>,
+    ) -> Result<Map<String, Value>, LinkError> {
+        if !READ_OPS.contains(&op) {
+            return Err(LinkError::UnknownOp);
+        }
+        let binding: Option<String> = lock(&self.db)
+            .query_row(
+                "SELECT binding_id FROM link_bindings
+                 WHERE zone_id = ?1 AND account_id = ?2 AND (?3 IS NULL OR binding_id = ?3)
+                 ORDER BY bound_at, binding_id LIMIT 1",
+                params![zone_id, account_id, binding],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(binding) = binding else {
+            return Err(if self.visible(account_id, zone_id)? {
+                LinkError::NoBinding
+            } else {
+                LinkError::NotFound
+            });
+        };
+        let (id, rx) = {
+            let mut live = lock(&self.live);
+            let l = live.get_mut(zone_id).ok_or(LinkError::Offline)?;
+            if l.pending.len() >= MAX_IN_FLIGHT {
+                return Err(LinkError::Busy);
+            }
+            l.next_req += 1;
+            let id = format!("r{}", l.next_req);
+            let (tx, rx) = oneshot::channel();
+            l.pending.insert(id.clone(), tx);
+            let req = Frame::Req {
+                id: id.clone(),
+                op: op.to_owned(),
+                binding,
+                args,
+            };
+            if l.out.send(Out::Text(req.to_text())).is_err() {
+                l.pending.remove(&id);
+                return Err(LinkError::Offline);
+            }
+            (id, rx)
+        };
+        match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
+            Ok(Ok(Ok(ok))) => Ok(ok),
+            Ok(Ok(Err(e))) => Err(LinkError::Zone(e)),
+            Ok(Err(_)) => Err(LinkError::Offline), // the connection went away
+            Err(_) => {
+                if let Some(l) = lock(&self.live).get_mut(zone_id) {
+                    l.pending.remove(&id);
+                }
+                Err(LinkError::Timeout)
+            }
+        }
+    }
+
+    fn visible(&self, account_id: i64, zone_id: &str) -> Result<bool, LinkError> {
+        Ok(lock(&self.db)
+            .query_row(
+                "SELECT 1 FROM link_zones WHERE zone_id = ?1 AND (owner_id = ?2 OR zone_id IN
+                    (SELECT zone_id FROM link_bindings WHERE account_id = ?2))",
+                params![zone_id, account_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Whether a zone is connected now.
+    pub fn online(&self, zone_id: &str) -> bool {
+        lock(&self.live).contains_key(zone_id)
+    }
+
+    // --- for the WebSocket ---------------------------------------------------------------------
+
+    /// A new zone connection, or None while [`MAX_UNREADY`] connections are open and not yet
+    /// ready. The driver passes each text frame from the zone to [`ZoneSession::on_text`], sends
+    /// everything that arrives on the receiver (waiting at each [`Out::Pause`]), closes the
+    /// connection if it is not ready [`PRE_AUTH`] after it opened, and drops the session when the
+    /// socket closes.
+    pub fn session(self: &Arc<Self>) -> Option<(ZoneSession, mpsc::UnboundedReceiver<Out>)> {
+        let mut n = self.unready.load(Ordering::Acquire);
+        let taken = loop {
+            if n >= MAX_UNREADY {
+                break false;
+            }
+            match self
+                .unready
+                .compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => break true,
+                Err(now) => n = now,
+            }
+        };
+        if !taken {
+            tracing::warn!(target: "link", "{MAX_UNREADY} zone connections are waiting to be ready; refusing another");
+            return None;
+        }
+        let (out, rx) = mpsc::unbounded_channel();
+        Some((
+            ZoneSession {
+                link: self.clone(),
+                conn: self.next_conn.fetch_add(1, Ordering::Relaxed),
+                out,
+                state: State::Hello,
+                unready: true,
+                bind_misses: 0,
+            },
+            rx,
+        ))
+    }
+
+    /// Removes link codes that have expired; how many.
+    pub fn tidy(&self) -> rusqlite::Result<usize> {
+        let now = self.clock.now();
+        let n = lock(&self.db).execute(
+            "DELETE FROM link_codes WHERE expires_at <= ?1",
+            params![now],
+        )?;
+        lock(&self.bind_misses).retain(|_, (start, _)| *start + BIND_WINDOW > now);
+        Ok(n)
+    }
+
+    /// Whether `zone_id` has used up its failed binds for now.
+    fn zone_barred(&self, zone_id: &str) -> bool {
+        let now = self.clock.now();
+        lock(&self.bind_misses)
+            .get(zone_id)
+            .is_some_and(|&(start, n)| start + BIND_WINDOW > now && n >= BIND_TRIES_PER_ZONE)
+    }
+
+    /// Counts a failed bind against `zone_id`.
+    fn zone_missed(&self, zone_id: &str) {
+        let now = self.clock.now();
+        let mut m = lock(&self.bind_misses);
+        let e = m.entry(zone_id.to_owned()).or_insert((now, 0));
+        if e.0 + BIND_WINDOW <= now {
+            *e = (now, 0);
+        }
+        e.1 += 1;
+        if e.1 == BIND_TRIES_PER_ZONE {
+            tracing::warn!(target: "link", zone = zone_id, "a zone sent {BIND_TRIES_PER_ZONE} wrong bind codes; its binds are refused for now");
+        }
+    }
+
+    /// Uses up a code of `kind`: the account it was for, or the error to send.
+    fn take_code(&self, code: &str, kind: CodeKind) -> Result<i64, ErrorObj> {
+        let row: Option<(i64, i64)> = lock(&self.db)
+            .query_row(
+                "DELETE FROM link_codes WHERE hash = ?1 AND kind = ?2
+                 RETURNING account_id, expires_at",
+                params![&code_hash(code)[..], kind.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| {
+                tracing::error!(target: "link", "storage: {e}");
+                ErrorObj::new("unknown_code", "The site could not check the code.")
+            })?;
+        match row {
+            None => Err(ErrorObj::new(
+                "unknown_code",
+                "That code is not one the site gave out.",
+            )),
+            Some((_, expires_at)) if expires_at <= self.clock.now() => Err(ErrorObj::new(
+                "expired_code",
+                "That code has expired. Ask the site for a new one.",
+            )),
+            Some((account_id, _)) => Ok(account_id),
+        }
+    }
+
+    /// Records (or moves to `account_id`) the binding for `name` in `zone_id`.
+    ///
+    /// The name is the zone's claim: the site cannot check who a zone's player is. A binding
+    /// already there for the same name (in any case) is replaced, whichever account had it, so a
+    /// zone decides which of its players a binding stands for. That is why a bind needs a code
+    /// from the account it binds to, and why failed codes are limited.
+    fn bind(&self, zone_id: &str, account_id: i64, name: &str) -> Option<String> {
+        let id = new_id('b')?;
+        let now = self.clock.now();
+        let db = lock(&self.db);
+        let done = db
+            .execute(
+                "DELETE FROM link_bindings WHERE zone_id = ?1 AND name_key = ?2",
+                params![zone_id, name.to_ascii_lowercase()],
+            )
+            .and_then(|_| {
+                db.execute(
+                    "INSERT INTO link_bindings
+                        (binding_id, zone_id, account_id, zone_name, name_key, bound_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        id,
+                        zone_id,
+                        account_id,
+                        name,
+                        name.to_ascii_lowercase(),
+                        now
+                    ],
+                )
+            });
+        match done {
+            Ok(_) => {
+                tracing::info!(target: "link", zone = zone_id, account = account_id, "bound {name}");
+                Some(id)
+            }
+            Err(e) => {
+                tracing::error!(target: "link", "storage: {e}");
+                None
+            }
+        }
+    }
+
+    fn go_live(&self, zone_id: &str, conn: u64, out: &mpsc::UnboundedSender<Out>, hello: &Hello) {
+        let old = lock(&self.live).insert(
+            zone_id.to_owned(),
+            Live {
+                conn,
+                out: out.clone(),
+                pending: HashMap::new(),
+                ops: hello.ops.clone(),
+                scopes: hello.scopes.clone(),
+                next_req: 0,
+            },
+        );
+        if let Some(old) = old {
+            // The zone dialled again while its old connection lingered: the new one wins.
+            let _ = old.out.send(Out::Close);
+        }
+        let software = format!("{} {}", hello.software.name, hello.software.version);
+        if let Err(e) = lock(&self.db).execute(
+            "UPDATE link_zones SET software = ?2, seen_at = ?3 WHERE zone_id = ?1",
+            params![zone_id, software, self.clock.now()],
+        ) {
+            tracing::warn!(target: "link", "storage: {e}");
+        }
+        tracing::info!(target: "link", zone = zone_id, %software, "zone connected");
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Hello {
+    software: Software,
+    ops: Vec<String>,
+    scopes: Vec<String>,
+}
+
+enum State {
+    Hello,
+    Auth {
+        zone_id: String,
+        nonce: String,
+        hello: Hello,
+    },
+    Ready {
+        zone_id: String,
+    },
+    Closed,
+}
+
+/// One zone's WebSocket connection, from its `hello` to its close.
+pub struct ZoneSession {
+    link: Arc<Link>,
+    conn: u64,
+    out: mpsc::UnboundedSender<Out>,
+    state: State,
+    /// Whether this connection still counts against [`MAX_UNREADY`].
+    unready: bool,
+    /// Failed bind codes on this connection.
+    bind_misses: u32,
+}
+
+impl ZoneSession {
+    /// Stops counting this connection against [`MAX_UNREADY`] (it is ready, or gone).
+    fn release_unready(&mut self) {
+        if std::mem::take(&mut self.unready) {
+            self.link.unready.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    fn send(&self, f: &Frame) {
+        let _ = self.out.send(Out::Text(f.to_text()));
+    }
+
+    fn refuse(&mut self, code: &str, message: &str) -> bool {
+        self.send(&Frame::Error {
+            error: ErrorObj::new(code, message),
+        });
+        self.close()
+    }
+
+    fn close(&mut self) -> bool {
+        let _ = self.out.send(Out::Close);
+        self.state = State::Closed;
+        false
+    }
+
+    /// The zone id, once the zone has proved itself.
+    pub fn zone_id(&self) -> Option<&str> {
+        match &self.state {
+            State::Ready { zone_id } => Some(zone_id),
+            _ => None,
+        }
+    }
+
+    /// Handles one text frame from the zone. False when the connection is to close (the frames
+    /// to send before closing, and [`Out::Close`], are already queued).
+    pub fn on_text(&mut self, text: &str) -> bool {
+        let frame = match proto::parse_frame(text, proto::MAX_FRAME) {
+            Ok(f) => f,
+            // A type this version doesn't know is ignored, as the spec says.
+            Err(proto::FrameError::UnknownType) => return true,
+            Err(e) => {
+                tracing::debug!(target: "link", "a {} frame from a zone; closing", e.code());
+                return self.close();
+            }
+        };
+        match std::mem::replace(&mut self.state, State::Closed) {
+            State::Hello => self.on_hello(frame),
+            State::Auth {
+                zone_id,
+                nonce,
+                hello,
+            } => self.on_auth(frame, zone_id, nonce, hello),
+            State::Ready { zone_id } => {
+                self.state = State::Ready {
+                    zone_id: zone_id.clone(),
+                };
+                self.on_ready(frame, &zone_id)
+            }
+            State::Closed => false,
+        }
+    }
+
+    fn on_hello(&mut self, frame: Frame) -> bool {
+        let Frame::Hello {
+            protocol,
+            software,
+            ops,
+            scopes,
+            zone_id,
+            claim,
+        } = frame
+        else {
+            return self.close();
+        };
+        if protocol != proto::PROTOCOL {
+            return self.refuse(
+                "unsupported_protocol",
+                "This site speaks zone-link protocol 1.",
+            );
+        }
+        let hello = Hello {
+            software,
+            ops,
+            scopes,
+        };
+        if let Some(zone_id) = zone_id {
+            let Some(nonce) = random::<32>().map(|b| proto::hex(&b)) else {
+                return self.close();
+            };
+            self.send(&Frame::Challenge {
+                nonce: nonce.clone(),
+            });
+            self.state = State::Auth {
+                zone_id,
+                nonce,
+                hello,
+            };
+            return true;
+        }
+        let Some(claim) = claim else {
+            return self.close();
+        };
+        let account_id = match self.link.take_code(&claim.code, CodeKind::Claim) {
+            Ok(a) => a,
+            Err(e) => {
+                self.send(&Frame::Error { error: e });
+                return self.close();
+            }
+        };
+        let (Some(zone_id), Some(secret)) = (new_id('z'), random::<32>()) else {
+            return self.refuse("internal", "The site could not link the zone.");
+        };
+        let Some(sealed) = self.link.key.seal(&zone_id, &secret) else {
+            return self.refuse("internal", "The site could not link the zone.");
+        };
+        let stored = lock(&self.link.db).execute(
+            "INSERT INTO link_zones (zone_id, owner_id, secret, linked_at) VALUES (?1, ?2, ?3, ?4)",
+            params![zone_id, account_id, sealed, self.link.clock.now()],
+        );
+        if let Err(e) = stored {
+            tracing::error!(target: "link", "storage: {e}");
+            return self.refuse("internal", "The site could not link the zone.");
+        }
+        tracing::info!(target: "link", zone = %zone_id, account = account_id, "zone linked");
+        let binding = claim
+            .name
+            .as_deref()
+            .and_then(|name| self.link.bind(&zone_id, account_id, name));
+        self.send(&Frame::Welcome {
+            zone_id: zone_id.clone(),
+            secret: proto::hex(&secret),
+            binding,
+        });
+        self.link.go_live(&zone_id, self.conn, &self.out, &hello);
+        self.state = State::Ready { zone_id };
+        self.release_unready();
+        true
+    }
+
+    fn on_auth(&mut self, frame: Frame, zone_id: String, nonce: String, hello: Hello) -> bool {
+        let Frame::Auth { proof } = frame else {
+            return self.close();
+        };
+        let sealed: Option<Vec<u8>> = lock(&self.link.db)
+            .query_row(
+                "SELECT secret FROM link_zones WHERE zone_id = ?1",
+                params![zone_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or_else(|e| {
+                tracing::error!(target: "link", "storage: {e}");
+                None
+            });
+        let secret = sealed.and_then(|s| {
+            let opened = self.link.key.open(&zone_id, &s);
+            if opened.is_none() {
+                tracing::error!(
+                    target: "link",
+                    zone = %zone_id,
+                    "a zone secret did not open: is SITE_LINK_KEY the key it was sealed with?"
+                );
+            }
+            opened
+        });
+        let right = secret.is_some_and(|s| {
+            same(
+                proto::auth_proof(&s, &zone_id, &nonce).as_bytes(),
+                proof.as_bytes(),
+            )
+        });
+        if !right {
+            tracing::info!(target: "link", zone = %zone_id, "a zone's proof was refused");
+            return self.refuse(
+                "unauthorized",
+                "This site does not know this zone, or its secret is wrong. Link it again.",
+            );
+        }
+        self.send(&Frame::Ready {
+            zone_id: zone_id.clone(),
+        });
+        self.link.go_live(&zone_id, self.conn, &self.out, &hello);
+        self.state = State::Ready { zone_id };
+        self.release_unready();
+        true
+    }
+
+    fn on_ready(&mut self, frame: Frame, zone_id: &str) -> bool {
+        match frame {
+            Frame::Bind {
+                reference,
+                code,
+                name,
+            } => {
+                if self.link.zone_barred(zone_id) {
+                    let _ = self.out.send(Out::Pause(BIND_FAIL_PAUSE));
+                    self.send(&Frame::BindFailed {
+                        reference,
+                        error: ErrorObj::new(
+                            "too_many_tries",
+                            "This zone sent too many wrong codes. Try again in an hour.",
+                        ),
+                    });
+                    return self.close();
+                }
+                let answer = match self.link.take_code(&code, CodeKind::Bind) {
+                    Err(error) => {
+                        self.bind_misses += 1;
+                        self.link.zone_missed(zone_id);
+                        let _ = self.out.send(Out::Pause(BIND_FAIL_PAUSE));
+                        self.send(&Frame::BindFailed { reference, error });
+                        if self.bind_misses >= BIND_TRIES_PER_CONNECTION {
+                            tracing::info!(target: "link", zone = zone_id, "{BIND_TRIES_PER_CONNECTION} wrong bind codes on one connection; closing it");
+                            return self.close();
+                        }
+                        return true;
+                    }
+                    Ok(account_id) => match self.link.bind(zone_id, account_id, &name) {
+                        Some(binding) => Frame::Bound { reference, binding },
+                        None => Frame::BindFailed {
+                            reference,
+                            error: ErrorObj::new("internal", "The site could not bind you."),
+                        },
+                    },
+                };
+                self.send(&answer);
+                true
+            }
+            Frame::Unbind { binding } => {
+                if let Err(e) = lock(&self.link.db).execute(
+                    "DELETE FROM link_bindings WHERE binding_id = ?1 AND zone_id = ?2",
+                    params![binding, zone_id],
+                ) {
+                    tracing::warn!(target: "link", "storage: {e}");
+                }
+                true
+            }
+            Frame::Unlink => {
+                let gone = lock(&self.link.db).execute(
+                    "DELETE FROM link_zones WHERE zone_id = ?1",
+                    params![zone_id],
+                );
+                if let Err(e) = gone {
+                    tracing::warn!(target: "link", "storage: {e}");
+                }
+                tracing::info!(target: "link", zone = zone_id, "zone unlinked by its operator");
+                self.close()
+            }
+            Frame::Res { id, ok, error } => {
+                let waiting = lock(&self.link.live)
+                    .get_mut(zone_id)
+                    .filter(|l| l.conn == self.conn)
+                    .and_then(|l| l.pending.remove(&id));
+                if let Some(tx) = waiting {
+                    let _ = tx.send(match (ok, error) {
+                        (Some(ok), _) => Ok(ok),
+                        (None, Some(e)) => Err(e),
+                        (None, None) => Err(ErrorObj::new("internal", "")),
+                    });
+                }
+                true
+            }
+            // Frames a zone does not send.
+            _ => self.close(),
+        }
+    }
+}
+
+impl Drop for ZoneSession {
+    fn drop(&mut self) {
+        self.release_unready();
+        let Ok(mut live) = self.link.live.lock() else {
+            return;
+        };
+        let mine = live
+            .iter()
+            .find(|(_, l)| l.conn == self.conn)
+            .map(|(z, _)| z.clone());
+        if let Some(z) = mine {
+            // Dropping the pending senders tells every waiting request the zone went away.
+            live.remove(&z);
+            tracing::info!(target: "link", zone = %z, "zone disconnected");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_eight_crockford_characters_in_normal_form() {
+        for _ in 0..50 {
+            let c = new_code_text().expect("code");
+            assert_eq!(proto::normalize_code(&c).as_deref(), Some(c.as_str()));
+        }
+        assert!(same(b"abc", b"abc") && !same(b"abc", b"abd") && !same(b"ab", b"abc"));
+    }
+}

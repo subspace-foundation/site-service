@@ -38,6 +38,10 @@ pub enum Scope {
     TokenIp,
     /// Account changes (names, password) by one signed-in account.
     Account,
+    /// Requests relayed to zones for one signed-in account.
+    ZoneRequests,
+    /// Zone connections opened from one client address.
+    LinkIp,
 }
 
 /// A limit: `burst` actions at once, refilled evenly over `per_secs`.
@@ -61,6 +65,8 @@ impl Scope {
             Scope::MailAddress => l(3, 3600),
             Scope::TokenIp => l(20, 900),
             Scope::Account => l(30, 3600),
+            Scope::ZoneRequests => l(120, 600),
+            Scope::LinkIp => l(30, 600),
         }
     }
 }

@@ -15,7 +15,7 @@ pub enum MailSetting {
 }
 
 /// The service's settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Config {
     /// Address to listen on (`SITE_LISTEN`, default `127.0.0.1:8480`).
     pub listen: SocketAddr,
@@ -37,6 +37,9 @@ pub struct Config {
     /// UDP address the central biller listens on (`SITE_BILLER_LISTEN`), or `None` (the default)
     /// to run no biller. Needs a database file.
     pub biller_listen: Option<SocketAddr>,
+    /// The key zone secrets are sealed with (`SITE_LINK_KEY`, 64 hex digits), or `None` (the
+    /// default) to run no zone link. Needs a database file.
+    pub link_key: Option<site_link::LinkKey>,
 }
 
 impl Config {
@@ -99,6 +102,17 @@ impl Config {
                     .into(),
             );
         }
+        let link_key = match get("SITE_LINK_KEY").as_deref() {
+            None | Some("") => None,
+            Some(v) => {
+                Some(site_link::LinkKey::from_hex(v).map_err(|e| format!("SITE_LINK_KEY: {e}"))?)
+            }
+        };
+        if link_key.is_some() && database.is_none() {
+            return Err(
+                "SITE_LINK_KEY needs SITE_DATABASE to be a file: the link opens it too".into(),
+            );
+        }
         let mail_from = get("SITE_MAIL_FROM").unwrap_or_default();
         if mail != MailSetting::Log && site_accounts::rules::email(&mail_from).is_err() {
             return Err("SITE_MAIL_FROM must be an email address when mail is sent".into());
@@ -112,6 +126,7 @@ impl Config {
             trust_proxy: flag("SITE_TRUST_PROXY", false)?,
             cookie_secure: flag("SITE_COOKIE_SECURE", true)?,
             biller_listen,
+            link_key,
         })
     }
 }
@@ -141,6 +156,33 @@ mod tests {
         assert_eq!(c.mail, MailSetting::Log);
         assert!(c.cookie_secure && !c.trust_proxy && c.database.is_none());
         assert_eq!(c.biller_listen, None, "no biller unless asked for");
+        assert!(c.link_key.is_none(), "no zone link unless asked for");
+    }
+
+    #[test]
+    fn the_link_needs_a_key_and_a_database_file() {
+        let origin = ("SITE_PUBLIC_ORIGIN", "https://example.org");
+        let key = "0f".repeat(32);
+        let file = ("SITE_DATABASE", "/var/lib/site/site.db");
+        assert!(
+            cfg(&[file, origin, ("SITE_LINK_KEY", &key)])
+                .expect("ok")
+                .link_key
+                .is_some()
+        );
+        assert!(
+            cfg(&[
+                ("SITE_DATABASE", ":memory:"),
+                origin,
+                ("SITE_LINK_KEY", &key)
+            ])
+            .is_err()
+        );
+        let err = cfg(&[file, origin, ("SITE_LINK_KEY", "short")]).expect_err("bad key");
+        assert!(
+            err.contains("SITE_LINK_KEY") && !err.contains("short"),
+            "{err}"
+        );
     }
 
     #[test]

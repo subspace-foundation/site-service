@@ -85,14 +85,21 @@ async fn serve() -> Result<(), String> {
         );
     }
 
-    let state = AppState::new(
+    let mut state = AppState::new(
         accounts,
         RateLimiter::new(clock.clone()),
-        clock,
+        clock.clone(),
         &cfg.public_origin,
         cfg.trust_proxy,
         cfg.cookie_secure,
     );
+    // The zone link: zones dial in on /link/v1 (the proxy must pass WebSocket upgrades there).
+    if let (Some(key), Some(path)) = (cfg.link_key.clone(), &cfg.database) {
+        let link = site_link::Link::open(path, key, clock.clone())
+            .map_err(|e| format!("opening the zone link: {e}"))?;
+        state = state.with_link(Arc::new(link));
+        tracing::info!("zone link on at /link/v1");
+    }
 
     // Hourly housekeeping: unconfirmed accounts, held names, expired links and sessions.
     let tidy = state.clone();
@@ -106,6 +113,14 @@ async fn serve() -> Result<(), String> {
                 Ok(Ok(_)) => {}
                 Ok(Err(e)) => tracing::warn!("housekeeping: {e}"),
                 Err(e) => tracing::warn!("housekeeping panicked: {e}"),
+            }
+            if let Some(link) = tidy.link() {
+                match tokio::task::spawn_blocking(move || link.tidy()).await {
+                    Ok(Ok(n)) if n > 0 => tracing::info!("removed {n} expired link codes"),
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => tracing::warn!("housekeeping (link codes): {e}"),
+                    Err(e) => tracing::warn!("housekeeping panicked: {e}"),
+                }
             }
         }
     });

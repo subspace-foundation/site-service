@@ -57,6 +57,11 @@ Times are Unix seconds.
 | `POST /api/me/names` | `{name}` | `200 account` |
 | `DELETE /api/me/names/{name}` | | `200 account` |
 | `POST /api/me/password` | `{current, new}` | `204`; other sessions end |
+| `POST /api/me/link-codes` | `{kind}`: `"claim"` (link a zone) or `"bind"` (bind a player in a linked zone) | `200 {kind, code, expires_at}`: a code like `7KQ2-M9XD`, single use, valid 10 minutes, typed in game as `?link <code>` |
+| `GET /api/me/zones` | | `200 {zones: [{zone_id, owner, online, software, ops, scopes, linked_at, seen_at, bindings: [{binding, name, bound_at}]}]}`: zones the account linked or has a player bound in |
+| `DELETE /api/me/zones/{zone_id}` | | `204`; the owner revokes the zone (it hears `revoked` and is refused after) |
+| `DELETE /api/me/bindings/{binding}` | | `204`; the site stops using this binding |
+| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files` (spec `zone-link` 0.1.0) | `200 {ok: <the zone's result>}`. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code`; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` (10 s) are the site's |
 | `POST /api/me/game-pass` | `{name}`, a pilot name the account holds | `200 {name, pass, expires_at}`: a 22-character single-use password for that name, valid 60 seconds, for logging in to a zone on the central biller |
 | `POST /api/password/forgot` | `{email}` | `202 {"status": "check_email"}`, whether or not the address has an account |
 | `POST /api/password/reset` | `{token, password}` | `200 {account, expires_at}`; every other session ends, signs in |
@@ -93,3 +98,12 @@ Token buckets, per client address (IPv6: per /64) and per target:
 Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not count against the
 account. Failed sign-ins are counted per account *and* client address, so a stranger's wrong
 guesses stop only the stranger's address, and nobody can lock a pilot out by failing on purpose.
+
+## The zone link
+
+Zones dial `wss://<site>/link/v1` with the WebSocket subprotocol `zone-link.1` (spec `zone-link`
+0.1.0 in subspace-extensions). The routes above are off (`503 link_off`) unless the service has a
+link key (`SITE_LINK_KEY`). Relayed requests are limited per account (120 per 10 minutes), zone
+connections per client address (30 per 10 minutes). A zone connection must be ready within 10 seconds, at most 64 may wait
+to be ready at once, and wrong bind codes are limited (5 per connection, 20 per zone an hour,
+each answered after a 1-second pause).
