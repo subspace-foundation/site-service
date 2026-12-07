@@ -439,6 +439,78 @@ async fn reset_by_email_link_replaces_the_password_and_ends_old_sessions() {
 }
 
 #[tokio::test]
+async fn forgot_takes_a_pilot_name_and_mails_the_accounts_address() {
+    let s = site();
+    s.member("Nova", "nova@example.org").await;
+    let before = s.mail.sent().len();
+    // Unknown names, a known name in any case, and an address all get the same answer.
+    for login in [
+        "Nobody",
+        "nova",
+        " Nova ",
+        "nova@example.org",
+        "nobody@example.org",
+    ] {
+        let a = s
+            .send(req(Method::POST, "/api/password/forgot").json(json!({"login": login})))
+            .await;
+        assert_eq!(
+            (a.status, a.body.clone()),
+            (StatusCode::ACCEPTED, json!({"status": "check_email"})),
+            "same answer for {login:?}"
+        );
+    }
+    let sent = s.mail.sent();
+    assert_eq!(
+        sent.len() - before,
+        3,
+        "one link per request that names Nova's account"
+    );
+    assert!(sent[before..].iter().all(|m| m.to == "nova@example.org"));
+    let t = s.token("nova@example.org", mail::RESET_PATH);
+    let a = s
+        .send(
+            req(Method::POST, "/api/password/reset")
+                .json(json!({"token": t, "password": "battery staple"})),
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn forgot_wants_a_login_or_an_email_but_not_both() {
+    let s = site();
+    for body in [
+        json!({}),
+        json!({"login": "Nova", "email": "nova@example.org"}),
+        json!({"name": "Nova"}),
+    ] {
+        let a = s
+            .send(req(Method::POST, "/api/password/forgot").json(body.clone()))
+            .await;
+        assert_eq!(
+            (a.status, a.code()),
+            (StatusCode::BAD_REQUEST, "bad_request"),
+            "{body}"
+        );
+    }
+    for (login, code) in [
+        ("No", "invalid_name"),
+        ("a name far too long for a pilot", "invalid_name"),
+        ("nope@", "invalid_email"),
+    ] {
+        let a = s
+            .send(req(Method::POST, "/api/password/forgot").json(json!({"login": login})))
+            .await;
+        assert_eq!(
+            (a.status, a.code()),
+            (StatusCode::UNPROCESSABLE_ENTITY, code),
+            "{login}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_expired_reset_link_is_refused() {
     let s = site();
     s.member("Nova", "nova@example.org").await;
@@ -704,6 +776,49 @@ async fn reset_emails_are_limited_per_address() {
         (a.status, a.code()),
         (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
     );
+}
+
+#[tokio::test]
+async fn reset_emails_are_limited_per_pilot_name_known_or_not() {
+    let s = site();
+    s.member("Nova", "nova@example.org").await;
+    let limit = Scope::MailName.default_limit().burst;
+    // A known name and an unknown one trip the limit at the same point, so the limit says
+    // nothing about which names exist.
+    for name in ["Nova", "Nobody"] {
+        for i in 0..limit {
+            let ip = format!("203.0.113.{i}");
+            let a = s
+                .send(
+                    req(Method::POST, "/api/password/forgot")
+                        .from(&ip)
+                        .json(json!({"login": name})),
+                )
+                .await;
+            assert_eq!(a.status, StatusCode::ACCEPTED, "{name} #{i}");
+        }
+        let a = s
+            .send(
+                req(Method::POST, "/api/password/forgot")
+                    .from("203.0.113.200")
+                    .json(json!({"login": name.to_uppercase()})),
+            )
+            .await;
+        assert_eq!(
+            (a.status, a.code()),
+            (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            "{name}"
+        );
+    }
+    // The name's bucket is its own: the address can still ask (its first since sign-up).
+    let a = s
+        .send(
+            req(Method::POST, "/api/password/forgot")
+                .from("203.0.113.201")
+                .json(json!({"email": "nova@example.org"})),
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::ACCEPTED);
 }
 
 #[tokio::test]

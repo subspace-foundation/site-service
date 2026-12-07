@@ -487,6 +487,57 @@ fn forgot_password_for_an_unknown_address_sends_nothing_and_says_nothing() {
 }
 
 #[test]
+fn forgot_password_by_pilot_name_mails_the_accounts_own_address() {
+    let f = fixture();
+    let nova = f.member("Nova", "nova@example.org");
+    f.accounts
+        .add_name(&nova.token, "Vega")
+        .expect("second name");
+    f.member("Rigel", "rigel@example.org");
+    let before = f.mail.sent().len();
+    for login in ["vega", " NOVA ", "nova@example.org"] {
+        f.accounts
+            .forgot_password_for_login(login)
+            .expect("forgot by login");
+    }
+    let sent = f.mail.sent();
+    assert_eq!(sent.len() - before, 3);
+    assert!(sent[before..].iter().all(|m| m.to == "nova@example.org"));
+    f.accounts
+        .reset_password(&f.reset_token("nova@example.org"), "battery staple")
+        .expect("the link from a name works");
+}
+
+#[test]
+fn forgot_password_by_an_unknown_or_released_name_sends_nothing_and_says_nothing() {
+    let f = fixture();
+    let nova = f.member("Nova", "nova@example.org");
+    f.accounts.add_name(&nova.token, "Vega").expect("add");
+    f.accounts
+        .release_name(&nova.token, "Vega")
+        .expect("release");
+    let before = f.mail.sent().len();
+    for login in ["Nobody", "Vega", "nobody@example.org"] {
+        f.accounts
+            .forgot_password_for_login(login)
+            .expect("same answer");
+    }
+    assert_eq!(f.mail.sent().len(), before);
+    assert!(matches!(
+        f.accounts.forgot_password_for_login("No"),
+        Err(Error::InvalidName(_))
+    ));
+    assert!(matches!(
+        f.accounts.forgot_password_for_login("twenty characters xx"),
+        Err(Error::InvalidName(_))
+    ));
+    assert_eq!(
+        f.accounts.forgot_password_for_login("nope@").err(),
+        Some(Error::InvalidEmail)
+    );
+}
+
+#[test]
 fn changing_the_password_keeps_this_session_and_ends_the_others() {
     let f = fixture();
     let here = f.member("Nova", "nova@example.org");
@@ -639,6 +690,10 @@ fn asking_for_a_link_never_waits_for_the_mail_to_go_out() {
         a.sign_up("Vega", "nova@example.org", PW)
     });
     let a = accounts.clone();
+    returns_promptly("forgot password by name", move || {
+        a.forgot_password_for_login("Nova")
+    });
+    let a = accounts.clone();
     returns_promptly("unknown address", move || {
         a.forgot_password("nobody@example.org")
     });
@@ -655,7 +710,7 @@ fn asking_for_a_link_never_waits_for_the_mail_to_go_out() {
             m.subject
         })
         .collect();
-    assert_eq!(subjects.len(), 4, "{subjects:?}");
+    assert_eq!(subjects.len(), 5, "{subjects:?}");
     assert!(
         gate.inner
             .last_token("nova@example.org", mail::RESET_PATH)

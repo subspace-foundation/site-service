@@ -22,7 +22,8 @@ zones that use the central biller (`central-biller.md`). So the rules are the ga
   7 days, which frees its name, so nobody can hold names with addresses they do not own.
 - **Confirm**: following the link confirms the address and signs in.
 - **Sign in** with any pilot name, or the email address, and the password.
-- **Forgot password**: a link (60 minutes). A new password ends every session and every other
+- **Forgot password**: give a pilot name (or the email address); a link (60 minutes) goes to
+  the account's address. A new password ends every session and every other
   reset link, confirms the address (the link proved it), and signs in.
 - **Change password** (signed in, with the current one) ends every other session.
 - **Pilot names**: add up to five once confirmed; release any but the last. A released name is
@@ -32,7 +33,7 @@ zones that use the central biller (`central-biller.md`). So the rules are the ga
 ## Security decisions
 
 - **No address enumeration.** Sign-up, "resend the link" and "forgot password" answer the same
-  whether or not the address has an account. Signing up with a registered address makes nothing
+  whether or not the address (or, for "forgot password", the pilot name) has an account. Signing up with a registered address makes nothing
   and emails its owner instead. Pilot names are public anyway, so "name taken" is said plainly.
   Sign-in says "the name or password is not right" for both, and spends a password check's time
   on unknown names too; "confirm your email first" is said only after the right password.

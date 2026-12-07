@@ -63,7 +63,7 @@ Times are Unix seconds.
 | `DELETE /api/me/bindings/{binding}` | | `204`; the site stops using this binding |
 | `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files` (spec `zone-link` 0.1.0) | `200 {ok: <the zone's result>}`. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code`; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` (10 s) are the site's |
 | `POST /api/me/game-pass` | `{name}`, a pilot name the account holds | `200 {name, pass, expires_at}`: a 22-character single-use password for that name, valid 60 seconds, for logging in to a zone on the central biller |
-| `POST /api/password/forgot` | `{email}` | `202 {"status": "check_email"}`, whether or not the address has an account |
+| `POST /api/password/forgot` | `{login}`: a pilot name, or an email address if it holds an `@` (older pages may send `{email}`; never both) | `202 {"status": "check_email"}`, whether or not an account holds the name or address. The link goes to the account's own address. A name is only checked for length (3 to 19 characters, `invalid_name`) |
 | `POST /api/password/reset` | `{token, password}` | `200 {account, expires_at}`; every other session ends, signs in |
 
 ## Links in emails
@@ -92,11 +92,13 @@ Token buckets, per client address (IPv6: per /64) and per target:
 | Failed sign-ins | account (any of its names, or its email) and client address | 10 per 15 minutes |
 | "Resend the link", "forgot password" | client address | 10 an hour |
 | Emails (any kind) | email address | 3 an hour |
+| "Forgot password" by pilot name | pilot name, known or not | 3 an hour |
 | Link tokens tried (confirm, reset) | client address | 20 per 15 minutes |
 | Name and password changes | account | 30 an hour |
 
 Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not count against the
-account. Failed sign-ins are counted per account *and* client address, so a stranger's wrong
+account. A reset asked for by pilot name counts against the name, not the account's address:
+a limit on the address that tripped for a name would say which name the address holds. Failed sign-ins are counted per account *and* client address, so a stranger's wrong
 guesses stop only the stranger's address, and nobody can lock a pilot out by failing on purpose.
 
 ## The zone link
