@@ -57,6 +57,8 @@ pub const SESSION_DAYS: i64 = 30;
 pub const UNVERIFIED_DAYS: i64 = 7;
 /// How long a released pilot name stays held for its old account.
 pub const NAME_HOLD_DAYS: i64 = 30;
+/// How long a game pass works, in seconds.
+pub const GAME_PASS_SECONDS: i64 = 60;
 
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
@@ -125,6 +127,18 @@ pub struct Session {
     pub expires_at: i64,
     /// The account signed in.
     pub account: Account,
+}
+
+/// A game pass: a single-use password for one pilot name, for a client that signed in on the site
+/// (the browser client) to log in to a zone on the central biller with.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct GamePass {
+    /// The pilot name it is for, as the account holds it.
+    pub name: String,
+    /// The pass: 22 characters, typed into the login packet as the password. Shown once.
+    pub pass: String,
+    /// When it stops working (Unix seconds).
+    pub expires_at: i64,
 }
 
 /// The account service.
@@ -481,6 +495,36 @@ impl Accounts {
         let out = account(&tx, id)?;
         tx.commit()?;
         Ok(out)
+    }
+
+    /// A game pass for one of a signed-in, confirmed account's pilot names, valid for
+    /// [`GAME_PASS_SECONDS`] and used up at the first login that presents it.
+    pub fn game_pass(&self, session_token: &str, name: &str) -> Result<GamePass, Error> {
+        let name_key = rules::name_key(name.trim());
+        let (pass, hash) = secret::new_game_pass()?;
+        let now = self.clock.now();
+        let mut db = self.db();
+        let tx = db.tx()?;
+        let id = tx
+            .session_account(&secret::token_hash(session_token), now)?
+            .ok_or(Error::NotSignedIn)?;
+        let row = tx.account(id)?.ok_or(Error::NotSignedIn)?;
+        if row.email_verified_at.is_none() {
+            return Err(Error::EmailNotVerified);
+        }
+        let held = tx
+            .names(id)?
+            .into_iter()
+            .find(|n| rules::name_key(&n.name) == name_key)
+            .ok_or(Error::NotYourName)?;
+        let expires_at = now + GAME_PASS_SECONDS;
+        tx.insert_game_pass(&hash, &name_key, id, now, expires_at)?;
+        tx.commit()?;
+        Ok(GamePass {
+            name: held.name,
+            pass,
+            expires_at,
+        })
     }
 
     /// Housekeeping: removes accounts never confirmed, frees names whose hold is over, and

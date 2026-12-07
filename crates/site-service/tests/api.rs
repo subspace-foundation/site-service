@@ -810,3 +810,53 @@ async fn health_and_unknown_paths() {
     let a = s.send(req(Method::GET, "/api/nothing")).await;
     assert_eq!((a.status, a.code()), (StatusCode::NOT_FOUND, "not_found"));
 }
+
+// --- game pass --------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_game_pass_is_issued_for_a_name_the_account_holds() {
+    let s = site();
+    let nova = s.member("Nova", "nova@example.org").await;
+    s.member("Vega", "vega@example.org").await;
+
+    let a = s
+        .send(
+            req(Method::POST, "/api/me/game-pass")
+                .session(&nova)
+                .json(json!({"name": "nova"})),
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::OK, "{}", a.body);
+    assert_eq!(a.body["name"], "Nova");
+    assert_eq!(a.body["pass"].as_str().expect("pass").len(), 22);
+    assert_eq!(a.body["expires_at"], 1_800_000_000 + 60);
+
+    let a = s
+        .send(
+            req(Method::POST, "/api/me/game-pass")
+                .session(&nova)
+                .json(json!({"name": "Vega"})),
+        )
+        .await;
+    assert_eq!(
+        (a.status, a.code()),
+        (StatusCode::NOT_FOUND, "not_your_name")
+    );
+    let a = s
+        .send(req(Method::POST, "/api/me/game-pass").json(json!({"name": "Nova"})))
+        .await;
+    assert_eq!(a.status, StatusCode::UNAUTHORIZED);
+    let a = s
+        .send(
+            req(Method::POST, "/api/me/game-pass")
+                .session(&nova)
+                .origin(Some("https://elsewhere.example.org"))
+                .json(json!({"name": "Nova"})),
+        )
+        .await;
+    assert_eq!(
+        a.status,
+        StatusCode::FORBIDDEN,
+        "other sites can't ask for one"
+    );
+}

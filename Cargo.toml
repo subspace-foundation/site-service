@@ -13,6 +13,11 @@ publish = false
 
 [workspace.dependencies]
 site-accounts = { path = "crates/site-accounts" }
+site-biller = { path = "crates/site-biller" }
+# oss-biller from a sibling oss-server checkout, at the commit in oss-server.rev (see that file).
+oss-biller = { path = "../oss-server/crates/oss-biller" }
+oss-proto = { path = "../oss-core/crates/oss-proto" }
+oss-net = { path = "../oss-core/crates/oss-net" }
 rusqlite = { version = "0.41", features = ["bundled"] }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 sha2 = "0.11"

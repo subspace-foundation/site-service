@@ -109,6 +109,26 @@ pub fn new_token() -> Result<(String, [u8; 32]), Error> {
     Ok((text, hash))
 }
 
+/// A new game pass: 16 random bytes, base64url without padding (22 characters, so it fits the
+/// login packet's 31-character password field), and the hash to store.
+pub fn new_game_pass() -> Result<(String, [u8; 32]), Error> {
+    let mut raw = [0u8; 16];
+    random(&mut raw)?;
+    let text = URL_SAFE_NO_PAD.encode(raw);
+    let hash = token_hash(&text);
+    Ok((text, hash))
+}
+
+/// A new random secret of `len` base64url characters (6 random bits each), for passwords a
+/// program makes and a person copies once, such as a zone's biller password.
+pub fn random_text(len: usize) -> Result<String, Error> {
+    let mut raw = vec![0u8; len.div_ceil(4) * 3];
+    random(&mut raw)?;
+    let mut text = URL_SAFE_NO_PAD.encode(raw);
+    text.truncate(len);
+    Ok(text)
+}
+
 /// The stored form of a token.
 pub fn token_hash(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
@@ -154,5 +174,14 @@ mod tests {
         assert_eq!(a.len(), 43);
         assert_eq!(token_hash(&a), ha);
         assert_ne!(&ha[..], a.as_bytes());
+        let (p, hp) = new_game_pass().expect("pass");
+        assert_eq!(p.len(), 22);
+        assert_eq!(token_hash(&p), hp);
+        let z = random_text(31).expect("text");
+        assert_eq!(z.len(), 31);
+        assert!(
+            z.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        );
     }
 }

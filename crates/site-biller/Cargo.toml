@@ -1,0 +1,23 @@
+[package]
+name = "site-biller"
+description = "The central biller: oss-biller's engine over Foundation accounts, so a site account is a game login"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+site-accounts.workspace = true
+oss-biller.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+oss-proto.workspace = true
+oss-net.workspace = true
+
+[lints]
+workspace = true

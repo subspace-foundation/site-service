@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use ratelimit::{RateLimiter, RetryAfter, Scope};
-use site_accounts::{Account, Accounts, Clock, Error, Session, rules};
+use site_accounts::{Account, Accounts, Clock, Error, GamePass, Session, rules};
 
 /// Largest request body accepted, in bytes. Every request is a few short fields.
 pub const BODY_LIMIT: usize = 16 * 1024;
@@ -89,6 +89,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/names", post(add_name))
         .route("/api/me/names/{name}", delete(release_name))
         .route("/api/me/password", post(change_password))
+        .route("/api/me/game-pass", post(game_pass))
         .route("/api/password/forgot", post(forgot))
         .route("/api/password/reset", post(reset))
         .fallback(not_found)
@@ -538,4 +539,16 @@ async fn reset(
     take_all(&st, &[(Scope::TokenIp, &ip.key())])?;
     let s = run(&st, move |a| a.reset_password(&b.token, &b.password)).await?;
     Ok(signed_in(&st, s))
+}
+
+/// A single-use pass for one of the signed-in account's pilot names, which the browser client
+/// logs in to a zone with in place of the password (zones on the central biller only).
+async fn game_pass(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<NameBody>, JsonRejection>,
+) -> ApiResult<Json<GamePass>> {
+    let Json(b) = body.map_err(ApiError::bad_request)?;
+    let t = signed_in_account(&st, &headers).await?;
+    Ok(Json(run(&st, move |a| a.game_pass(&t, &b.name)).await?))
 }

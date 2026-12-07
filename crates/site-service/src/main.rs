@@ -1,4 +1,7 @@
 //! `site-service`: runs the API. Settings come from the environment (`deploy/RUNBOOK.md`).
+//!
+//! `site-service biller-zone trust|revoke|list [<zone-id>]` manages the central biller's zone
+//! passwords in `SITE_DATABASE` and exits.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -20,7 +23,16 @@ async fn main() {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
-    if let Err(e) = serve().await {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let done = match args.first().map(String::as_str) {
+        None => serve().await,
+        Some("biller-zone") => biller_zone(&args[1..]),
+        Some(other) => Err(format!(
+            "unknown command {other:?}; run with no arguments to serve, \
+             or `biller-zone trust|revoke|list [<zone-id>]`"
+        )),
+    };
+    if let Err(e) = done {
         tracing::error!("{e}");
         std::process::exit(1);
     }
@@ -57,6 +69,16 @@ async fn serve() -> Result<(), String> {
         }
     }
     .map_err(|e| format!("opening the database: {e}"))?;
+    // The central biller, on its own thread and UDP socket, over the same database file.
+    let biller = match (cfg.biller_listen, &cfg.database) {
+        (Some(addr), Some(path)) => {
+            let b = site_biller::spawn(path, addr, clock.clone())
+                .map_err(|e| format!("starting the biller on {addr}: {e}"))?;
+            tracing::info!("central biller listening on {} (UDP)", b.addr());
+            Some(b)
+        }
+        _ => None,
+    };
     if !cfg.cookie_secure {
         tracing::warn!(
             "SITE_COOKIE_SECURE=0: the session cookie is not Secure; local development only"
@@ -103,10 +125,62 @@ async fn serve() -> Result<(), String> {
     .with_graceful_shutdown(shutdown())
     .await
     .map_err(|e| format!("serving: {e}"))?;
+    if let Some(b) = biller {
+        tokio::task::spawn_blocking(move || b.stop())
+            .await
+            .map_err(|e| format!("stopping the biller: {e}"))?;
+    }
     // Send what is still queued before exiting.
     tokio::task::spawn_blocking(move || queue.close())
         .await
         .map_err(|e| format!("closing the mail queue: {e}"))
+}
+
+/// `biller-zone trust <id>` prints a new password for the zone (its old one stops working);
+/// `revoke <id>` shuts the zone out; `list` shows every zone.
+fn biller_zone(args: &[String]) -> Result<(), String> {
+    let path = match std::env::var("SITE_DATABASE").as_deref() {
+        Ok("") | Ok(":memory:") | Err(_) => {
+            return Err("biller-zone needs SITE_DATABASE set to the database file".into());
+        }
+        Ok(p) => std::path::PathBuf::from(p),
+    };
+    // Brings the database to the current schema first.
+    drop(
+        site_accounts::store::Store::open(&path)
+            .map_err(|e| format!("opening the database: {e}"))?,
+    );
+    let zones = site_biller::SiteZones::open(&path, Arc::new(SystemClock))
+        .map_err(|e| format!("opening the database: {e}"))?;
+    let usage = "usage: site-service biller-zone trust|revoke|list [<zone-id>]";
+    match (args.first().map(String::as_str), args.get(1)) {
+        (Some("trust"), Some(id)) if args.len() == 2 => {
+            let pw = zones.trust(id).map_err(|e| e.to_string())?;
+            println!(
+                "Zone {id} is trusted. Put this in its global.conf, under [Billing]; it is not shown again:"
+            );
+            println!("Password = {pw}");
+            Ok(())
+        }
+        (Some("revoke"), Some(id)) if args.len() == 2 => {
+            if zones.revoke(id).map_err(|e| e.to_string())? {
+                println!("Zone {id} is shut out from its next connect.");
+                Ok(())
+            } else {
+                Err(format!("no trusted zone {id}"))
+            }
+        }
+        (Some("list"), None) => {
+            for z in zones.list().map_err(|e| e.to_string())? {
+                match z.revoked_at {
+                    None => println!("{}\ttrusted since {}", z.zone_id, z.trusted_at),
+                    Some(t) => println!("{}\trevoked at {t}", z.zone_id),
+                }
+            }
+            Ok(())
+        }
+        _ => Err(usage.into()),
+    }
 }
 
 async fn shutdown() {

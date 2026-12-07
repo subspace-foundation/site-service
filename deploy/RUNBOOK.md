@@ -57,6 +57,7 @@ SITE_TRUST_PROXY=1                 # the proxy below is on the same host and set
 | `SITE_MAIL_FROM` | (required to send) | Sender address of account emails. |
 | `SITE_TRUST_PROXY` | `0` | Take the client address from the last `X-Forwarded-For` entry. Only behind a proxy on the same host. |
 | `SITE_COOKIE_SECURE` | `1` | `0` only for plain-HTTP local development. |
+| `SITE_BILLER_LISTEN` | (off) | UDP `address:port` for the central biller, for example `0.0.0.0:1850`. Needs `SITE_DATABASE` to be a file. See "The central biller". |
 | `RUST_LOG` | `info` | Log filter. |
 
 `/etc/systemd/system/site-service.service`:
@@ -143,6 +144,24 @@ example.org {
 Caddy sets `X-Forwarded-For` itself and replaces what the client sent, which is what
 `SITE_TRUST_PROXY=1` relies on. With another proxy, make sure it does the same.
 
+## The central biller
+
+With `SITE_BILLER_LISTEN` set, the service also runs a biller (the classic SSC billing protocol,
+over UDP) that zones log players in through, with the site's pilot names and passwords
+(`docs/design/central-biller.md`). Open that UDP port in the firewall only to the zones that use it.
+
+Each zone gets its own password, made by the service and shown once:
+
+```bash
+SITE_DATABASE=/srv/site-service/data/site.db /srv/site-service/site-service biller-zone trust zone-a
+```
+
+Put the printed `Password = ...` line in that zone's `global.conf` under `[Billing]`, with `IP` and
+`Port` pointing at the biller. Running `trust` again for the same zone gives it a new password; the
+old one stops working at the zone's next connect. `biller-zone revoke zone-a` shuts the zone out,
+and `biller-zone list` shows every zone. In this protocol a zone sees each player's password on its
+way to the biller, so trust only zones whose operators you trust with them.
+
 ## Backups
 
 The database is one SQLite file in WAL mode. Copy it consistently while the service runs:
@@ -152,6 +171,8 @@ sqlite3 /srv/site-service/data/site.db ".backup '/var/backups/site-$(date -u +%Y
 ```
 
 Keep backups private: they hold email addresses and password hashes.
+
+The biller keeps its rows (play time, banners, squads, scores, zone passwords) in the same file.
 
 ## Upgrades and rollback
 
