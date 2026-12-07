@@ -13,7 +13,9 @@ use crate::error::Error;
 /// The schema version this build writes.
 ///
 /// - 1: `accounts`, `pilot_names`, `tokens`, `sessions`.
-pub const SCHEMA_VERSION: i64 = 1;
+/// - 2: the central biller's tables (`biller_users`, `biller_scores`, `biller_squads`,
+///   `biller_zones`) and `game_passes`. The `site-biller` crate reads and writes them.
+pub const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA_1: &str = "
 CREATE TABLE accounts (
@@ -57,6 +59,67 @@ CREATE TABLE sessions (
     expires_at INTEGER NOT NULL
 );
 CREATE INDEX sessions_account ON sessions(account_id);
+";
+
+/// The central biller (`docs/design/central-biller.md`). One biller user per pilot name, made the
+/// first time the name logs in; `account_id` is the account that held the name then, so a name
+/// that passes to another account starts afresh. Deleting the name's row (an unconfirmed account
+/// removed, or a hold that ran out) deletes its biller user, scores and game passes too, and
+/// dissolves the squads it owned. Biller ids are never reused (`AUTOINCREMENT`).
+const SCHEMA_2: &str = "
+CREATE TABLE biller_users (
+    biller_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    name_key     TEXT NOT NULL UNIQUE REFERENCES pilot_names(name_key) ON DELETE CASCADE,
+    account_id   INTEGER NOT NULL,
+    seconds      INTEGER NOT NULL DEFAULT 0,
+    banner       BLOB NOT NULL DEFAULT X'',
+    squad        TEXT NOT NULL DEFAULT '',
+    chats        TEXT NOT NULL DEFAULT '',
+    demographics BLOB
+);
+
+CREATE TABLE biller_scores (
+    biller_id   INTEGER NOT NULL REFERENCES biller_users(biller_id) ON DELETE CASCADE,
+    score_id    INTEGER NOT NULL,
+    kills       INTEGER NOT NULL,
+    deaths      INTEGER NOT NULL,
+    flags       INTEGER NOT NULL,
+    points      INTEGER NOT NULL,
+    flag_points INTEGER NOT NULL,
+    PRIMARY KEY (biller_id, score_id)
+);
+
+CREATE TABLE biller_squads (
+    name          TEXT PRIMARY KEY COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    owner         INTEGER NOT NULL,
+    created_at    INTEGER NOT NULL
+);
+
+CREATE TRIGGER biller_user_gone AFTER DELETE ON biller_users BEGIN
+    UPDATE biller_users SET squad = ''
+        WHERE squad COLLATE NOCASE IN (SELECT name FROM biller_squads WHERE owner = OLD.biller_id);
+    DELETE FROM biller_squads WHERE owner = OLD.biller_id;
+END;
+
+-- One row per zone allowed to log players in. password_hash is the SHA-256 of a generated
+-- password of 31 base64url characters (186 random bits), so a fast hash is enough and the biller can look a zone up by it.
+CREATE TABLE biller_zones (
+    zone_id       TEXT PRIMARY KEY,
+    password_hash BLOB NOT NULL UNIQUE,
+    trusted_at    INTEGER NOT NULL,
+    revoked_at    INTEGER
+);
+
+-- Single-use passes the browser client logs in with instead of a password.
+CREATE TABLE game_passes (
+    hash       BLOB PRIMARY KEY,
+    name_key   TEXT NOT NULL REFERENCES pilot_names(name_key) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX game_passes_expiry ON game_passes(expires_at);
 ";
 
 /// What a token is for.
@@ -171,6 +234,12 @@ impl Store {
             let tx = self.db.transaction()?;
             tx.execute_batch(SCHEMA_1)?;
             tx.execute_batch("PRAGMA user_version = 1")?;
+            tx.commit()?;
+        }
+        if version < 2 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_2)?;
+            tx.execute_batch("PRAGMA user_version = 2")?;
             tx.commit()?;
         }
         Ok(())
@@ -466,6 +535,23 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Stores a game pass for one of an account's pilot names.
+    pub fn insert_game_pass(
+        &self,
+        hash: &[u8; 32],
+        name_key: &str,
+        account_id: i64,
+        now: i64,
+        expires_at: i64,
+    ) -> Result<(), Error> {
+        self.0.execute(
+            "INSERT INTO game_passes (hash, name_key, account_id, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![&hash[..], name_key, account_id, now, expires_at],
+        )?;
+        Ok(())
+    }
+
     /// Housekeeping: deletes accounts never confirmed and made before `unverified_before` (which
     /// frees their names), released names held since before `released_before`, and expired
     /// tokens and sessions. Returns how many accounts were deleted.
@@ -487,6 +573,10 @@ impl Tx<'_> {
             .execute("DELETE FROM tokens WHERE expires_at <= ?1", params![now])?;
         self.0
             .execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now])?;
+        self.0.execute(
+            "DELETE FROM game_passes WHERE expires_at <= ?1",
+            params![now],
+        )?;
         Ok(accounts)
     }
 }
@@ -520,6 +610,37 @@ mod tests {
         let _ = std::fs::remove_file(&path2);
         drop(Store::open(&path2).expect("first"));
         assert!(Store::open(&path2).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_schema_1_database_is_brought_up_to_date_keeping_its_rows() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v1-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v1.db");
+        let _ = std::fs::remove_file(&path);
+        {
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(SCHEMA_1).expect("schema 1");
+            c.execute_batch(
+                "PRAGMA user_version = 1;
+                 INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
+                 VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);",
+            )
+            .expect("v1 rows");
+        }
+        let mut s = Store::open(&path).expect("migrate");
+        let v: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("v");
+        assert_eq!(v, SCHEMA_VERSION);
+        let tx = s.tx().expect("tx");
+        assert!(tx.account(1).expect("acct").is_some());
+        tx.put_name(1, "Nova", "nova", 0).expect("name");
+        tx.insert_game_pass(&[3; 32], "nova", 1, 0, 10)
+            .expect("pass");
+        drop(tx);
+        drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

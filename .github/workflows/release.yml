@@ -20,10 +20,16 @@ jobs:
   linux-x86_64:
     # The oldest supported Ubuntu runner, so the binary's glibc floor is as low as the runners allow.
     runs-on: ubuntu-22.04
+    # oss-biller comes from sibling oss-server and oss-core checkouts (see ci.yml).
+    defaults:
+      run:
+        working-directory: site-service
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          path: site-service
           persist-credentials: false
+      - uses: ./site-service/.github/actions/siblings
       # rust-toolchain has no releases; this is master on 2026-11-15. The toolchain itself is pinned below.
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-15
         with:

@@ -34,6 +34,9 @@ pub struct Config {
     /// Mark the session cookie `Secure` and give it the `__Host-` prefix
     /// (`SITE_COOKIE_SECURE`, default `1`). Turn off only for plain-HTTP local development.
     pub cookie_secure: bool,
+    /// UDP address the central biller listens on (`SITE_BILLER_LISTEN`), or `None` (the default)
+    /// to run no biller. Needs a database file.
+    pub biller_listen: Option<SocketAddr>,
 }
 
 impl Config {
@@ -83,6 +86,19 @@ impl Config {
                 ));
             }
         };
+        let biller_listen = match get("SITE_BILLER_LISTEN").as_deref() {
+            None | Some("") => None,
+            Some(v) => Some(
+                v.parse()
+                    .map_err(|e| format!("SITE_BILLER_LISTEN must be an address:port: {e}"))?,
+            ),
+        };
+        if biller_listen.is_some() && database.is_none() {
+            return Err(
+                "SITE_BILLER_LISTEN needs SITE_DATABASE to be a file: the biller opens it too"
+                    .into(),
+            );
+        }
         let mail_from = get("SITE_MAIL_FROM").unwrap_or_default();
         if mail != MailSetting::Log && site_accounts::rules::email(&mail_from).is_err() {
             return Err("SITE_MAIL_FROM must be an email address when mail is sent".into());
@@ -95,6 +111,7 @@ impl Config {
             mail_from,
             trust_proxy: flag("SITE_TRUST_PROXY", false)?,
             cookie_secure: flag("SITE_COOKIE_SECURE", true)?,
+            biller_listen,
         })
     }
 }
@@ -123,6 +140,35 @@ mod tests {
         assert_eq!(c.listen, "127.0.0.1:8480".parse().expect("addr"));
         assert_eq!(c.mail, MailSetting::Log);
         assert!(c.cookie_secure && !c.trust_proxy && c.database.is_none());
+        assert_eq!(c.biller_listen, None, "no biller unless asked for");
+    }
+
+    #[test]
+    fn the_biller_needs_an_address_and_a_database_file() {
+        let origin = ("SITE_PUBLIC_ORIGIN", "https://example.org");
+        let c = cfg(&[
+            ("SITE_DATABASE", "/var/lib/site/site.db"),
+            origin,
+            ("SITE_BILLER_LISTEN", "0.0.0.0:1850"),
+        ])
+        .expect("ok");
+        assert_eq!(c.biller_listen, Some("0.0.0.0:1850".parse().expect("addr")));
+        assert!(
+            cfg(&[
+                ("SITE_DATABASE", ":memory:"),
+                origin,
+                ("SITE_BILLER_LISTEN", "0.0.0.0:1850")
+            ])
+            .is_err()
+        );
+        assert!(
+            cfg(&[
+                ("SITE_DATABASE", "/var/lib/site/site.db"),
+                origin,
+                ("SITE_BILLER_LISTEN", "1850")
+            ])
+            .is_err()
+        );
     }
 
     #[test]

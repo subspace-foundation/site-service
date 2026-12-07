@@ -57,6 +57,7 @@ Times are Unix seconds.
 | `POST /api/me/names` | `{name}` | `200 account` |
 | `DELETE /api/me/names/{name}` | | `200 account` |
 | `POST /api/me/password` | `{current, new}` | `204`; other sessions end |
+| `POST /api/me/game-pass` | `{name}`, a pilot name the account holds | `200 {name, pass, expires_at}`: a 22-character single-use password for that name, valid 60 seconds, for logging in to a zone on the central biller |
 | `POST /api/password/forgot` | `{email}` | `202 {"status": "check_email"}`, whether or not the address has an account |
 | `POST /api/password/reset` | `{token, password}` | `200 {account, expires_at}`; every other session ends, signs in |
 

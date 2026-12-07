@@ -1,0 +1,40 @@
+name: oss-server and oss-core siblings
+description: >
+  Checks out oss-server at the commit in site-service/oss-server.rev, and oss-core at the commit in
+  that oss-server's oss-core.rev, beside site-service, so the path dependency on oss-biller builds.
+  The calling job checks this repository out at path site-service first.
+runs:
+  using: composite
+  steps:
+    - name: oss-server pin
+      id: server
+      shell: bash
+      run: |
+        rev="$(grep -v '^#' site-service/oss-server.rev | head -n 1 | tr -d '[:space:]')"
+        if ! [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::oss-server.rev must hold one full commit hash, got '${rev}'"
+          exit 1
+        fi
+        echo "rev=${rev}" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        repository: ${{ github.repository_owner }}/oss-server
+        ref: ${{ steps.server.outputs.rev }}
+        path: oss-server
+        persist-credentials: false
+    - name: oss-core pin (oss-server's)
+      id: core
+      shell: bash
+      run: |
+        rev="$(grep -v '^#' oss-server/oss-core.rev | head -n 1 | tr -d '[:space:]')"
+        if ! [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::oss-server's oss-core.rev must hold one full commit hash, got '${rev}'"
+          exit 1
+        fi
+        echo "rev=${rev}" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        repository: ${{ github.repository_owner }}/oss-core
+        ref: ${{ steps.core.outputs.rev }}
+        path: oss-core
+        persist-credentials: false

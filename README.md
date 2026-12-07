@@ -21,6 +21,19 @@ on loopback behind a reverse proxy that serves the static site on the same origi
 
 ## Building and testing
 
+The central biller's engine, `oss-biller`, comes from a sibling checkout of oss-server, which needs
+oss-core beside it. Check out oss-server at the commit in `oss-server.rev`, and oss-core at the
+commit in that oss-server's `oss-core.rev`, so the three folders sit side by side:
+
+```bash
+git clone https://github.com/subspace-foundation/oss-server ../oss-server
+git -C ../oss-server checkout "$(head -n 1 oss-server.rev)"
+git clone https://github.com/subspace-foundation/oss-core ../oss-core
+git -C ../oss-core checkout "$(head -n 1 ../oss-server/oss-core.rev)"
+```
+
+Then:
+
 ```bash
 cargo test --workspace
 cargo fmt --check

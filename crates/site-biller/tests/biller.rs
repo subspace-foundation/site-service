@@ -1,0 +1,426 @@
+//! The central biller over a real database file: the store mapping, zone passwords, and logins
+//! end to end over UDP from a scripted zone.
+
+use std::net::{SocketAddr, UdpSocket};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use oss_net::{Config, Connection, Event, VieClientHandshake};
+use oss_proto::billing::{BillerToServer, ServerToBiller, UserLogin, login_result};
+use oss_proto::wire::FixedStr;
+use site_accounts::{Accounts, ManualClock, MemoryMailer, Session, mail};
+use site_biller::{SiteUsers, SiteZones, UserStore, ZonePasswords};
+
+const T0: i64 = 1_800_000_000;
+const PW: &str = "correct horse";
+const DAY: i64 = 86_400;
+
+struct Site {
+    dir: PathBuf,
+    path: PathBuf,
+    accounts: Accounts,
+    clock: Arc<ManualClock>,
+    mail: Arc<MemoryMailer>,
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn site(tag: &str) -> Site {
+    let dir = std::env::temp_dir().join(format!("site-biller-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("site.db");
+    let clock = Arc::new(ManualClock::at(T0));
+    let mail = Arc::new(MemoryMailer::new());
+    let accounts =
+        Accounts::open(&path, "https://example.org", clock.clone(), mail.clone()).expect("open");
+    Site {
+        dir,
+        path,
+        accounts,
+        clock,
+        mail,
+    }
+}
+
+impl Site {
+    fn signed_up(&self, name: &str, email: &str) {
+        self.accounts.sign_up(name, email, PW).expect("sign up");
+    }
+    fn member(&self, name: &str, email: &str) -> Session {
+        self.signed_up(name, email);
+        let t = self
+            .mail
+            .last_token(email, mail::CONFIRM_PATH)
+            .expect("link");
+        self.accounts.verify_email(&t).expect("verify")
+    }
+    fn users(&self) -> SiteUsers {
+        SiteUsers::open(&self.path, self.clock.clone()).expect("users")
+    }
+    fn zones(&self) -> SiteZones {
+        SiteZones::open(&self.path, self.clock.clone()).expect("zones")
+    }
+}
+
+#[test]
+fn each_pilot_name_is_a_biller_user_with_its_accounts_password() {
+    let s = site("names");
+    let session = s.member("Nova", "nova@example.org");
+    s.accounts.add_name(&session.token, "Vega").expect("name");
+    let u = s.users();
+
+    let nova = u.user("NOVA").expect("lookup").expect("nova");
+    assert_eq!(nova.name, "Nova", "shown as chosen");
+    assert_eq!(nova.created, T0);
+    assert_eq!(u.user("nova").expect("again").expect("nova").id, nova.id);
+    let vega = u.user("vega").expect("lookup").expect("vega");
+    assert_ne!(vega.id, nova.id, "one biller user per name");
+
+    assert!(u.check_password(nova.id, PW).expect("check"));
+    assert!(u.check_password(vega.id, PW).expect("check"));
+    assert!(!u.check_password(nova.id, "wrong horse").expect("check"));
+    assert_eq!(u.user("Nobody").expect("lookup"), None);
+
+    // Names and passwords are the site's.
+    assert!(u.create_user("Rigel", PW, T0).is_err());
+    assert!(u.set_password(nova.id, "new password").is_err());
+    assert!(u.check_password(nova.id, PW).expect("unchanged"));
+
+    // Banners, time, scores and channels belong to the name.
+    u.set_banner(nova.id, &[7; 96]).expect("banner");
+    u.add_seconds(nova.id, 90).expect("secs");
+    u.set_chats(nova.id, "pub,dev").expect("chats");
+    let score = oss_biller::db::Score {
+        kills: 3,
+        points: 40,
+        ..Default::default()
+    };
+    u.set_score(nova.id, 5000, &score).expect("score");
+    let nova = u.user_by_id(nova.id).expect("by id").expect("nova");
+    assert_eq!(
+        (nova.banner.len(), nova.seconds, nova.chats.as_str()),
+        (96, 90, "pub,dev")
+    );
+    assert_eq!(u.score(nova.id, 5000).expect("score"), Some(score));
+    assert_eq!(u.score(vega.id, 5000).expect("score"), None);
+}
+
+#[test]
+fn an_unconfirmed_account_cannot_log_in() {
+    let s = site("unconfirmed");
+    s.signed_up("Nova", "nova@example.org");
+    let u = s.users();
+    let nova = u.user("Nova").expect("lookup").expect("held");
+    assert!(!u.check_password(nova.id, PW).expect("check"));
+}
+
+#[test]
+fn a_game_pass_logs_in_once_and_only_while_it_is_fresh() {
+    let s = site("pass");
+    let session = s.member("Nova", "nova@example.org");
+    s.accounts.add_name(&session.token, "Vega").expect("name");
+    let u = s.users();
+    let nova = u.user("Nova").expect("lookup").expect("nova");
+    let vega = u.user("Vega").expect("lookup").expect("vega");
+
+    let p = s.accounts.game_pass(&session.token, "Nova").expect("pass");
+    assert!(
+        !u.check_password(vega.id, &p.pass).expect("check"),
+        "only for its own name"
+    );
+    assert!(u.check_password(nova.id, &p.pass).expect("check"));
+    assert!(
+        !u.check_password(nova.id, &p.pass).expect("check"),
+        "used up"
+    );
+
+    let late = s.accounts.game_pass(&session.token, "Nova").expect("pass");
+    s.clock.advance(61);
+    assert!(!u.check_password(nova.id, &late.pass).expect("check"));
+}
+
+/// Vega holds a squad, a banner, time and a score; Nova is in Vega's squad.
+fn vega_with_history(s: &Site) -> (Session, u32) {
+    let a = s.member("Nova", "a@example.org");
+    s.accounts.add_name(&a.token, "Vega").expect("name");
+    let u = s.users();
+    let vega = u.user("Vega").expect("lookup").expect("vega");
+    u.set_banner(vega.id, &[1; 96]).expect("banner");
+    u.add_seconds(vega.id, 500).expect("secs");
+    u.create_squad("Aces", "squad pass", vega.id, T0)
+        .expect("squad");
+    u.set_score(vega.id, 1, &oss_biller::db::Score::default())
+        .expect("score");
+    let wing = u.user("Nova").expect("lookup").expect("nova");
+    u.set_squad(wing.id, "Aces").expect("join");
+    assert_eq!(
+        u.squad_members("aces").expect("members"),
+        vec!["Nova", "Vega"]
+    );
+    s.accounts.release_name(&a.token, "Vega").expect("release");
+    assert_eq!(u.user("Vega").expect("lookup"), None, "held, not live");
+    assert_eq!(u.user_by_id(vega.id).expect("by id"), None);
+    (a, vega.id)
+}
+
+fn assert_fresh(u: &SiteUsers, old_id: u32) -> u32 {
+    let new = u.user("Vega").expect("lookup").expect("vega");
+    assert_eq!(
+        (new.seconds, new.banner.len(), new.squad.as_str()),
+        (0, 0, "")
+    );
+    assert_eq!(u.score(new.id, 1).expect("score"), None);
+    assert_eq!(u.score(old_id, 1).expect("score"), None);
+    assert_eq!(u.squad("Aces").expect("squad"), None, "its squad dissolved");
+    assert_eq!(u.user("Nova").expect("lookup").expect("nova").squad, "");
+    new.id
+}
+
+#[test]
+fn a_name_taken_over_after_its_hold_starts_afresh() {
+    let s = site("handover");
+    s.member("Rigel", "b@example.org");
+    let (_, old_id) = vega_with_history(&s);
+    s.clock.advance(31 * DAY);
+    let b = s.accounts.sign_in("Rigel", PW).expect("sign in");
+    // Taken over before housekeeping removed the released row: the row is reused and reset.
+    s.accounts.add_name(&b.token, "Vega").expect("taken over");
+    let u = s.users();
+    assert_eq!(
+        assert_fresh(&u, old_id),
+        old_id,
+        "the name keeps its biller id"
+    );
+    assert!(u.check_password(old_id, PW).expect("new holder's password"));
+}
+
+#[test]
+fn a_name_freed_by_housekeeping_starts_afresh_with_a_new_id() {
+    let s = site("freed");
+    let (_, old_id) = vega_with_history(&s);
+    s.clock.advance(31 * DAY);
+    s.accounts.tidy().expect("tidy");
+    let b = s.member("Rigel", "b@example.org");
+    s.accounts.add_name(&b.token, "Vega").expect("taken");
+    let u = s.users();
+    assert_ne!(assert_fresh(&u, old_id), old_id, "ids are never reused");
+}
+
+#[test]
+fn squads_keep_their_own_passwords() {
+    let s = site("squads");
+    s.member("Nova", "nova@example.org");
+    let u = s.users();
+    let nova = u.user("Nova").expect("lookup").expect("nova");
+    u.create_squad("Aces", "squad pass", nova.id, T0)
+        .expect("squad");
+    assert_eq!(
+        u.user_by_id(nova.id).expect("u").expect("nova").squad,
+        "Aces"
+    );
+    let sq = u.squad("ACES").expect("squad").expect("aces");
+    assert_eq!((sq.name.as_str(), sq.owner), ("Aces", nova.id));
+    assert!(u.check_squad_password("aces", "squad pass").expect("check"));
+    assert!(!u.check_squad_password("aces", "wrong").expect("check"));
+    u.set_squad_password("Aces", "other pass").expect("set");
+    assert!(u.check_squad_password("Aces", "other pass").expect("check"));
+    u.dissolve_squad("Aces").expect("dissolve");
+    assert_eq!(u.squad("Aces").expect("squad"), None);
+    assert_eq!(u.user_by_id(nova.id).expect("u").expect("nova").squad, "");
+}
+
+#[test]
+fn each_zone_has_its_own_password_and_can_be_shut_out_alone() {
+    let s = site("zones");
+    let z = s.zones();
+    let a = z.trust("zone-a").expect("trust");
+    let b = z.trust("zone-b").expect("trust");
+    assert_eq!(a.len(), site_biller::ZONE_PASSWORD_LEN);
+    assert!(
+        oss_biller::zone_password(a.as_bytes()).is_ok(),
+        "a zone can send it"
+    );
+    assert_ne!(a, b);
+    assert_eq!(z.zone_for(&a).as_deref(), Some("zone-a"));
+    assert_eq!(z.zone_for(&b).as_deref(), Some("zone-b"));
+    assert_eq!(z.zone_for("guess"), None);
+
+    assert!(z.revoke("zone-a").expect("revoke"));
+    assert!(!z.revoke("zone-a").expect("again"));
+    assert_eq!(z.zone_for(&a), None);
+    assert_eq!(z.zone_for(&b).as_deref(), Some("zone-b"));
+
+    let a2 = z.trust("zone-a").expect("new password");
+    assert_eq!(z.zone_for(&a), None, "the old one stays dead");
+    assert_eq!(z.zone_for(&a2).as_deref(), Some("zone-a"));
+    let rows = z.list().expect("list");
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r.revoked_at.is_none()));
+    assert!(z.trust("").is_err());
+}
+
+// --- end to end over UDP ----------------------------------------------------------------------
+
+/// A zone's end of the billing link, scripted.
+struct Zone {
+    sock: UdpSocket,
+    conn: Connection,
+    biller: SocketAddr,
+    t0: Instant,
+    gone: bool,
+}
+
+impl Zone {
+    fn dial(biller: SocketAddr) -> Self {
+        let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
+        sock.set_read_timeout(Some(Duration::from_millis(5)))
+            .expect("timeout");
+        let conn = Connection::client(
+            Config::client(),
+            Box::new(VieClientHandshake::new(0x1234_5678)),
+            0,
+        );
+        let mut z = Self {
+            sock,
+            conn,
+            biller,
+            t0: Instant::now(),
+            gone: false,
+        };
+        let connected = z.pump(Duration::from_secs(5), |e| matches!(e, Event::Connected));
+        assert!(connected.is_some(), "transport connects");
+        z
+    }
+
+    fn now(&self) -> u64 {
+        self.t0.elapsed().as_millis() as u64
+    }
+
+    /// Runs the link until `want` matches an event, or `limit` passes.
+    fn pump(&mut self, limit: Duration, mut want: impl FnMut(&Event) -> bool) -> Option<Event> {
+        let end = Instant::now() + limit;
+        let mut buf = [0u8; 2048];
+        while Instant::now() < end {
+            let now = self.now();
+            self.conn.tick(now);
+            self.conn.flush(now);
+            while let Some(d) = self.conn.poll_transmit() {
+                let _ = self.sock.send_to(&d, self.biller);
+            }
+            if let Ok((n, _)) = self.sock.recv_from(&mut buf) {
+                self.conn.handle_datagram(self.now(), &buf[..n]);
+            }
+            while let Some(e) = self.conn.poll_event() {
+                if matches!(e, Event::Disconnected(_)) {
+                    self.gone = true;
+                }
+                if want(&e) {
+                    return Some(e);
+                }
+            }
+        }
+        None
+    }
+
+    fn send(&mut self, p: &ServerToBiller) {
+        let mut out = Vec::new();
+        p.encode(&mut out);
+        self.conn.send(&out, true);
+    }
+
+    /// Sends the connect packet; true if the biller let the zone in (it sends its identity).
+    fn log_in(&mut self, password: &str) -> bool {
+        self.send(&ServerToBiller::ServerConnect {
+            server_id: 1,
+            group_id: 1,
+            score_id: 1,
+            name: FixedStr::new(b"Test Zone"),
+            port: 5000,
+            password: FixedStr::new(password.as_bytes()),
+        });
+        self.pump(Duration::from_secs(5), |e| match e {
+            Event::Packet(p) => {
+                matches!(BillerToServer::decode(p), Ok(BillerToServer::Identity(_)))
+            }
+            Event::Disconnected(_) => true,
+            _ => false,
+        })
+        .is_some_and(|e| matches!(e, Event::Packet(_)))
+    }
+
+    /// A player login; the biller's result code.
+    fn player(&mut self, cid: u32, name: &str, password: &str) -> u8 {
+        self.send(&ServerToBiller::UserLogin(UserLogin {
+            make_new: 0,
+            ip: [127, 0, 0, 1],
+            name: FixedStr::new(name.as_bytes()),
+            password: FixedStr::new(password.as_bytes()),
+            connection_id: cid,
+            machine_id: 1,
+            timezone: 0,
+            timezone_high: 0,
+            unknown: 0,
+            sysop: 0,
+            client_version: 40,
+            extra: Vec::new(),
+        }));
+        let mut code = None;
+        self.pump(Duration::from_secs(10), |e| match e {
+            Event::Packet(p) => match BillerToServer::decode(p) {
+                Ok(BillerToServer::UserLogin(l)) if l.connection_id == cid => {
+                    code = Some(l.result);
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        });
+        code.expect("a login answer")
+    }
+}
+
+#[test]
+fn a_site_account_logs_in_through_the_biller_from_a_trusted_zone() {
+    let s = site("e2e");
+    let session = s.member("Nova", "nova@example.org");
+    s.signed_up("Vega", "vega@example.org"); // never confirmed
+    let zone_pw = s.zones().trust("zone-a").expect("trust");
+    let biller = site_biller::spawn(
+        &s.path,
+        "127.0.0.1:0".parse().expect("addr"),
+        s.clock.clone(),
+    )
+    .expect("biller");
+
+    // A zone with a password the biller doesn't know is turned away.
+    let mut stranger = Zone::dial(biller.addr());
+    assert!(!stranger.log_in("not the password"));
+    assert!(stranger.gone);
+
+    let mut zone = Zone::dial(biller.addr());
+    assert!(zone.log_in(&zone_pw));
+    assert_eq!(
+        zone.player(1, "Nova", "wrong horse"),
+        login_result::INVALID_PASSWORD
+    );
+    assert_eq!(zone.player(2, "nova", PW), login_result::OK);
+    let pass = s.accounts.game_pass(&session.token, "Nova").expect("pass");
+    assert_eq!(zone.player(3, "Nova", &pass.pass), login_result::OK);
+    assert_eq!(
+        zone.player(4, "Nova", &pass.pass),
+        login_result::INVALID_PASSWORD,
+        "a game pass works once"
+    );
+    assert_eq!(zone.player(5, "Vega", PW), login_result::INVALID_PASSWORD);
+    assert_eq!(
+        zone.player(6, "Rigel", PW),
+        login_result::NO_NEW_CONNECTIONS
+    );
+    biller.stop();
+}

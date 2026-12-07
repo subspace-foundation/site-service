@@ -699,3 +699,25 @@ fn a_full_queue_drops_rather_than_waits() {
     queue.close();
     assert!(gate.inner.sent().len() <= 2);
 }
+
+#[test]
+fn a_game_pass_is_for_a_name_the_signed_in_account_holds() {
+    let f = fixture();
+    let s = f.member("Nova", "nova@example.org");
+    let p = f.accounts.game_pass(&s.token, "nova").expect("pass");
+    assert_eq!(p.name, "Nova");
+    assert_eq!(p.pass.len(), 22);
+    assert_eq!(p.expires_at, T0 + GAME_PASS_SECONDS);
+    let q = f.accounts.game_pass(&s.token, "Nova").expect("another");
+    assert_ne!(p.pass, q.pass);
+
+    f.member("Vega", "vega@example.org");
+    assert_eq!(
+        f.accounts.game_pass(&s.token, "Vega"),
+        Err(Error::NotYourName)
+    );
+    assert_eq!(
+        f.accounts.game_pass("not a session", "Nova"),
+        Err(Error::NotSignedIn)
+    );
+}
