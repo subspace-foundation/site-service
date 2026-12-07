@@ -243,6 +243,32 @@ impl Store {
         Self::init(Connection::open(path)?)
     }
 
+    /// Opens the database at `path` for reading only: no file is made, nothing is migrated, and
+    /// a database at another schema than this build's is refused. For tools that must not change
+    /// the database or mistake a wrong path for an empty site. The error is a sentence for the
+    /// operator.
+    pub fn open_read_only(path: &Path) -> Result<Self, String> {
+        use rusqlite::OpenFlags;
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| format!("opening {} read-only: {e}", path.display()))?;
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| format!("reading {}: {e}", path.display()))?;
+        if version != SCHEMA_VERSION {
+            return Err(format!(
+                "{} is schema {version}, not this build's {SCHEMA_VERSION}: is it the site's database, \
+                 and has the service opened it since its last upgrade?",
+                path.display()
+            ));
+        }
+        db.execute_batch("PRAGMA busy_timeout = 5000;")
+            .map_err(|e| format!("reading {}: {e}", path.display()))?;
+        Ok(Self { db })
+    }
+
     /// A database in memory, for tests.
     pub fn in_memory() -> Result<Self, Error> {
         Self::init(Connection::open_in_memory()?)

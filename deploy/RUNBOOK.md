@@ -167,6 +167,20 @@ old one stops working at the zone's next connect. `biller-zone revoke zone-a` sh
 and `biller-zone list` shows every zone. In this protocol a zone sees each player's password on its
 way to the biller, so trust only zones whose operators you trust with them.
 
+A zone on the biller gives staff rights by name (its `staff.conf`), so whoever holds a name on the
+site holds those rights there. Before moving a zone onto the biller, make sure each of its staff
+names is held by the right confirmed account. `names` says which are taken, never by whom:
+
+```bash
+SITE_DATABASE=/srv/site-service/data/site.db /srv/site-service/site-service names Alice Bob
+```
+
+It prints `taken <name>` or `free <name>` for each name. A name held by an account that has not
+confirmed its address counts as free, because it cannot log in. It opens the database read-only
+and never makes or upgrades it, so a wrong `SITE_DATABASE`, or a database the service has not
+opened since its last upgrade, is an error rather than a site where every name is free. Control
+characters in a name are shown escaped (`\u{1b}`).
+
 ## Backups
 
 The database is one SQLite file in WAL mode. Copy it consistently while the service runs:

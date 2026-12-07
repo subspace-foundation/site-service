@@ -1,7 +1,8 @@
 //! `site-service`: runs the API. Settings come from the environment (`deploy/RUNBOOK.md`).
 //!
 //! `site-service biller-zone trust|revoke|list [<zone-id>]` manages the central biller's zone
-//! passwords in `SITE_DATABASE` and exits.
+//! passwords in `SITE_DATABASE` and exits. `site-service names <name>...` says which pilot names a
+//! confirmed account holds (`taken <name>` or `free <name>` per line) and exits.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -27,9 +28,10 @@ async fn main() {
     let done = match args.first().map(String::as_str) {
         None => serve().await,
         Some("biller-zone") => biller_zone(&args[1..]),
+        Some("names") => names(&args[1..]),
         Some(other) => Err(format!(
             "unknown command {other:?}; run with no arguments to serve, \
-             or `biller-zone trust|revoke|list [<zone-id>]`"
+             `biller-zone trust|revoke|list [<zone-id>]` or `names <name>...`"
         )),
     };
     if let Err(e) = done {
@@ -196,6 +198,21 @@ fn biller_zone(args: &[String]) -> Result<(), String> {
         }
         _ => Err(usage.into()),
     }
+}
+
+/// `site-service names <name>...`.
+fn names(args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        return Err("usage: site-service names <name>...".into());
+    }
+    let path = match std::env::var("SITE_DATABASE").as_deref() {
+        Ok("") | Ok(":memory:") | Err(_) => {
+            return Err("names needs SITE_DATABASE set to the database file".into());
+        }
+        Ok(p) => std::path::PathBuf::from(p),
+    };
+    print!("{}", site_service::names::report(&path, args)?);
+    Ok(())
 }
 
 async fn shutdown() {
