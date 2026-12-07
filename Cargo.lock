@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "site-accounts"
-version = "0.1.0-dev2"
+version = "0.1.0-dev3"
 dependencies = [
  "argon2",
  "base64",
@@ -1129,7 +1129,7 @@ dependencies = [
 
 [[package]]
 name = "site-biller"
-version = "0.1.0-dev2"
+version = "0.1.0-dev3"
 dependencies = [
  "oss-biller",
  "oss-net",
@@ -1142,7 +1142,7 @@ dependencies = [
 
 [[package]]
 name = "site-link"
-version = "0.1.0-dev2"
+version = "0.1.0-dev3"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.3.4",
@@ -1158,7 +1158,7 @@ dependencies = [
 
 [[package]]
 name = "site-service"
-version = "0.1.0-dev2"
+version = "0.1.0-dev3"
 dependencies = [
  "axum",
  "futures-util",
