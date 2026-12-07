@@ -88,8 +88,17 @@ fn each_pilot_name_is_a_biller_user_with_its_accounts_password() {
     assert_eq!(u.user("Nobody").expect("lookup"), None);
 
     // Names and passwords are the site's.
-    assert!(u.create_user("Rigel", PW, T0).is_err());
-    assert!(u.set_password(nova.id, "new password").is_err());
+    // Refused in the store's own words, not dressed up as a database error.
+    assert!(matches!(
+        u.create_user("Rigel", PW, T0),
+        Err(site_biller::StoreError::Refused(_))
+    ));
+    match u.set_password(nova.id, "new password") {
+        Err(e @ site_biller::StoreError::Refused(_)) => {
+            assert_eq!(e.to_string(), "passwords are changed on the site")
+        }
+        other => panic!("{other:?}"),
+    }
     assert!(u.check_password(nova.id, PW).expect("unchanged"));
 
     // Banners, time, scores and channels belong to the name.

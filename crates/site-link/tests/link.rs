@@ -688,3 +688,27 @@ fn an_expired_code_is_not_counted_as_a_guess() {
         assert!(!closed, "expired codes do not count toward the limits");
     }
 }
+
+#[test]
+fn a_bind_with_a_name_over_the_spec_limit_closes_the_connection() {
+    let s = site("bind-long");
+    let nova = s.member("Nova", "nova@example.org");
+    let vega = s.member("Vega", "vega@example.org");
+    let (mut z, _, _) = s.linked(nova, None);
+    let frame = |name: &str| {
+        format!(
+            r#"{{"type":"bind","ref":"r","code":"{}","name":"{name}"}}"#,
+            s.code(vega, CodeKind::Bind)
+        )
+    };
+    // The longest name binds (so the frame below is right in every other way)...
+    let (out, closed) = z.say_raw(&frame(&"V".repeat(proto::NAME_MAX)));
+    assert!(
+        matches!(out.first(), Some(Frame::Bound { .. })) && !closed,
+        "{out:?}"
+    );
+    // ...and one character more closes the connection, binding nothing.
+    let (out, closed) = z.say_raw(&frame(&"W".repeat(proto::NAME_MAX + 1)));
+    assert!(out.is_empty() && closed, "{out:?}");
+    assert_eq!(s.link.zones(vega).expect("zones")[0].bindings.len(), 1);
+}

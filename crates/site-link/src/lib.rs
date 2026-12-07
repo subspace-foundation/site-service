@@ -831,6 +831,11 @@ impl ZoneSession {
                 name,
             } => {
                 // The counters: the zone's, and its player's (by name, as the site matches it).
+                // The frame parser already refused a name over proto::NAME_MAX characters; this
+                // says so where the name becomes a key, so the map's keys stay bounded.
+                if !proto::is_name(&name) {
+                    return self.close();
+                }
                 let player = format!("{zone_id}\n{}", name.to_ascii_lowercase());
                 if self.link.barred(zone_id, BIND_TRIES_PER_ZONE) {
                     let _ = self.out.send(Out::Pause(BIND_FAIL_PAUSE));
@@ -953,5 +958,38 @@ mod tests {
             assert_eq!(proto::normalize_code(&c).as_deref(), Some(c.as_str()));
         }
         assert!(same(b"abc", b"abc") && !same(b"abc", b"abd") && !same(b"ab", b"abc"));
+    }
+
+    #[test]
+    fn tidy_forgets_bind_counters_whose_window_has_passed() {
+        let dir = std::env::temp_dir().join(format!("site-link-tidy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("site.db");
+        drop(site_accounts::store::Store::open(&path).expect("schema"));
+        let clock = Arc::new(site_accounts::ManualClock::at(1_800_000_000));
+        let link = Link::open(&path, LinkKey::from_bytes([1; 32]), clock.clone()).expect("link");
+        link.missed("z1");
+        link.missed("z1\nnova");
+        clock.advance(BIND_WINDOW / 2);
+        link.missed("z2\nvega");
+        link.tidy().expect("tidy");
+        assert_eq!(
+            lock(&link.bind_misses).len(),
+            3,
+            "all still in their window"
+        );
+        clock.advance(BIND_WINDOW / 2);
+        link.tidy().expect("tidy");
+        let left: Vec<String> = lock(&link.bind_misses).keys().cloned().collect();
+        assert_eq!(
+            left,
+            ["z2\nvega"],
+            "per-zone and per-name counters past their window go"
+        );
+        clock.advance(BIND_WINDOW);
+        link.tidy().expect("tidy");
+        assert!(lock(&link.bind_misses).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

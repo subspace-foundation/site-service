@@ -29,8 +29,46 @@ pub use zones::{SiteZones, ZONE_PASSWORD_LEN, ZoneRow};
 /// What the biller tells zones it is, after they connect.
 pub const IDENTITY: &[u8] = b"SubSpace Foundation central biller";
 
+/// What the site's biller store fails with: the database's own errors, and the things this store
+/// will not do (make names or passwords at login, a database at another schema). oss-biller only
+/// logs these.
+#[derive(Debug)]
+pub enum StoreError {
+    /// The database failed.
+    Db(rusqlite::Error),
+    /// Something this store refuses, in words for the log.
+    Refused(String),
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Db(e) => write!(f, "database: {e}"),
+            Self::Refused(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Db(e) => Some(e),
+            Self::Refused(_) => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(e)
+    }
+}
+
+/// The site biller store's results.
+pub type Result<T> = std::result::Result<T, StoreError>;
+
 /// Opens a connection to the site's database for the biller, checking its schema.
-fn connect(path: &Path) -> rusqlite::Result<Connection> {
+fn connect(path: &Path) -> Result<Connection> {
     let db = Connection::open(path)?;
     db.execute_batch(
         "PRAGMA foreign_keys = ON;
@@ -47,10 +85,9 @@ fn connect(path: &Path) -> rusqlite::Result<Connection> {
     Ok(db)
 }
 
-/// An error for something this store will not do, in rusqlite's error type (oss-biller's
-/// [`UserStore`] uses it).
-fn refused(why: &str) -> rusqlite::Error {
-    rusqlite::Error::ToSqlConversionFailure(why.to_owned().into())
+/// An error for something this store will not do.
+fn refused(why: &str) -> StoreError {
+    StoreError::Refused(why.to_owned())
 }
 
 /// Starts the central biller on `addr`, over the site's database at `path`.
@@ -62,7 +99,7 @@ pub fn spawn(
     addr: SocketAddr,
     clock: Arc<dyn Clock>,
 ) -> std::io::Result<BillerHandle> {
-    let io = |e: rusqlite::Error| std::io::Error::other(format!("biller database: {e}"));
+    let io = |e: StoreError| std::io::Error::other(format!("biller database: {e}"));
     let users = SiteUsers::open(path, clock.clone()).map_err(io)?;
     let zones = SiteZones::open(path, clock).map_err(io)?;
     let cfg = BillerConfig {

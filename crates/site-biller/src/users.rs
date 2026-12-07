@@ -4,11 +4,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oss_biller::UserStore;
-use oss_biller::db::{Result, Score, Squad, User};
+use oss_biller::db::{Score, Squad, User};
 use rusqlite::{Connection, OptionalExtension, params};
 use site_accounts::{Clock, rules, secret};
 
-use crate::{connect, refused};
+use crate::{Result, StoreError, connect, refused};
 
 /// The site's pilot names as biller users.
 ///
@@ -43,7 +43,7 @@ fn user_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
     })
 }
 
-fn hashing(e: site_accounts::Error) -> rusqlite::Error {
+fn hashing(e: site_accounts::Error) -> StoreError {
     refused(&format!("hashing a password: {e}"))
 }
 
@@ -64,7 +64,7 @@ impl SiteUsers {
             .prepare("SELECT name FROM biller_squads WHERE owner = ?1")?;
         let owned: Vec<String> = owned
             .query_map(params![id], |r| r.get(0))?
-            .collect::<Result<_>>()?;
+            .collect::<rusqlite::Result<_>>()?;
         for squad in owned {
             self.dissolve_squad(&squad)?;
         }
@@ -88,6 +88,8 @@ impl SiteUsers {
 }
 
 impl UserStore for SiteUsers {
+    type Error = StoreError;
+
     fn user(&self, name: &str) -> Result<Option<User>> {
         let key = rules::name_key(name.trim());
         let tx = self.db.unchecked_transaction()?;
@@ -135,6 +137,7 @@ impl UserStore for SiteUsers {
                 user_row,
             )
             .optional()
+            .map_err(StoreError::from)
     }
 
     fn create_user(&self, _name: &str, _password: &str, _now: i64) -> Result<User> {
@@ -247,6 +250,7 @@ impl UserStore for SiteUsers {
                 },
             )
             .optional()
+            .map_err(StoreError::from)
     }
 
     fn set_score(&self, id: u32, score_id: u32, s: &Score) -> Result<()> {
@@ -282,6 +286,7 @@ impl UserStore for SiteUsers {
                 },
             )
             .optional()
+            .map_err(StoreError::from)
     }
 
     fn create_squad(&self, name: &str, password: &str, owner: u32, now: i64) -> Result<()> {
@@ -336,7 +341,7 @@ impl UserStore for SiteUsers {
             "SELECT n.name FROM {LIVE} WHERE b.squad = ?1 COLLATE NOCASE ORDER BY n.name_key"
         ))?;
         let rows = st.query_map(params![name], |r| r.get(0))?;
-        rows.collect()
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn dissolve_squad(&self, name: &str) -> Result<()> {
