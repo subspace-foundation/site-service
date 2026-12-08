@@ -41,6 +41,9 @@ Answers that sign in set it; sign-out clears it.
 }
 ```
 
+`email` is `null` for an account made without an address: it is active at once and has no password
+recovery until an address is added and confirmed (`POST /api/me/email`).
+
 Times are Unix seconds.
 
 ## Endpoints
@@ -49,6 +52,7 @@ Times are Unix seconds.
 |---|---|---|
 | `GET /api/health` | | `200 {"ok": true, "version"}` |
 | `POST /api/accounts` | `{name, email, password}` | `202 {"status": "check_email"}` (also when the address already has an account: its owner is emailed instead) |
+| `POST /api/accounts` | `{name, password}` (no `email`, or `null`) | `200 {account, expires_at}`: an account without an address, active at once; signs in. An empty `email` is `invalid_email`, not "no address" |
 | `POST /api/accounts/verify` | `{token}` | `200 {account, expires_at}`, signs in |
 | `POST /api/accounts/verify/resend` | `{email}` | `202 {"status": "check_email"}`, whether or not the address has an unconfirmed account |
 | `POST /api/sessions` | `{login, password}`; `login` is any pilot name or the email address | `200 {account, expires_at}`, signs in |
@@ -57,6 +61,7 @@ Times are Unix seconds.
 | `POST /api/me/names` | `{name}` | `200 account` |
 | `DELETE /api/me/names/{name}` | | `200 account` |
 | `POST /api/me/password` | `{current, new}` | `204`; other sessions end |
+| `POST /api/me/email` | `{email}`, for an account without an address | `202 {"status": "check_email"}`: a link to confirm it goes to the address, and following it (`/api/accounts/verify`) adds it. If the address already has an account, nothing changes and its owner is emailed instead; the answer is the same. `409 email_set` if the account has an address |
 | `POST /api/me/link-codes` | `{kind}`: `"claim"` (link a zone) or `"bind"` (bind a player in a linked zone) | `200 {kind, code, expires_at}`: a code like `7KQ2-M9XD`, single use, valid 10 minutes, typed in game as `?link <code>` |
 | `GET /api/me/zones` | | `200 {zones: [{zone_id, owner, online, software, ops, scopes, linked_at, seen_at, bindings: [{binding, name, bound_at}]}]}`: zones the account linked or has a player bound in |
 | `DELETE /api/me/zones/{zone_id}` | | `204`; the owner revokes the zone (it hears `revoked` and is refused after) |
@@ -87,14 +92,14 @@ Token buckets, per client address (IPv6: per /64) and per target:
 
 | What | Per | Default |
 |---|---|---|
-| Sign-ups that go through | client address | 5 an hour |
+| Sign-ups that go through, with or without an address | client address | 5 an hour |
 | Sign-in attempts | client address | 20 per 15 minutes |
 | Failed sign-ins | account (any of its names, or its email) and client address | 10 per 15 minutes |
-| "Resend the link", "forgot password" | client address | 10 an hour |
+| "Resend the link", "forgot password", adding an address | client address | 10 an hour |
 | Emails (any kind) | email address | 3 an hour |
 | "Forgot password" by pilot name | pilot name, known or not | 3 an hour |
 | Link tokens tried (confirm, reset) | client address | 20 per 15 minutes |
-| Name and password changes | account | 30 an hour |
+| Name, password and address changes | account | 30 an hour |
 
 Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not count against the
 account. A reset asked for by pilot name counts against the name, not the account's address:

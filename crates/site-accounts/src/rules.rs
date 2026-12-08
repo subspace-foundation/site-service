@@ -36,6 +36,7 @@ const RESERVED: &[&str] = &[
     "administrator",
     "biller",
     "foundation",
+    "guest",
     "moderator",
     "mod",
     "owner",

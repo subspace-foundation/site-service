@@ -365,6 +365,26 @@ impl Zone {
 
     /// A player login; the biller's result code.
     fn player(&mut self, cid: u32, name: &str, password: &str) -> u8 {
+        self.player_answer(cid, name, password).0
+    }
+
+    /// A player leaves.
+    fn logoff(&mut self, cid: u32) {
+        self.send(&ServerToBiller::UserLogoff {
+            connection_id: cid,
+            reason: 0,
+            latency: 0,
+            ping: 0,
+            loss_s2c: 0,
+            loss_c2s: 0,
+            score: None,
+        });
+        // Give the biller a moment to handle it.
+        self.pump(Duration::from_millis(200), |_| false);
+    }
+
+    /// A player login; the biller's result code and the name it answers with.
+    fn player_answer(&mut self, cid: u32, name: &str, password: &str) -> (u8, String) {
         self.send(&ServerToBiller::UserLogin(UserLogin {
             make_new: 0,
             ip: [127, 0, 0, 1],
@@ -379,18 +399,19 @@ impl Zone {
             client_version: 40,
             extra: Vec::new(),
         }));
-        let mut code = None;
+        let mut answer = None;
         self.pump(Duration::from_secs(10), |e| match e {
             Event::Packet(p) => match BillerToServer::decode(p) {
                 Ok(BillerToServer::UserLogin(l)) if l.connection_id == cid => {
-                    code = Some(l.result);
+                    let name = String::from_utf8_lossy(l.name.as_bytes()).into_owned();
+                    answer = Some((l.result, name));
                     true
                 }
                 _ => false,
             },
             _ => false,
         });
-        code.expect("a login answer")
+        answer.expect("a login answer")
     }
 }
 
@@ -430,6 +451,112 @@ fn a_site_account_logs_in_through_the_biller_from_a_trusted_zone() {
     assert_eq!(
         zone.player(6, "Rigel", PW),
         login_result::NO_NEW_CONNECTIONS
+    );
+    biller.stop();
+}
+
+#[test]
+fn an_account_made_without_an_email_logs_in_at_once() {
+    let s = site("no-email");
+    s.accounts
+        .sign_up_without_email("Nova", PW)
+        .expect("sign up");
+    let u = s.users();
+    let nova = u.user("Nova").expect("lookup").expect("held");
+    assert!(u.check_password(nova.id, PW).expect("check"));
+    assert!(!u.check_password(nova.id, "wrong horse").expect("check"));
+}
+
+#[test]
+fn guest_gets_a_fresh_quirky_name_each_time_and_nothing_is_kept() {
+    let s = site("guests");
+    s.member("Nova", "nova@example.org");
+    let u = s.users();
+    let a = u.user("Guest").expect("lookup").expect("a guest");
+    let b = u.user(" guest ").expect("lookup").expect("another guest");
+    assert_ne!(a.id, b.id);
+    assert!(
+        !a.name.eq_ignore_ascii_case(&b.name),
+        "{} and {}",
+        a.name,
+        b.name
+    );
+    for g in [&a, &b] {
+        assert!(site_biller::guests::is_guest(g.id));
+        assert!(g.name.len() <= 19 && g.name.contains(' '), "{}", g.name);
+        assert!(
+            site_accounts::rules::pilot_name(&g.name).is_ok(),
+            "{}",
+            g.name
+        );
+        assert_eq!(
+            u.user(&g.name).expect("lookup"),
+            None,
+            "no account holds {}",
+            g.name
+        );
+    }
+    // Any password, or none.
+    assert!(u.check_password(a.id, "").expect("check"));
+    assert!(u.check_password(b.id, "anything at all").expect("check"));
+
+    // Nothing about a guest is stored.
+    u.set_banner(a.id, &[7; 96]).expect("banner");
+    u.set_chats(a.id, "pub").expect("chats");
+    u.set_score(a.id, 1, &oss_biller::db::Score::default())
+        .expect("score");
+    assert_eq!(u.score(a.id, 1).expect("score"), None);
+    assert!(u.create_squad("Guests", "pw", a.id, T0).is_err());
+    assert_eq!(u.squad("Guests").expect("squad"), None);
+    let seen = u.user_by_id(a.id).expect("by id").expect("online");
+    assert_eq!(
+        (seen.name.as_str(), seen.banner.len()),
+        (a.name.as_str(), 0)
+    );
+
+    // The session ends when the biller saves its play time: the guest is gone.
+    u.add_seconds(a.id, 30).expect("secs");
+    assert_eq!(u.user_by_id(a.id).expect("by id"), None);
+    // An account's own user is untouched.
+    assert!(u.user("Nova").expect("lookup").is_some());
+}
+
+#[test]
+fn guests_log_in_through_the_biller_under_their_own_names() {
+    let s = site("guest-e2e");
+    s.member("Nova", "nova@example.org");
+    let zone_pw = s.zones().trust("zone-a").expect("trust");
+    let biller = site_biller::spawn(
+        &s.path,
+        "127.0.0.1:0".parse().expect("addr"),
+        s.clock.clone(),
+    )
+    .expect("biller");
+    let mut zone = Zone::dial(biller.addr());
+    assert!(zone.log_in(&zone_pw));
+
+    let (code, first) = zone.player_answer(1, "guest", "");
+    assert_eq!(code, login_result::OK);
+    let (code, second) = zone.player_answer(2, "GUEST", "whatever");
+    assert_eq!(code, login_result::OK);
+    for name in [&first, &second] {
+        assert!(!name.eq_ignore_ascii_case("guest"), "{name}");
+        assert!(site_accounts::rules::pilot_name(name).is_ok(), "{name}");
+    }
+    assert!(
+        !first.eq_ignore_ascii_case(&second),
+        "two guests online: {first}"
+    );
+
+    // Both stay online together (a guest does not kick another), and leave like anyone.
+    zone.logoff(1);
+    let (code, third) = zone.player_answer(3, "guest", "");
+    assert_eq!(code, login_result::OK);
+    assert!(!third.eq_ignore_ascii_case(&second), "{third} is online");
+    // An account still logs in as itself.
+    assert_eq!(
+        zone.player_answer(4, "Nova", PW),
+        (login_result::OK, "Nova".into())
     );
     biller.stop();
 }

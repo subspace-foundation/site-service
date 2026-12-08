@@ -776,3 +776,197 @@ fn a_game_pass_is_for_a_name_the_signed_in_account_holds() {
         Err(Error::NotSignedIn)
     );
 }
+
+// --- accounts without an email address ----------------------------------------------------------
+
+#[test]
+fn an_account_made_without_an_email_is_active_and_signed_in_at_once() {
+    let f = fixture();
+    let s = f
+        .accounts
+        .sign_up_without_email("Nova", PW)
+        .expect("sign up");
+    assert_eq!(s.account.email, None);
+    assert!(!s.account.email_verified);
+    assert_eq!(s.account.names[0].name, "Nova");
+    assert!(f.mail.sent().is_empty(), "no email to send");
+    f.accounts.sign_in("nova", PW).expect("sign in by name");
+    f.accounts
+        .game_pass(&s.token, "Nova")
+        .expect("a game pass: the account is active");
+    // Housekeeping never removes it for want of a confirmed address.
+    f.clock.advance((UNVERIFIED_DAYS + 1) * DAY);
+    f.accounts.tidy().expect("tidy");
+    f.accounts.sign_in("Nova", PW).expect("still there");
+}
+
+#[test]
+fn signing_up_without_an_email_checks_the_name_and_password() {
+    let f = fixture();
+    f.member("Nova", "nova@example.org");
+    assert_eq!(
+        f.accounts.sign_up_without_email("NOVA", PW).err(),
+        Some(Error::NameTaken)
+    );
+    assert!(matches!(
+        f.accounts.sign_up_without_email("Guest", PW),
+        Err(Error::InvalidName(_))
+    ));
+    assert!(matches!(
+        f.accounts.sign_up_without_email("Vega", "short"),
+        Err(Error::InvalidPassword(_))
+    ));
+    assert!(matches!(
+        f.accounts.sign_up_without_email("Vega", "vega"),
+        Err(Error::InvalidPassword(_))
+    ));
+}
+
+#[test]
+fn without_an_email_a_forgotten_password_cannot_be_reset_and_the_answer_is_the_same() {
+    let f = fixture();
+    f.accounts
+        .sign_up_without_email("Nova", PW)
+        .expect("sign up");
+    f.accounts
+        .forgot_password_for_login("Nova")
+        .expect("same answer");
+    assert!(f.mail.sent().is_empty());
+}
+
+#[test]
+fn adding_an_email_later_takes_effect_when_its_link_is_followed() {
+    let f = fixture();
+    let s = f
+        .accounts
+        .sign_up_without_email("Nova", PW)
+        .expect("sign up");
+    f.accounts
+        .add_email(&s.token, "Nova@Example.org")
+        .expect("add");
+    // Not on the account until confirmed, and it stays active meanwhile.
+    let a = f.accounts.account_for_session(&s.token).expect("me");
+    assert_eq!(a.email, None);
+    f.accounts.sign_in("Nova", PW).expect("still active");
+    let mail = f.mail.sent().pop().expect("a link");
+    assert_eq!(mail.to, "Nova@Example.org");
+    assert!(mail.body.contains("pilot name Nova"), "{}", mail.body);
+
+    let t = f.verify_token("Nova@Example.org");
+    let signed_in = f.accounts.verify_email(&t).expect("confirm");
+    assert_eq!(signed_in.account.email.as_deref(), Some("Nova@Example.org"));
+    assert!(signed_in.account.email_verified);
+    // Now it signs in by address too, and can recover its password.
+    f.accounts
+        .sign_in("nova@example.org", PW)
+        .expect("by address");
+    f.accounts
+        .forgot_password_for_login("Nova")
+        .expect("forgot");
+    assert!(
+        f.mail
+            .last_token("Nova@Example.org", mail::RESET_PATH)
+            .is_some()
+    );
+    // An account with an address does not add another.
+    assert_eq!(
+        f.accounts.add_email(&s.token, "other@example.org").err(),
+        Some(Error::EmailSet)
+    );
+}
+
+#[test]
+fn only_the_latest_address_asked_for_can_be_confirmed() {
+    let f = fixture();
+    let s = f
+        .accounts
+        .sign_up_without_email("Nova", PW)
+        .expect("sign up");
+    f.accounts
+        .add_email(&s.token, "first@example.org")
+        .expect("first");
+    let first = f.verify_token("first@example.org");
+    f.accounts
+        .add_email(&s.token, "second@example.org")
+        .expect("second");
+    assert_eq!(
+        f.accounts.verify_email(&first).err(),
+        Some(Error::InvalidToken)
+    );
+    let second = f.verify_token("second@example.org");
+    let a = f.accounts.verify_email(&second).expect("confirm").account;
+    assert_eq!(a.email.as_deref(), Some("second@example.org"));
+}
+
+#[test]
+fn adding_an_address_that_has_an_account_changes_nothing_and_tells_its_owner() {
+    let f = fixture();
+    f.member("Vega", "vega@example.org");
+    let s = f
+        .accounts
+        .sign_up_without_email("Nova", PW)
+        .expect("sign up");
+    let before = f.mail.sent().len();
+    f.accounts
+        .add_email(&s.token, "VEGA@example.org")
+        .expect("same answer");
+    let sent = f.mail.sent();
+    assert_eq!(sent.len(), before + 1);
+    let notice = sent.last().expect("notice");
+    assert_eq!(notice.to, "VEGA@example.org");
+    assert!(
+        notice.body.contains("already belongs to an account"),
+        "{}",
+        notice.body
+    );
+    assert!(
+        f.mail
+            .last_token("VEGA@example.org", mail::CONFIRM_PATH)
+            .is_none(),
+        "no link"
+    );
+    assert_eq!(
+        f.accounts.account_for_session(&s.token).expect("me").email,
+        None
+    );
+}
+
+#[test]
+fn an_address_taken_by_someone_else_before_its_link_is_followed_is_not_added() {
+    let f = fixture();
+    let s = f
+        .accounts
+        .sign_up_without_email("Nova", PW)
+        .expect("sign up");
+    f.accounts
+        .add_email(&s.token, "shared@example.org")
+        .expect("add");
+    let t = f.verify_token("shared@example.org");
+    f.accounts
+        .sign_up("Vega", "shared@example.org", PW)
+        .expect("someone else signs up with it");
+    assert_eq!(f.accounts.verify_email(&t).err(), Some(Error::InvalidToken));
+    assert_eq!(
+        f.accounts.account_for_session(&s.token).expect("me").email,
+        None
+    );
+}
+
+#[test]
+fn adding_an_email_needs_a_session_and_a_real_address() {
+    let f = fixture();
+    let s = f
+        .accounts
+        .sign_up_without_email("Nova", PW)
+        .expect("sign up");
+    assert_eq!(
+        f.accounts
+            .add_email("no such session", "a@example.org")
+            .err(),
+        Some(Error::NotSignedIn)
+    );
+    assert_eq!(
+        f.accounts.add_email(&s.token, "nope").err(),
+        Some(Error::InvalidEmail)
+    );
+}

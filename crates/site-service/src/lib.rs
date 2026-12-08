@@ -108,6 +108,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/names", post(add_name))
         .route("/api/me/names/{name}", delete(release_name))
         .route("/api/me/password", post(change_password))
+        .route("/api/me/email", post(add_email))
         .route("/api/me/game-pass", post(game_pass))
         .route("/api/me/link-codes", post(link::new_code))
         .route("/api/me/zones", get(link::zones))
@@ -170,7 +171,9 @@ impl From<Error> for ApiError {
             Error::InvalidName(_) | Error::InvalidEmail | Error::InvalidPassword(_) => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
-            Error::NameTaken | Error::NameLimit | Error::LastName => StatusCode::CONFLICT,
+            Error::NameTaken | Error::NameLimit | Error::LastName | Error::EmailSet => {
+                StatusCode::CONFLICT
+            }
             Error::NotYourName => StatusCode::NOT_FOUND,
             Error::WrongCredentials | Error::NotSignedIn => StatusCode::UNAUTHORIZED,
             Error::EmailNotVerified => StatusCode::FORBIDDEN,
@@ -373,7 +376,9 @@ async fn health() -> Json<serde_json::Value> {
 #[serde(deny_unknown_fields)]
 struct SignUpBody {
     name: String,
-    email: String,
+    /// Absent or `null`: an account without an address, active (and signed in) at once.
+    #[serde(default)]
+    email: Option<String>,
     password: String,
 }
 
@@ -384,7 +389,15 @@ async fn sign_up(
 ) -> ApiResult<Response> {
     let Json(b) = body.map_err(ApiError::bad_request)?;
     let ip = ip.key();
-    let email_key = rules::email_key(b.email.trim());
+    let Some(email) = b.email else {
+        // No address: only the name can be taken, and names are public. Counts like any sign-up
+        // that goes through.
+        st.0.limits.check(Scope::SignUpIp, &ip)?;
+        let s = run(&st, move |a| a.sign_up_without_email(&b.name, &b.password)).await?;
+        take_all(&st, &[(Scope::SignUpIp, &ip)]).ok();
+        return Ok(signed_in(&st, s));
+    };
+    let email_key = rules::email_key(email.trim());
     // Only sign-ups that go through (and send an email) count, so a typo costs nothing.
     let keys = [
         (Scope::SignUpIp, ip.as_str()),
@@ -393,7 +406,7 @@ async fn sign_up(
     for (scope, key) in &keys {
         st.0.limits.check(*scope, key)?;
     }
-    run(&st, move |a| a.sign_up(&b.name, &b.email, &b.password)).await?;
+    run(&st, move |a| a.sign_up(&b.name, &email, &b.password)).await?;
     take_all(&st, &keys).ok(); // checked above; a race may let one extra through
     Ok(accepted())
 }
@@ -557,6 +570,32 @@ async fn signed_in_account(st: &AppState, headers: &HeaderMap) -> ApiResult<Stri
     let acct = run(st, move |a| a.account_for_session(&t2)).await?;
     take_all(st, &[(Scope::Account, &acct.id.to_string())])?;
     Ok(t)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmailOnly {
+    email: String,
+}
+
+/// Adds a recovery address to an account made without one. Limited per account, per client
+/// address and per email address, like every request that sends an email.
+async fn add_email(
+    State(st): State<AppState>,
+    ip: ClientIp,
+    headers: HeaderMap,
+    body: Result<Json<EmailOnly>, JsonRejection>,
+) -> ApiResult<Response> {
+    let Json(b) = body.map_err(ApiError::bad_request)?;
+    let email = rules::email(&b.email)?;
+    let key = rules::email_key(&email);
+    let t = signed_in_account(&st, &headers).await?;
+    take_all(
+        &st,
+        &[(Scope::MailIp, &ip.key()), (Scope::MailAddress, &key)],
+    )?;
+    run(&st, move |a| a.add_email(&t, &email)).await?;
+    Ok(accepted())
 }
 
 #[derive(Deserialize)]

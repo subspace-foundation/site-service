@@ -1,13 +1,14 @@
 //! oss-biller's [`UserStore`] over the site's accounts.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use oss_biller::UserStore;
 use oss_biller::db::{Score, Squad, User};
 use rusqlite::{Connection, OptionalExtension, params};
 use site_accounts::{Clock, rules, secret};
 
+use crate::guests::{GUEST_ID_BASE, GUEST_LOGIN, GuestBook, is_guest};
 use crate::{Result, StoreError, connect, refused};
 
 /// The site's pilot names as biller users.
@@ -19,9 +20,11 @@ use crate::{Result, StoreError, connect, refused};
 ///   An account whose email address is not confirmed cannot log in.
 /// - Names and passwords are made on the site: [`UserStore::create_user`] and
 ///   [`UserStore::set_password`] are refused (`?password` in game answers "not changed").
+/// - `guest` logs in under a fresh guest name, for that session only ([`crate::guests`]).
 pub struct SiteUsers {
     db: Connection,
     clock: Arc<dyn Clock>,
+    guests: Mutex<GuestBook>,
 }
 
 const USER_COLS: &str = "b.biller_id, n.name, n.created_at, b.seconds, b.banner, b.squad, b.chats";
@@ -53,7 +56,40 @@ impl SiteUsers {
         Ok(Self {
             db: connect(path)?,
             clock,
+            guests: Mutex::new(GuestBook::default()),
         })
+    }
+
+    fn guests(&self) -> MutexGuard<'_, GuestBook> {
+        self.guests.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// A fresh guest for one login: a name no account holds or holds back, and no guest has.
+    fn new_guest(&self) -> Result<User> {
+        let now = self.clock.now();
+        let mut taken_err = None;
+        let issued = self.guests().issue(now, |name| {
+            match self
+                .db
+                .query_row(
+                    "SELECT 1 FROM pilot_names WHERE name_key = ?1",
+                    params![rules::name_key(name)],
+                    |_| Ok(()),
+                )
+                .optional()
+            {
+                Ok(found) => found.is_some(),
+                Err(e) => {
+                    taken_err.get_or_insert(e);
+                    true
+                }
+            }
+        });
+        if let Some(e) = taken_err {
+            return Err(e.into());
+        }
+        let (id, name) = issued.ok_or_else(|| refused("no guest name is free"))?;
+        Ok(guest_user(id, name, now))
     }
 
     /// Starts a biller user afresh for a new holder of its name: clears its play time, banner,
@@ -87,11 +123,28 @@ impl SiteUsers {
     }
 }
 
+/// A guest as a biller user: nothing kept.
+fn guest_user(id: u32, name: String, created: i64) -> User {
+    User {
+        id,
+        name,
+        created,
+        seconds: 0,
+        banner: Vec::new(),
+        squad: String::new(),
+        chats: String::new(),
+        banned: false,
+    }
+}
+
 impl UserStore for SiteUsers {
     type Error = StoreError;
 
     fn user(&self, name: &str) -> Result<Option<User>> {
         let key = rules::name_key(name.trim());
+        if key == GUEST_LOGIN {
+            return self.new_guest().map(Some);
+        }
         let tx = self.db.unchecked_transaction()?;
         let Some(account_id): Option<i64> = tx
             .query_row(
@@ -122,7 +175,9 @@ impl UserStore for SiteUsers {
                     params![key, account_id],
                 )?;
                 u32::try_from(tx.last_insert_rowid())
-                    .map_err(|_| refused("biller ids have run past 32 bits"))?
+                    .ok()
+                    .filter(|id| *id < GUEST_ID_BASE)
+                    .ok_or_else(|| refused("biller ids have run into the guests' range"))?
             }
         };
         tx.commit()?;
@@ -130,6 +185,12 @@ impl UserStore for SiteUsers {
     }
 
     fn user_by_id(&self, id: u32) -> Result<Option<User>> {
+        if is_guest(id) {
+            return Ok(self
+                .guests()
+                .get(id)
+                .map(|g| guest_user(id, g.name.clone(), g.since)));
+        }
         self.db
             .query_row(
                 &format!("SELECT {USER_COLS} FROM {LIVE} WHERE b.biller_id = ?1"),
@@ -145,11 +206,16 @@ impl UserStore for SiteUsers {
     }
 
     fn check_password(&self, id: u32, password: &str) -> Result<bool> {
-        let row: Option<(String, i64, String, Option<i64>)> = self
+        if is_guest(id) {
+            // Any password, or none: the guest is online from here.
+            return Ok(self.guests().log_in(id));
+        }
+        let row: Option<(String, i64, String, bool)> = self
             .db
             .query_row(
                 &format!(
-                    "SELECT b.name_key, a.id, a.password_hash, a.email_verified_at
+                    "SELECT b.name_key, a.id, a.password_hash,
+                        a.email IS NULL OR a.email_verified_at IS NOT NULL
                      FROM {LIVE} JOIN accounts a ON a.id = n.account_id
                      WHERE b.biller_id = ?1"
                 ),
@@ -157,10 +223,10 @@ impl UserStore for SiteUsers {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some((name_key, account_id, hash, verified)) = row else {
+        let Some((name_key, account_id, hash, active)) = row else {
             return Ok(false);
         };
-        if verified.is_none() {
+        if !active {
             tracing::debug!(target: "biller", "login refused: account {account_id} is not confirmed");
             return Ok(false);
         }
@@ -202,6 +268,11 @@ impl UserStore for SiteUsers {
     }
 
     fn add_seconds(&self, id: u32, secs: u32) -> Result<()> {
+        if is_guest(id) {
+            // The biller saves play time when a session ends: the guest name is free again.
+            self.guests().end(id);
+            return Ok(());
+        }
         self.update(
             "UPDATE biller_users SET seconds = seconds + ?2 WHERE biller_id = ?1",
             id,
@@ -254,6 +325,9 @@ impl UserStore for SiteUsers {
     }
 
     fn set_score(&self, id: u32, score_id: u32, s: &Score) -> Result<()> {
+        if is_guest(id) {
+            return Ok(());
+        }
         self.db.execute(
             "INSERT INTO biller_scores
                 (biller_id, score_id, kills, deaths, flags, points, flag_points)
@@ -290,6 +364,9 @@ impl UserStore for SiteUsers {
     }
 
     fn create_squad(&self, name: &str, password: &str, owner: u32, now: i64) -> Result<()> {
+        if is_guest(owner) {
+            return Err(refused("guests do not make squads"));
+        }
         let hash = secret::hash_password(password).map_err(hashing)?;
         self.db.execute(
             "INSERT INTO biller_squads (name, password_hash, owner, created_at)
@@ -321,6 +398,9 @@ impl UserStore for SiteUsers {
     }
 
     fn set_squad_owner(&self, name: &str, owner: u32) -> Result<()> {
+        if is_guest(owner) {
+            return Err(refused("guests do not own squads"));
+        }
         self.db.execute(
             "UPDATE biller_squads SET owner = ?2 WHERE name = ?1",
             params![name, owner],

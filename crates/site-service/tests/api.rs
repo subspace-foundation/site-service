@@ -975,3 +975,145 @@ async fn a_game_pass_is_issued_for_a_name_the_account_holds() {
         "other sites can't ask for one"
     );
 }
+
+// --- accounts without an email address ----------------------------------------------------------
+
+#[tokio::test]
+async fn signing_up_without_an_email_signs_in_at_once() {
+    let s = site();
+    for body in [
+        json!({"name": "Nova", "password": PW}),
+        json!({"name": "Vega", "email": null, "password": PW}),
+    ] {
+        let a = s
+            .send(req(Method::POST, "/api/accounts").json(body.clone()))
+            .await;
+        assert_eq!(a.status, StatusCode::OK, "{body}: {}", a.body);
+        assert_eq!(a.body["account"]["email"], Value::Null);
+        assert_eq!(a.body["account"]["email_verified"], json!(false));
+        let me = s
+            .send(req(Method::GET, "/api/me").session(&a.session()))
+            .await;
+        assert_eq!(me.status, StatusCode::OK);
+    }
+    assert!(s.mail.sent().is_empty());
+    // An empty address is a mistake, not "no address".
+    let a = s
+        .send(
+            req(Method::POST, "/api/accounts")
+                .json(json!({"name": "Rigel", "email": "", "password": PW})),
+        )
+        .await;
+    assert_eq!(
+        (a.status, a.code()),
+        (StatusCode::UNPROCESSABLE_ENTITY, "invalid_email")
+    );
+    // The name rules hold, and a taken name is said plainly.
+    let a = s
+        .send(req(Method::POST, "/api/accounts").json(json!({"name": "nova", "password": PW})))
+        .await;
+    assert_eq!((a.status, a.code()), (StatusCode::CONFLICT, "name_taken"));
+    let a = s
+        .send(req(Method::POST, "/api/accounts").json(json!({"name": "Guest", "password": PW})))
+        .await;
+    assert_eq!(a.code(), "invalid_name");
+}
+
+#[tokio::test]
+async fn sign_ups_without_an_email_count_against_the_client_address() {
+    let s = site_with(|rl| {
+        rl.with_limit(
+            Scope::SignUpIp,
+            Limit {
+                burst: 2,
+                per_secs: 3600,
+            },
+        )
+    });
+    for name in ["Pilot1", "Pilot2"] {
+        let a = s
+            .send(req(Method::POST, "/api/accounts").json(json!({"name": name, "password": PW})))
+            .await;
+        assert_eq!(a.status, StatusCode::OK);
+    }
+    let a = s
+        .send(req(Method::POST, "/api/accounts").json(json!({"name": "Pilot3", "password": PW})))
+        .await;
+    assert_eq!(
+        (a.status, a.code()),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+    );
+}
+
+#[tokio::test]
+async fn an_email_can_be_added_later_and_confirmed() {
+    let s = site();
+    let a = s
+        .send(req(Method::POST, "/api/accounts").json(json!({"name": "Nova", "password": PW})))
+        .await;
+    let nova = a.session();
+    let no_session = s
+        .send(req(Method::POST, "/api/me/email").json(json!({"email": "nova@example.org"})))
+        .await;
+    assert_eq!(no_session.status, StatusCode::UNAUTHORIZED);
+    let bad = s
+        .send(
+            req(Method::POST, "/api/me/email")
+                .session(&nova)
+                .json(json!({"email": "nope"})),
+        )
+        .await;
+    assert_eq!(bad.code(), "invalid_email");
+    let a = s
+        .send(
+            req(Method::POST, "/api/me/email")
+                .session(&nova)
+                .json(json!({"email": "nova@example.org"})),
+        )
+        .await;
+    assert_eq!(
+        (a.status, a.body.clone()),
+        (StatusCode::ACCEPTED, json!({"status": "check_email"}))
+    );
+    let t = s.token("nova@example.org", mail::CONFIRM_PATH);
+    let v = s
+        .send(req(Method::POST, "/api/accounts/verify").json(json!({"token": t})))
+        .await;
+    assert_eq!(v.status, StatusCode::OK);
+    assert_eq!(v.body["account"]["email"], json!("nova@example.org"));
+    assert_eq!(v.body["account"]["email_verified"], json!(true));
+    let again = s
+        .send(
+            req(Method::POST, "/api/me/email")
+                .session(&nova)
+                .json(json!({"email": "other@example.org"})),
+        )
+        .await;
+    assert_eq!(
+        (again.status, again.code()),
+        (StatusCode::CONFLICT, "email_set")
+    );
+}
+
+#[tokio::test]
+async fn adding_a_registered_address_gets_the_same_answer() {
+    let s = site();
+    s.member("Vega", "vega@example.org").await;
+    let a = s
+        .send(req(Method::POST, "/api/accounts").json(json!({"name": "Nova", "password": PW})))
+        .await;
+    let nova = a.session();
+    let a = s
+        .send(
+            req(Method::POST, "/api/me/email")
+                .session(&nova)
+                .json(json!({"email": "vega@example.org"})),
+        )
+        .await;
+    assert_eq!(
+        (a.status, a.body.clone()),
+        (StatusCode::ACCEPTED, json!({"status": "check_email"}))
+    );
+    let me = s.send(req(Method::GET, "/api/me").session(&nova)).await;
+    assert_eq!(me.body["email"], Value::Null);
+}
