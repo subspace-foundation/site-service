@@ -1013,10 +1013,12 @@ async fn signing_up_without_an_email_signs_in_at_once() {
         .send(req(Method::POST, "/api/accounts").json(json!({"name": "nova", "password": PW})))
         .await;
     assert_eq!((a.status, a.code()), (StatusCode::CONFLICT, "name_taken"));
-    let a = s
-        .send(req(Method::POST, "/api/accounts").json(json!({"name": "Guest", "password": PW})))
-        .await;
-    assert_eq!(a.code(), "invalid_name");
+    for name in ["Guest", "Wobbly Comet", "comet 417"] {
+        let a = s
+            .send(req(Method::POST, "/api/accounts").json(json!({"name": name, "password": PW})))
+            .await;
+        assert_eq!(a.code(), "invalid_name", "{name}");
+    }
 }
 
 #[tokio::test]
@@ -1053,22 +1055,40 @@ async fn an_email_can_be_added_later_and_confirmed() {
         .await;
     let nova = a.session();
     let no_session = s
-        .send(req(Method::POST, "/api/me/email").json(json!({"email": "nova@example.org"})))
+        .send(
+            req(Method::POST, "/api/me/email")
+                .json(json!({"email": "nova@example.org", "current": PW})),
+        )
         .await;
     assert_eq!(no_session.status, StatusCode::UNAUTHORIZED);
     let bad = s
         .send(
             req(Method::POST, "/api/me/email")
                 .session(&nova)
-                .json(json!({"email": "nope"})),
+                .json(json!({"email": "nope", "current": PW})),
         )
         .await;
     assert_eq!(bad.code(), "invalid_email");
+    let wrong = s
+        .send(
+            req(Method::POST, "/api/me/email")
+                .session(&nova)
+                .json(json!({"email": "nova@example.org", "current": "nope nope"})),
+        )
+        .await;
+    assert_eq!(
+        (wrong.status, wrong.code()),
+        (StatusCode::UNAUTHORIZED, "wrong_credentials")
+    );
+    assert!(
+        s.mail.sent().is_empty(),
+        "nothing is sent without the password"
+    );
     let a = s
         .send(
             req(Method::POST, "/api/me/email")
                 .session(&nova)
-                .json(json!({"email": "nova@example.org"})),
+                .json(json!({"email": "nova@example.org", "current": PW})),
         )
         .await;
     assert_eq!(
@@ -1086,7 +1106,7 @@ async fn an_email_can_be_added_later_and_confirmed() {
         .send(
             req(Method::POST, "/api/me/email")
                 .session(&nova)
-                .json(json!({"email": "other@example.org"})),
+                .json(json!({"email": "other@example.org", "current": PW})),
         )
         .await;
     assert_eq!(
@@ -1107,7 +1127,7 @@ async fn adding_a_registered_address_gets_the_same_answer() {
         .send(
             req(Method::POST, "/api/me/email")
                 .session(&nova)
-                .json(json!({"email": "vega@example.org"})),
+                .json(json!({"email": "vega@example.org", "current": PW})),
         )
         .await;
     assert_eq!(

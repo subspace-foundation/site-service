@@ -61,12 +61,16 @@ pilot name:
 - an account whose address is not confirmed cannot log in, in game as on the site; an account made
   without an address can, at once;
 - **guests**: the login name `guest`, with any password or none, logs in under a fresh quirky space
-  name ("Wobbly Comet": an adjective and a noun, at most 19 characters, a valid pilot name), a new
-  one at each login. It is never a name an account holds or holds back, never a guest name online,
-  and never one of the last 512 given out. A guest is a biller user for its session only: its id
+  name ("Wobbly Comet": an adjective and a noun, at most 19 characters), a new one at each login,
+  or "Comet 417" if every pair is in use. No account can take a name of either form (`pilot_name`
+  refuses it), so a guest never logs in as, or is mistaken for, an account. It is never a guest name
+  online and never one of the last 512 given out. A guest is a biller user for its session only: its id
   is from `0xF0000000` up, kept in memory, and its play time, banner, scores and channels are not
   stored; it cannot make or own a squad. The store learns a guest's session has ended when the
-  engine saves its play time (every logout, kick and zone disconnect). `guest` is a reserved pilot
+  engine saves its play time (every logout, kick and zone disconnect); a guest still marked online
+  after a day is dropped, in case the engine never ends its session. Guest names come back round,
+  so anything a zone stores under a player's name (its own scores or settings, say) can carry over
+  from one guest to a later one with the same name; zones should not keep anything for guests. `guest` is a reserved pilot
   name. The zone takes the name the biller answers with (`billing_ssc` uses the answer's name), so
   the player shows under the guest name;
 - the biller answers an unknown name as oss-biller's `Registration::Closed` does ("not accepting

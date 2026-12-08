@@ -61,7 +61,7 @@ Times are Unix seconds.
 | `POST /api/me/names` | `{name}` | `200 account` |
 | `DELETE /api/me/names/{name}` | | `200 account` |
 | `POST /api/me/password` | `{current, new}` | `204`; other sessions end |
-| `POST /api/me/email` | `{email}`, for an account without an address | `202 {"status": "check_email"}`: a link to confirm it goes to the address, and following it (`/api/accounts/verify`) adds it. If the address already has an account, nothing changes and its owner is emailed instead; the answer is the same. `409 email_set` if the account has an address |
+| `POST /api/me/email` | `{email, current}`, for an account without an address; `current` is the account's password (`401 wrong_credentials` if wrong) | `202 {"status": "check_email"}`: a link to confirm it goes to the address, and following it (`/api/accounts/verify`) adds it. If the address already has an account, nothing changes and its owner is emailed instead; the answer is the same. `409 email_set` if the account has an address |
 | `POST /api/me/link-codes` | `{kind}`: `"claim"` (link a zone) or `"bind"` (bind a player in a linked zone) | `200 {kind, code, expires_at}`: a code like `7KQ2-M9XD`, single use, valid 10 minutes, typed in game as `?link <code>` |
 | `GET /api/me/zones` | | `200 {zones: [{zone_id, owner, online, software, ops, scopes, linked_at, seen_at, bindings: [{binding, name, bound_at}]}]}`: zones the account linked or has a player bound in |
 | `DELETE /api/me/zones/{zone_id}` | | `204`; the owner revokes the zone (it hears `revoked` and is refused after) |

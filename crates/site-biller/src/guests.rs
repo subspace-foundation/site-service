@@ -1,8 +1,9 @@
 //! Guest logins: the name `guest`, with any password or none, logs in under a fresh quirky space
 //! name ("Wobbly Comet"), a new one at each login.
 //!
-//! - A guest name is an adjective and a noun from the lists below, at most 19 characters, and a
-//!   valid pilot name. When forty random pairs are all taken, a noun and a number ("Comet 417").
+//! - A guest name is an adjective and a noun from [`site_accounts::guest_names`], at most 19
+//!   characters. When forty random pairs are all taken, a noun and a number ("Comet 417"). No
+//!   account may take a name of that form, so a guest never shares a name with an account.
 //! - It is never a name an account holds (or holds back after releasing it), never a guest name
 //!   online now, and never one of the last [`RECENT`] given out.
 //! - A guest is a biller user only for its session: its id is from [`GUEST_ID_BASE`] up, nothing
@@ -10,9 +11,12 @@
 //! - The biller asks the store for `guest` and then checks the password, so a guest becomes
 //!   online at that check. Its session ends when the biller saves its play time, which it does at
 //!   every logout, kick and zone disconnect. A guest asked for without a login (`?find guest`)
-//!   is forgotten after [`UNCLAIMED_SECS`].
+//!   is forgotten after [`UNCLAIMED_SECS`], and one whose session the biller never ends after
+//!   [`ONLINE_MAX_SECS`].
 
 use std::collections::{HashMap, VecDeque};
+
+use site_accounts::guest_names::{ADJECTIVES, NOUNS};
 
 /// The login name that asks for a guest name, compared without regard to case.
 pub const GUEST_LOGIN: &str = "guest";
@@ -26,78 +30,11 @@ pub const RECENT: usize = 512;
 /// How long a guest name asked for but never logged in with stays reserved, in seconds.
 pub const UNCLAIMED_SECS: i64 = 60;
 
-const ADJECTIVES: &[&str] = &[
-    "Wobbly", "Sneaky", "Fuzzy", "Dizzy", "Jolly", "Grumpy", "Sleepy", "Bouncy", "Cosmic", "Lunar",
-    "Zesty", "Plucky", "Rusty", "Shiny", "Wonky", "Snazzy", "Chunky", "Peppy", "Quirky", "Breezy",
-    "Crispy", "Dapper", "Feisty", "Giddy", "Hasty", "Jumpy", "Lucky", "Mellow", "Nifty", "Perky",
-    "Rowdy", "Sassy", "Upbeat", "Vivid", "Witty", "Zippy", "Sparkly", "Frosty", "Toasty",
-    "Squeaky", "Clumsy", "Cheeky", "Gloomy", "Humble", "Jazzy", "Loopy", "Moody", "Nimble",
-    "Plump", "Spunky", "Wiggly", "Zany", "Dusty", "Glowing", "Orbital", "Stellar", "Polar",
-    "Velvet", "Tiny", "Mighty", "Gentle", "Brave", "Curious", "Fluffy",
-];
-
-const NOUNS: &[&str] = &[
-    "Comet",
-    "Nebula",
-    "Quasar",
-    "Pulsar",
-    "Asteroid",
-    "Meteor",
-    "Rocket",
-    "Satellite",
-    "Galaxy",
-    "Orbit",
-    "Crater",
-    "Moonbeam",
-    "Stardust",
-    "Eclipse",
-    "Photon",
-    "Neutron",
-    "Saucer",
-    "Probe",
-    "Lander",
-    "Rover",
-    "Shuttle",
-    "Beacon",
-    "Cosmonaut",
-    "Starling",
-    "Sunspot",
-    "Gizmo",
-    "Waffle",
-    "Pickle",
-    "Noodle",
-    "Muffin",
-    "Pancake",
-    "Teapot",
-    "Walrus",
-    "Penguin",
-    "Otter",
-    "Badger",
-    "Llama",
-    "Narwhal",
-    "Platypus",
-    "Octopus",
-    "Hamster",
-    "Goose",
-    "Yak",
-    "Moose",
-    "Biscuit",
-    "Gadget",
-    "Sprocket",
-    "Widget",
-    "Tadpole",
-    "Kumquat",
-    "Turnip",
-    "Radish",
-    "Pretzel",
-    "Mango",
-    "Ferret",
-    "Starfish",
-    "Jellyfish",
-    "Puffin",
-    "Capybara",
-    "Lemur",
-];
+/// The longest a guest counts as online without the biller ending its session, in seconds. A
+/// safety net: oss-biller ends every session it tracks, but it does not track a login from a zone
+/// it has not registered, or one whose connection id it reuses, and the store cannot see either.
+/// Past this, the name may be given out again.
+pub const ONLINE_MAX_SECS: i64 = 24 * 3600;
 
 /// A random number in `0..n`, from the operating system's generator.
 fn below(n: usize) -> usize {
@@ -159,8 +96,14 @@ impl GuestBook {
         now: i64,
         mut taken: impl FnMut(&str) -> bool,
     ) -> Option<(u32, String)> {
-        self.guests
-            .retain(|_, g| g.online || now - g.since < UNCLAIMED_SECS);
+        self.guests.retain(|_, g| {
+            now - g.since
+                < if g.online {
+                    ONLINE_MAX_SECS
+                } else {
+                    UNCLAIMED_SECS
+                }
+        });
         let name = (0..40)
             .map(|_| pick())
             .chain((0..40).map(|_| format!("{} {}", NOUNS[below(NOUNS.len())], 100 + below(900))))
@@ -225,33 +168,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_name_the_lists_can_make_is_a_valid_pilot_name_of_at_most_19_characters() {
+    fn every_name_a_guest_can_get_fits_the_game_and_no_account_can_take_it() {
+        // `pilot_name` checks the guest form last, so this refusal also says every other rule
+        // passed: zones carry a guest name like any other.
+        let refused = Err(site_accounts::Error::InvalidName(
+            site_accounts::rules::GUEST_FORM.into(),
+        ));
         for a in ADJECTIVES {
             for n in NOUNS {
                 let name = format!("{a} {n}");
                 assert!(name.len() <= 19, "{name}");
-                assert_eq!(
-                    site_accounts::rules::pilot_name(&name).as_deref(),
-                    Ok(name.as_str())
-                );
+                assert_eq!(site_accounts::rules::pilot_name(&name), refused, "{name}");
             }
         }
         for n in NOUNS {
-            let name = format!("{n} 999");
-            assert!(name.len() <= 19, "{name}");
-            assert!(site_accounts::rules::pilot_name(&name).is_ok(), "{name}");
-        }
-        assert!(site_accounts::rules::pilot_name("Guest").is_err());
-    }
-
-    #[test]
-    fn the_lists_have_no_repeats() {
-        for list in [ADJECTIVES, NOUNS] {
-            let mut seen = std::collections::HashSet::new();
-            for w in list {
-                assert!(seen.insert(w.to_ascii_lowercase()), "{w} twice");
+            for d in [100, 417, 999] {
+                let name = format!("{n} {d}");
+                assert_eq!(site_accounts::rules::pilot_name(&name), refused, "{name}");
             }
         }
+        for _ in 0..50 {
+            assert!(site_accounts::guest_names::is_guest_name(&pick()));
+        }
+        assert!(site_accounts::rules::pilot_name("Guest").is_err());
     }
 
     #[test]
@@ -284,6 +223,17 @@ mod tests {
         book.end(online);
         assert!(book.get(online).is_none());
         assert!(!book.log_in(online));
+    }
+
+    #[test]
+    fn a_guest_whose_session_never_ends_is_dropped_after_a_day() {
+        let mut book = GuestBook::default();
+        let (stuck, _) = book.issue(0, |_| false).expect("one");
+        assert!(book.log_in(stuck));
+        book.issue(ONLINE_MAX_SECS - 1, |_| false).expect("two");
+        assert!(book.get(stuck).is_some(), "still online");
+        book.issue(ONLINE_MAX_SECS, |_| false).expect("three");
+        assert!(book.get(stuck).is_none(), "its name may be given again");
     }
 
     #[test]

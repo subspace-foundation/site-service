@@ -32,6 +32,7 @@
 //! in front of the real one.
 
 pub mod error;
+pub mod guest_names;
 pub mod mail;
 pub mod rules;
 pub mod secret;
@@ -265,7 +266,7 @@ impl Accounts {
     /// confirmation link goes to the address; following it ([`Accounts::verify_email`]) puts the
     /// address on the account. If the address already belongs to an account, nothing changes and
     /// its owner is told by email instead; the caller cannot tell the two apart.
-    pub fn add_email(&self, session_token: &str, email: &str) -> Result<(), Error> {
+    pub fn add_email(&self, session_token: &str, email: &str, current: &str) -> Result<(), Error> {
         let email = rules::email(email)?;
         let email_key = rules::email_key(&email);
         let (token, token_hash) = secret::new_token()?;
@@ -276,6 +277,9 @@ impl Accounts {
             .session_account(&secret::token_hash(session_token), now)?
             .ok_or(Error::NotSignedIn)?;
         let row = tx.account(id)?.ok_or(Error::NotSignedIn)?;
+        if secret::check_password(&row.password_hash, current) == secret::Check::Wrong {
+            return Err(Error::WrongCredentials);
+        }
         if row.email.is_some() {
             return Err(Error::EmailSet);
         }

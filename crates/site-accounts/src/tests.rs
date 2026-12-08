@@ -842,7 +842,7 @@ fn adding_an_email_later_takes_effect_when_its_link_is_followed() {
         .sign_up_without_email("Nova", PW)
         .expect("sign up");
     f.accounts
-        .add_email(&s.token, "Nova@Example.org")
+        .add_email(&s.token, "Nova@Example.org", PW)
         .expect("add");
     // Not on the account until confirmed, and it stays active meanwhile.
     let a = f.accounts.account_for_session(&s.token).expect("me");
@@ -870,7 +870,9 @@ fn adding_an_email_later_takes_effect_when_its_link_is_followed() {
     );
     // An account with an address does not add another.
     assert_eq!(
-        f.accounts.add_email(&s.token, "other@example.org").err(),
+        f.accounts
+            .add_email(&s.token, "other@example.org", PW)
+            .err(),
         Some(Error::EmailSet)
     );
 }
@@ -883,11 +885,11 @@ fn only_the_latest_address_asked_for_can_be_confirmed() {
         .sign_up_without_email("Nova", PW)
         .expect("sign up");
     f.accounts
-        .add_email(&s.token, "first@example.org")
+        .add_email(&s.token, "first@example.org", PW)
         .expect("first");
     let first = f.verify_token("first@example.org");
     f.accounts
-        .add_email(&s.token, "second@example.org")
+        .add_email(&s.token, "second@example.org", PW)
         .expect("second");
     assert_eq!(
         f.accounts.verify_email(&first).err(),
@@ -908,7 +910,7 @@ fn adding_an_address_that_has_an_account_changes_nothing_and_tells_its_owner() {
         .expect("sign up");
     let before = f.mail.sent().len();
     f.accounts
-        .add_email(&s.token, "VEGA@example.org")
+        .add_email(&s.token, "VEGA@example.org", PW)
         .expect("same answer");
     let sent = f.mail.sent();
     assert_eq!(sent.len(), before + 1);
@@ -939,7 +941,7 @@ fn an_address_taken_by_someone_else_before_its_link_is_followed_is_not_added() {
         .sign_up_without_email("Nova", PW)
         .expect("sign up");
     f.accounts
-        .add_email(&s.token, "shared@example.org")
+        .add_email(&s.token, "shared@example.org", PW)
         .expect("add");
     let t = f.verify_token("shared@example.org");
     f.accounts
@@ -961,12 +963,49 @@ fn adding_an_email_needs_a_session_and_a_real_address() {
         .expect("sign up");
     assert_eq!(
         f.accounts
-            .add_email("no such session", "a@example.org")
+            .add_email("no such session", "a@example.org", PW)
             .err(),
         Some(Error::NotSignedIn)
     );
     assert_eq!(
-        f.accounts.add_email(&s.token, "nope").err(),
+        f.accounts.add_email(&s.token, "nope", PW).err(),
         Some(Error::InvalidEmail)
     );
+    assert_eq!(
+        f.accounts
+            .add_email(&s.token, "nova@example.org", "not the password")
+            .err(),
+        Some(Error::WrongCredentials)
+    );
+    assert!(
+        f.mail.sent().is_empty(),
+        "nothing is sent without the password"
+    );
+}
+
+#[test]
+fn no_account_can_take_a_name_of_the_guests_form() {
+    let f = fixture();
+    let refused = Err(Error::InvalidName(rules::GUEST_FORM.into()));
+    for name in ["Wobbly Comet", "wobbly comet", "Comet 417"] {
+        assert_eq!(
+            f.accounts.sign_up(name, "a@example.org", PW),
+            refused,
+            "{name}"
+        );
+        assert_eq!(
+            f.accounts.sign_up_without_email(name, PW).map(|_| ()),
+            refused,
+            "{name}"
+        );
+    }
+    let s = f.member("Nova", "nova@example.org");
+    assert_eq!(
+        f.accounts.add_name(&s.token, "Sneaky Quasar").map(|_| ()),
+        refused
+    );
+    // Near misses are ordinary names.
+    for name in ["WobblyComet", "Comet Wobbly", "Comet 42"] {
+        f.accounts.add_name(&s.token, name).expect(name);
+    }
 }

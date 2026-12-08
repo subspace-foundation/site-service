@@ -574,8 +574,9 @@ async fn signed_in_account(st: &AppState, headers: &HeaderMap) -> ApiResult<Stri
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EmailOnly {
+struct AddEmailBody {
     email: String,
+    current: String,
 }
 
 /// Adds a recovery address to an account made without one. Limited per account, per client
@@ -584,7 +585,7 @@ async fn add_email(
     State(st): State<AppState>,
     ip: ClientIp,
     headers: HeaderMap,
-    body: Result<Json<EmailOnly>, JsonRejection>,
+    body: Result<Json<AddEmailBody>, JsonRejection>,
 ) -> ApiResult<Response> {
     let Json(b) = body.map_err(ApiError::bad_request)?;
     let email = rules::email(&b.email)?;
@@ -594,7 +595,7 @@ async fn add_email(
         &st,
         &[(Scope::MailIp, &ip.key()), (Scope::MailAddress, &key)],
     )?;
-    run(&st, move |a| a.add_email(&t, &email)).await?;
+    run(&st, move |a| a.add_email(&t, &email, &b.current)).await?;
     Ok(accepted())
 }
 

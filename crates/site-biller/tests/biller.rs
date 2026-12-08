@@ -485,7 +485,12 @@ fn guest_gets_a_fresh_quirky_name_each_time_and_nothing_is_kept() {
         assert!(site_biller::guests::is_guest(g.id));
         assert!(g.name.len() <= 19 && g.name.contains(' '), "{}", g.name);
         assert!(
-            site_accounts::rules::pilot_name(&g.name).is_ok(),
+            site_accounts::guest_names::is_guest_name(&g.name),
+            "{}",
+            g.name
+        );
+        assert!(
+            site_accounts::rules::pilot_name(&g.name).is_err(),
             "{}",
             g.name
         );
@@ -541,7 +546,7 @@ fn guests_log_in_through_the_biller_under_their_own_names() {
     assert_eq!(code, login_result::OK);
     for name in [&first, &second] {
         assert!(!name.eq_ignore_ascii_case("guest"), "{name}");
-        assert!(site_accounts::rules::pilot_name(name).is_ok(), "{name}");
+        assert!(site_accounts::guest_names::is_guest_name(name), "{name}");
     }
     assert!(
         !first.eq_ignore_ascii_case(&second),
