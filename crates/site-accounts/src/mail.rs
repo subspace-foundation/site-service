@@ -200,6 +200,43 @@ impl Letters {
         }
     }
 
+    /// The link to confirm an address being added to an account made without one.
+    pub fn add_email(&self, to: &str, name: &str, token: &str, hours: i64) -> Mail {
+        Mail {
+            to: to.to_owned(),
+            subject: "Confirm your email address".into(),
+            body: format!(
+                "Someone asked to add this email address to the SubSpace Foundation account with \
+                 the pilot name {name}, so its password can be reset if it is forgotten.\n\
+                 \n\
+                 Confirm this email address to add it:\n\
+                 {origin}{CONFIRM_PATH}#t={token}\n\
+                 \n\
+                 The link works once and expires in {hours} hours. If you did not ask, ignore \
+                 this email; the address is not added.\n",
+                origin = self.origin
+            ),
+        }
+    }
+
+    /// Sent instead of adding an address to an account, when the address already has one.
+    pub fn address_in_use(&self, to: &str) -> Mail {
+        Mail {
+            to: to.to_owned(),
+            subject: "Your email address already has an account".into(),
+            body: format!(
+                "Someone tried to add this email address to a SubSpace Foundation account. It \
+                 already belongs to an account, so nothing was changed.\n\
+                 \n\
+                 If it was you, sign in at {origin}{SIGN_IN_PATH}, or reset your password at \
+                 {origin}{FORGOT_PATH}.\n\
+                 \n\
+                 If it was not you, you need do nothing.\n",
+                origin = self.origin
+            ),
+        }
+    }
+
     /// Sent instead of a sign-up, when the address already has an account. It tells the owner
     /// without telling the person who tried.
     pub fn already_registered(&self, to: &str) -> Mail {

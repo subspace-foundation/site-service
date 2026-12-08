@@ -11,6 +11,7 @@ zones that use the central biller (`central-biller.md`). So the rules are the ga
 | Pilot name | 3 to 19 characters: ASCII letters, digits, single spaces and `- _ . [ ] ( ) ~ ^ '`; starts with a letter or digit; no trailing space | ASSS-derived zones cut a login name to 19 characters; chat syntax uses `: ; , ? * % @` |
 | Name uniqueness | Without regard to case, across all accounts | "Nova" and "nova" are one pilot in game |
 | Reserved names | `admin`, `sysop`, `staff`, `system` and a few more, compared on letters and digits only | Nobody can pass as staff |
+| Guest names | An adjective and a noun from the guest lists ("Wobbly Comet"), or a guest noun and a number from 100 to 999 ("Comet 417"), in any case, are refused | They are kept for guests on the central biller |
 | Password | 8 to 31 printable ASCII characters, no space at either end, not one of the account's names | The login packet's password field is 32 bytes with its terminator; classic clients send ASCII |
 | Email | One account per address, compared without regard to case | Recovery goes to one person |
 | Email form | One plain address: a local part of ASCII letters, digits and RFC 5322 `atext` punctuation (never `, ; < > ( ) " \ [ ] :`), one `@`, a domain of ASCII letter-digit-hyphen labels (`xn--` for international names) | The address goes into a `To:` header that `sendmail -t` reads, so it can never name a second recipient |
@@ -20,6 +21,11 @@ zones that use the central biller (`central-biller.md`). So the rules are the ga
 - **Sign up** reserves the name at once and emails a confirmation link (48 hours). The account
   cannot sign in until the address is confirmed. An account never confirmed is removed after
   7 days, which frees its name, so nobody can hold names with addresses they do not own.
+- **Sign up without an address**: the account is active and signed in at once, and has no
+  password recovery: nobody can reset its password. "Forgot password" for it answers as for any
+  name and sends nothing. It can add an address later (signed in, with its password): a link
+  goes to the address, and following it puts the address on the account. Until then the account keeps working as it
+  is; if the address goes to another account first, the link fails and nothing changes.
 - **Confirm**: following the link confirms the address and signs in.
 - **Sign in** with any pilot name, or the email address, and the password.
 - **Forgot password**: give a pilot name (or the email address); a link (60 minutes) goes to

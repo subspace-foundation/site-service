@@ -32,6 +32,7 @@
 //! in front of the real one.
 
 pub mod error;
+pub mod guest_names;
 pub mod mail;
 pub mod rules;
 pub mod secret;
@@ -109,8 +110,8 @@ impl Clock for ManualClock {
 pub struct Account {
     /// Account id.
     pub id: i64,
-    /// Email address.
-    pub email: String,
+    /// Email address; `null` for an account made without one (no password recovery).
+    pub email: Option<String>,
     /// Whether the address is confirmed.
     pub email_verified: bool,
     /// Pilot names held, oldest first.
@@ -222,7 +223,7 @@ impl Accounts {
             self.send(self.letters.already_registered(&email));
             return Ok(());
         }
-        let id = tx.insert_account(&email, &email_key, &hash, now)?;
+        let id = tx.insert_account(Some(&email), Some(&email_key), &hash, now)?;
         tx.put_name(id, &name, &name_key, now)?;
         tx.insert_token(
             &token_hash,
@@ -238,6 +239,78 @@ impl Accounts {
         Ok(())
     }
 
+    /// Signs up without an email address: the account is active at once and signed in, and has
+    /// no password recovery until an address is added ([`Accounts::add_email`]). Only the pilot
+    /// name can be taken, and names are public, so nothing here says anything about an address.
+    pub fn sign_up_without_email(&self, name: &str, password: &str) -> Result<Session, Error> {
+        let name = rules::pilot_name(name)?;
+        rules::password(password, &[&name])?;
+        let hash = secret::hash_password(password)?;
+        let now = self.clock.now();
+        let name_key = rules::name_key(&name);
+
+        let mut db = self.db();
+        let tx = db.tx()?;
+        tx.tidy(now, now - UNVERIFIED_DAYS * DAY, now - NAME_HOLD_DAYS * DAY)?;
+        if tx.name_holder(&name_key)? != NameHolder::Free {
+            return Err(Error::NameTaken);
+        }
+        let id = tx.insert_account(None, None, &hash, now)?;
+        tx.put_name(id, &name, &name_key, now)?;
+        let session = new_session(&tx, id, now)?;
+        tx.commit()?;
+        Ok(session)
+    }
+
+    /// Adds an email address to a signed-in account that has none, for password recovery. A
+    /// confirmation link goes to the address; following it ([`Accounts::verify_email`]) puts the
+    /// address on the account. If the address already belongs to an account, nothing changes and
+    /// its owner is told by email instead; the caller cannot tell the two apart.
+    pub fn add_email(&self, session_token: &str, email: &str, current: &str) -> Result<(), Error> {
+        let email = rules::email(email)?;
+        let email_key = rules::email_key(&email);
+        let (token, token_hash) = secret::new_token()?;
+        let now = self.clock.now();
+        let mut db = self.db();
+        let tx = db.tx()?;
+        let id = tx
+            .session_account(&secret::token_hash(session_token), now)?
+            .ok_or(Error::NotSignedIn)?;
+        let row = tx.account(id)?.ok_or(Error::NotSignedIn)?;
+        if secret::check_password(&row.password_hash, current) == secret::Check::Wrong {
+            return Err(Error::WrongCredentials);
+        }
+        if row.email.is_some() {
+            return Err(Error::EmailSet);
+        }
+        if tx.account_by_email_key(&email_key)?.is_some() {
+            drop(tx);
+            drop(db);
+            self.send(self.letters.address_in_use(&email));
+            return Ok(());
+        }
+        let name = tx
+            .names(id)?
+            .into_iter()
+            .next()
+            .map(|n| n.name)
+            .unwrap_or_default();
+        tx.set_pending_email(id, &email, &email_key)?;
+        tx.delete_tokens(id, Purpose::Verify)?;
+        tx.insert_token(
+            &token_hash,
+            Purpose::Verify,
+            id,
+            &email_key,
+            now,
+            now + VERIFY_HOURS * HOUR,
+        )?;
+        tx.commit()?;
+        drop(db);
+        self.send(self.letters.add_email(&email, &name, &token, VERIFY_HOURS));
+        Ok(())
+    }
+
     /// Sends a new confirmation link if the address has an account that is not confirmed yet.
     /// Answers the same whether or not it does.
     pub fn resend_verification(&self, email: &str) -> Result<(), Error> {
@@ -250,9 +323,13 @@ impl Accounts {
         let Some(acct) = tx.account_by_email_key(&email_key)? else {
             return Ok(());
         };
-        if acct.email_verified_at.is_some() {
+        let Some(acct_email) = acct
+            .email
+            .clone()
+            .filter(|_| acct.email_verified_at.is_none())
+        else {
             return Ok(());
-        }
+        };
         let name = tx
             .names(acct.id)?
             .into_iter()
@@ -271,7 +348,7 @@ impl Accounts {
         drop(db);
         self.send(
             self.letters
-                .verify(&acct.email, &name, &token, VERIFY_HOURS),
+                .verify(&acct_email, &name, &token, VERIFY_HOURS),
         );
         Ok(())
     }
@@ -285,7 +362,12 @@ impl Accounts {
             tx.commit()?; // a used or expired token is deleted either way
             return Err(Error::InvalidToken);
         };
-        tx.mark_verified(id, now)?;
+        if !tx.mark_verified(id, now)? {
+            // The address being added went to another account meanwhile.
+            tx.delete_tokens(id, Purpose::Verify)?;
+            tx.commit()?;
+            return Err(Error::InvalidToken);
+        }
         tx.delete_tokens(id, Purpose::Verify)?;
         let session = new_session(&tx, id, now)?;
         tx.commit()?;
@@ -307,7 +389,7 @@ impl Accounts {
         else {
             return Err(Error::WrongCredentials);
         };
-        if acct.email_verified_at.is_none() {
+        if !acct.active() {
             return Err(Error::EmailNotVerified);
         }
         let new_hash = if rehash {
@@ -386,20 +468,21 @@ impl Accounts {
         let now = self.clock.now();
         let mut db = self.db();
         let tx = db.tx()?;
-        let Some(acct) = find(&tx)? else {
+        // An account without an address has no recovery: the same answer, and nothing sent.
+        let Some((acct, email)) = find(&tx)?.and_then(|a| a.email.clone().map(|e| (a, e))) else {
             return Ok(());
         };
         tx.insert_token(
             &token_hash,
             Purpose::Reset,
             acct.id,
-            &rules::email_key(&acct.email),
+            &rules::email_key(&email),
             now,
             now + RESET_MINUTES * 60,
         )?;
         tx.commit()?;
         drop(db);
-        self.send(self.letters.reset(&acct.email, &token, RESET_MINUTES));
+        self.send(self.letters.reset(&email, &token, RESET_MINUTES));
         Ok(())
     }
 
@@ -533,7 +616,7 @@ impl Accounts {
             .session_account(&secret::token_hash(session_token), now)?
             .ok_or(Error::NotSignedIn)?;
         let row = tx.account(id)?.ok_or(Error::NotSignedIn)?;
-        if row.email_verified_at.is_none() {
+        if !row.active() {
             return Err(Error::EmailNotVerified);
         }
         let held = tx
@@ -551,7 +634,7 @@ impl Accounts {
         })
     }
 
-    /// Housekeeping: removes accounts never confirmed, frees names whose hold is over, and
+    /// Housekeeping: removes accounts whose address was never confirmed, frees names whose hold is over, and
     /// deletes expired links and sessions. Returns how many accounts were removed. Safe to run
     /// at any time; the service runs it hourly.
     pub fn tidy(&self) -> Result<usize, Error> {

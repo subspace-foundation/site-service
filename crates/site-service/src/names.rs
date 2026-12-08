@@ -25,7 +25,7 @@ pub fn report(path: &Path, names: &[String]) -> Result<String, String> {
         let held = tx
             .account_by_name_key(&rules::name_key(name.trim()))
             .map_err(|e| format!("reading the database: {e}"))?
-            .is_some_and(|a| a.email_verified_at.is_some());
+            .is_some_and(|a| a.active());
         out.push_str(if held { "taken " } else { "free " });
         for c in name.chars() {
             if c.is_control() {

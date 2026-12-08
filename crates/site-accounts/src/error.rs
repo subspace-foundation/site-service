@@ -31,6 +31,8 @@ pub enum Error {
     InvalidToken,
     /// No valid session.
     NotSignedIn,
+    /// The account already has an email address (changing it is not offered).
+    EmailSet,
     /// Storage or hashing failed; details are in the log, not here.
     Internal,
 }
@@ -50,6 +52,7 @@ impl Error {
             Error::EmailNotVerified => "email_not_verified",
             Error::InvalidToken => "invalid_token",
             Error::NotSignedIn => "not_signed_in",
+            Error::EmailSet => "email_set",
             Error::Internal => "internal",
         }
     }
@@ -77,6 +80,7 @@ impl fmt::Display for Error {
                 f.write_str("This link has expired or has already been used. Ask for a new one.")
             }
             Error::NotSignedIn => f.write_str("Sign in first."),
+            Error::EmailSet => f.write_str("This account already has an email address."),
             Error::Internal => f.write_str("Something went wrong on our side. Try again shortly."),
         }
     }

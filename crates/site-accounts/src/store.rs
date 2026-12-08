@@ -17,7 +17,10 @@ use crate::error::Error;
 ///   `biller_zones`) and `game_passes`. The `site-biller` crate reads and writes them.
 /// - 3: the zone link's tables (`link_zones`, `link_codes`, `link_bindings`). The `site-link`
 ///   crate reads and writes them.
-pub const SCHEMA_VERSION: i64 = 3;
+/// - 4: an account's email address is optional (`email`, `email_key` may be NULL), and an address
+///   being added to an account without one waits in `pending_email`, `pending_email_key` until its
+///   link is followed.
+pub const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA_1: &str = "
 CREATE TABLE accounts (
@@ -162,6 +165,32 @@ CREATE TABLE link_bindings (
 CREATE INDEX link_bindings_account ON link_bindings(account_id);
 ";
 
+/// Schema 4 rebuilds `accounts` (SQLite cannot drop a NOT NULL), keeping every row and id. It
+/// runs with foreign keys off, as SQLite's documented table rebuild needs, and checks them after.
+const SCHEMA_4: &str = "
+CREATE TABLE accounts_new (
+    id                  INTEGER PRIMARY KEY,
+    email               TEXT,
+    email_key           TEXT UNIQUE,
+    email_verified_at   INTEGER,
+    pending_email       TEXT,
+    pending_email_key   TEXT,
+    password_hash       TEXT NOT NULL,
+    created_at          INTEGER NOT NULL,
+    password_changed_at INTEGER NOT NULL,
+    CHECK ((email IS NULL) = (email_key IS NULL)),
+    CHECK ((pending_email IS NULL) = (pending_email_key IS NULL))
+);
+INSERT INTO accounts_new (id, email, email_key, email_verified_at, password_hash, created_at,
+    password_changed_at)
+SELECT id, email, email_key, email_verified_at, password_hash, created_at, password_changed_at
+FROM accounts;
+DROP TABLE accounts;
+ALTER TABLE accounts_new RENAME TO accounts;
+CREATE INDEX accounts_unverified ON accounts(created_at)
+    WHERE email IS NOT NULL AND email_verified_at IS NULL;
+";
+
 /// What a token is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
@@ -185,14 +214,22 @@ impl Purpose {
 pub struct AccountRow {
     /// Account id.
     pub id: i64,
-    /// Email address as given.
-    pub email: String,
+    /// Email address as given; none for an account made without one.
+    pub email: Option<String>,
     /// When the address was confirmed.
     pub email_verified_at: Option<i64>,
     /// Argon2id PHC string.
     pub password_hash: String,
     /// When the account was made.
     pub created_at: i64,
+}
+
+impl AccountRow {
+    /// Whether the account may sign in and log in to games: its address is confirmed, or it has
+    /// none (an account made without one is active at once).
+    pub fn active(&self) -> bool {
+        self.email.is_none() || self.email_verified_at.is_some()
+    }
 }
 
 /// A pilot name an account holds.
@@ -314,6 +351,26 @@ impl Store {
             tx.execute_batch("PRAGMA user_version = 3")?;
             tx.commit()?;
         }
+        if version < 4 {
+            self.db.execute_batch("PRAGMA foreign_keys = OFF")?;
+            let step = (|| -> Result<(), Error> {
+                let tx = self.db.transaction()?;
+                tx.execute_batch(SCHEMA_4)?;
+                let broken: i64 =
+                    tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+                        r.get(0)
+                    })?;
+                if broken != 0 {
+                    tracing::error!(target: "accounts", "schema 4: {broken} broken foreign keys");
+                    return Err(Error::Internal);
+                }
+                tx.execute_batch("PRAGMA user_version = 4")?;
+                tx.commit()?;
+                Ok(())
+            })();
+            self.db.execute_batch("PRAGMA foreign_keys = ON")?;
+            step?;
+        }
         Ok(())
     }
 
@@ -370,11 +427,11 @@ impl Tx<'_> {
             .optional()?)
     }
 
-    /// Makes an account. The caller has checked the address is free.
+    /// Makes an account, with an address (the caller has checked it is free) or without one.
     pub fn insert_account(
         &self,
-        email: &str,
-        email_key: &str,
+        email: Option<&str>,
+        email_key: Option<&str>,
         password_hash: &str,
         now: i64,
     ) -> Result<i64, Error> {
@@ -386,12 +443,50 @@ impl Tx<'_> {
         Ok(self.0.last_insert_rowid())
     }
 
-    /// Marks the account's address as confirmed (if it was not already).
-    pub fn mark_verified(&self, account_id: i64, now: i64) -> Result<(), Error> {
+    /// Marks the account's address as confirmed (if it was not already). An account without an
+    /// address takes the one waiting in `pending_email` instead. Returns false if that address
+    /// has meanwhile gone to another account; the pending address is then dropped.
+    pub fn mark_verified(&self, account_id: i64, now: i64) -> Result<bool, Error> {
+        let pending: Option<(String, String)> = self
+            .0
+            .query_row(
+                "SELECT pending_email, pending_email_key FROM accounts
+                 WHERE id = ?1 AND email IS NULL AND pending_email IS NOT NULL",
+                params![account_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((email, key)) = pending {
+            if self.account_by_email_key(&key)?.is_some() {
+                self.0.execute(
+                    "UPDATE accounts SET pending_email = NULL, pending_email_key = NULL
+                     WHERE id = ?1",
+                    params![account_id],
+                )?;
+                return Ok(false);
+            }
+            self.0.execute(
+                "UPDATE accounts SET email = ?2, email_key = ?3, email_verified_at = ?4,
+                    pending_email = NULL, pending_email_key = NULL
+                 WHERE id = ?1",
+                params![account_id, email, key, now],
+            )?;
+            return Ok(true);
+        }
         self.0.execute(
             "UPDATE accounts SET email_verified_at = ?2
              WHERE id = ?1 AND email_verified_at IS NULL",
             params![account_id, now],
+        )?;
+        Ok(true)
+    }
+
+    /// Sets the address waiting to be added to an account that has none.
+    pub fn set_pending_email(&self, account_id: i64, email: &str, key: &str) -> Result<(), Error> {
+        self.0.execute(
+            "UPDATE accounts SET pending_email = ?2, pending_email_key = ?3
+             WHERE id = ?1 AND email IS NULL",
+            params![account_id, email, key],
         )?;
         Ok(())
     }
@@ -520,7 +615,8 @@ impl Tx<'_> {
         let row: Option<(i64, i64, bool)> = self
             .0
             .query_row(
-                "SELECT t.account_id, t.expires_at, t.email_key = a.email_key
+                "SELECT t.account_id, t.expires_at,
+                    t.email_key = coalesce(a.email_key, a.pending_email_key)
                  FROM tokens t JOIN accounts a ON a.id = t.account_id
                  WHERE t.hash = ?1 AND t.purpose = ?2",
                 params![&hash[..], purpose.as_str()],
@@ -547,7 +643,7 @@ impl Tx<'_> {
             .query_row(
                 "SELECT t.account_id FROM tokens t JOIN accounts a ON a.id = t.account_id
                  WHERE t.hash = ?1 AND t.purpose = ?2 AND t.expires_at > ?3
-                   AND t.email_key = a.email_key",
+                   AND t.email_key = coalesce(a.email_key, a.pending_email_key)",
                 params![&hash[..], purpose.as_str(), now],
                 |r| r.get(0),
             )
@@ -624,7 +720,7 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// Housekeeping: deletes accounts never confirmed and made before `unverified_before` (which
+    /// Housekeeping: deletes accounts with an address never confirmed and made before `unverified_before` (which
     /// frees their names), released names held since before `released_before`, and expired
     /// tokens and sessions. Returns how many accounts were deleted.
     pub fn tidy(
@@ -634,7 +730,8 @@ impl Tx<'_> {
         released_before: i64,
     ) -> Result<usize, Error> {
         let accounts = self.0.execute(
-            "DELETE FROM accounts WHERE email_verified_at IS NULL AND created_at < ?1",
+            "DELETE FROM accounts
+             WHERE email IS NOT NULL AND email_verified_at IS NULL AND created_at < ?1",
             params![unverified_before],
         )?;
         self.0.execute(
@@ -717,11 +814,72 @@ mod tests {
     }
 
     #[test]
+    fn schema_4_keeps_every_account_and_its_links_and_lets_the_address_be_empty() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v3.db");
+        let _ = std::fs::remove_file(&path);
+        {
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(SCHEMA_1).expect("1");
+            c.execute_batch(SCHEMA_2).expect("2");
+            c.execute_batch(SCHEMA_3).expect("3");
+            c.execute_batch(
+                "PRAGMA user_version = 3;
+                 INSERT INTO accounts (id, email, email_key, email_verified_at, password_hash,
+                    created_at, password_changed_at)
+                 VALUES (7, 'A@example.org', 'a@example.org', 5, 'h', 1, 2);
+                 INSERT INTO pilot_names (name_key, name, account_id, created_at)
+                 VALUES ('nova', 'Nova', 7, 1);
+                 INSERT INTO sessions (hash, account_id, created_at, expires_at)
+                 VALUES (X'01', 7, 1, 99);
+                 INSERT INTO biller_users (name_key, account_id) VALUES ('nova', 7);",
+            )
+            .expect("v3 rows");
+        }
+        let mut s = Store::open(&path).expect("migrate");
+        let fk: i64 =
+            s.db.query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+                .expect("fk");
+        assert_eq!(fk, 1, "foreign keys are back on");
+        let tx = s.tx().expect("tx");
+        let a = tx.account(7).expect("read").expect("kept, same id");
+        assert_eq!(
+            (a.email.as_deref(), a.email_verified_at, a.created_at),
+            (Some("A@example.org"), Some(5), 1)
+        );
+        assert_eq!(
+            tx.account_by_name_key("nova").expect("name").map(|a| a.id),
+            Some(7)
+        );
+        let id = tx
+            .insert_account(None, None, "h", 3)
+            .expect("an account without an address");
+        let id2 = tx.insert_account(None, None, "h", 3).expect("and another");
+        assert_ne!(id, id2);
+        assert!(tx.account(id).expect("read").expect("new").active());
+        tx.commit().expect("commit");
+        // Cascades still reach the rebuilt table.
+        s.db.execute("DELETE FROM accounts WHERE id = 7", [])
+            .expect("delete");
+        let left: i64 =
+            s.db.query_row(
+                "SELECT (SELECT count(*) FROM pilot_names) + (SELECT count(*) FROM sessions)",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count");
+        assert_eq!(left, 0);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn deleting_an_account_frees_its_names_tokens_and_sessions() {
         let mut s = Store::in_memory().expect("open");
         let tx = s.tx().expect("tx");
         let id = tx
-            .insert_account("a@example.org", "a@example.org", "h", 0)
+            .insert_account(Some("a@example.org"), Some("a@example.org"), "h", 0)
             .expect("acct");
         tx.put_name(id, "Nova", "nova", 0).expect("name");
         tx.insert_token(&[1; 32], Purpose::Verify, id, "a@example.org", 0, 10)

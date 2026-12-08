@@ -4,6 +4,8 @@
 //! - [`SiteUsers`] is oss-biller's [`UserStore`] over the site's tables: one biller user per pilot
 //!   name, logging in with its account's password or a game pass. Names and passwords are made
 //!   and changed on the site only.
+//! - The login name `guest` (any password) logs in under a fresh quirky space name for that
+//!   session only ([`guests`]).
 //! - [`SiteZones`] gives every trusted zone its own biller password ([`ZonePasswords`]), so one
 //!   zone can be let in or shut out on its own.
 //! - [`spawn`] runs the biller on its own thread and UDP socket.
@@ -11,6 +13,7 @@
 //! Both open their own connection to the site's database, which [`site_accounts::Accounts::open`]
 //! has already brought to the current schema; they refuse an older one.
 
+pub mod guests;
 mod users;
 mod zones;
 

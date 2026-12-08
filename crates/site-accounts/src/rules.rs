@@ -36,6 +36,7 @@ const RESERVED: &[&str] = &[
     "administrator",
     "biller",
     "foundation",
+    "guest",
     "moderator",
     "mod",
     "owner",
@@ -48,6 +49,10 @@ const RESERVED: &[&str] = &[
     "system",
     "zone",
 ];
+
+/// Why a name in the guests' form ([`crate::guest_names`]) is refused.
+pub const GUEST_FORM: &str =
+    "Names like that are kept for guests. Pick another, or add a word or a character.";
 
 /// Checks a pilot name and returns it as it will be stored (unchanged: no trimming or case
 /// folding, so a pilot is shown exactly as they chose).
@@ -89,6 +94,10 @@ pub fn pilot_name(input: &str) -> Result<String, Error> {
         .collect();
     if RESERVED.contains(&bare.as_str()) {
         return bad("That pilot name is reserved.");
+    }
+    // Last, so that a guest name passes every other rule: zones can carry it like any name.
+    if crate::guest_names::is_guest_name(input) {
+        return bad(GUEST_FORM);
     }
     Ok(input.to_owned())
 }
