@@ -1,5 +1,5 @@
 //! The zone-link spec's conformance vectors for the site's side (`parse_frame`,
-//! `normalize_code`, `auth_proof`), copied in `vectors/` (see its README).
+//! `normalize_code`, `auth_proof`, `zone_facts`), copied in `vectors/` (see its README).
 
 use serde_json::{Value, json};
 use site_link::proto;
@@ -8,6 +8,7 @@ fn load(name: &str) -> Vec<Value> {
     let text = match name {
         "frames" => include_str!("vectors/frames.json"),
         "codes" => include_str!("vectors/codes.json"),
+        "zone_facts" => include_str!("vectors/zone_facts.json"),
         _ => include_str!("vectors/proof.json"),
     };
     let v: Value = serde_json::from_str(text).expect("json");
@@ -72,5 +73,25 @@ fn auth_proof_vectors() {
             i["nonce"].as_str().expect("nonce"),
         );
         check(c, Ok(json!({ "proof": proof })));
+    }
+}
+
+#[test]
+fn zone_facts_vectors() {
+    let cases = load("zone_facts");
+    assert_eq!(cases.len(), 21);
+    for c in &cases {
+        let info = c["input"]["info"].as_object().expect("info");
+        let got = proto::zone_facts(info)
+            .map(|f| match f {
+                Some(f) => {
+                    let mut v = serde_json::to_value(f).expect("value");
+                    v["reported"] = json!(true);
+                    v
+                }
+                None => json!({ "reported": false }),
+            })
+            .map_err(proto::FrameError::code);
+        check(c, got);
     }
 }

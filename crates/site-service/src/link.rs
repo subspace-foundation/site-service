@@ -433,22 +433,11 @@ pub(crate) struct CatalogueQuery {
     binding: Option<String>,
 }
 
-/// What `zone_info` reports the zone can run with (`server_api`, `capabilities`, `modules`),
-/// with its installed features from `list_features`; `None` when it does not report them.
+/// What `zone_info` reports the zone can run with (`server_api`, `capabilities`, `modules`, spec
+/// 0.2.1), with its installed features from `list_features`; `None` when it does not report them,
+/// or sends them partly or malformed.
 fn zone_facts(info: &Map<String, Value>, installed: &[Value]) -> Option<ZoneFacts> {
-    let server_api = info.get("server_api")?.as_str()?.to_owned();
-    let capabilities = info
-        .get("capabilities")?
-        .as_object()?
-        .iter()
-        .filter_map(|(k, v)| Some((k.clone(), v.as_u64()?)))
-        .collect();
-    let modules = info
-        .get("modules")?
-        .as_object()?
-        .iter()
-        .map(|(k, v)| (k.clone(), v.as_str().map(str::to_owned)))
-        .collect();
+    let f = proto::zone_facts(info).ok().flatten()?;
     let features = installed
         .iter()
         .filter_map(|f| {
@@ -459,10 +448,10 @@ fn zone_facts(info: &Map<String, Value>, installed: &[Value]) -> Option<ZoneFact
         })
         .collect();
     Some(ZoneFacts {
-        server_api,
-        capabilities,
+        server_api: f.server_api,
+        capabilities: f.capabilities,
         features,
-        modules,
+        modules: f.modules,
     })
 }
 

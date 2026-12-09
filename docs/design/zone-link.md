@@ -1,7 +1,7 @@
 # Seam: the zone link
 
 **Built: phase 1** (crate `site-link`, on when `SITE_LINK_KEY` is set). The zone link (spec
-`zone-link`, 0.2.0) is the authenticated WebSocket a zone dials out to the site on. This page says
+`zone-link`, 0.2.1) is the authenticated WebSocket a zone dials out to the site on. This page says
 where the site end lives in this service and what it needs from accounts. The routes are in
 `docs/api.md`.
 

@@ -1,4 +1,4 @@
-//! The site end of the zone link (spec `zone-link` 0.2.0; `docs/design/zone-link.md`).
+//! The site end of the zone link (spec `zone-link` 0.2.1; `docs/design/zone-link.md`).
 //!
 //! Zones dial in over a WebSocket and keep it open. A signed-in account gets a **claim code** to
 //! link a zone (it then owns that zone on the site) or a **bind code** to bind one of its players
