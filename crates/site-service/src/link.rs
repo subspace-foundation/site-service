@@ -9,11 +9,13 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::Response;
+use axum::response::sse::{Event, Sse};
+use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use site_link::{CodeKind, Link, LinkError, NewCode, Out, ZoneView, proto};
 
+use crate::features::{self, Catalogue, ZoneFacts};
 use crate::ratelimit::Scope;
 use crate::{ApiError, ApiResult, AppState, ClientIp, session_account, take_all};
 
@@ -75,12 +77,19 @@ impl From<LinkError> for ApiError {
                     "unknown_binding" => StatusCode::CONFLICT,
                     "busy" => StatusCode::TOO_MANY_REQUESTS,
                     "too_large" => StatusCode::PAYLOAD_TOO_LARGE,
+                    "not_installed" | "already_installed" | "not_newer" | "not_placed"
+                    | "in_use" | "blocked" => StatusCode::CONFLICT,
+                    "source_denied" | "hash_mismatch" | "signature_rejected" | "invalid_bundle"
+                    | "bundle_mismatch" | "unmet" | "bad_settings" => {
+                        StatusCode::UNPROCESSABLE_ENTITY
+                    }
                     _ => StatusCode::BAD_GATEWAY,
                 };
                 // The zone's own words, kept short; `zone_error` marks where they came from.
                 let message: String = z.message.chars().take(300).collect();
                 let mut e = ApiError::new(status, "zone_error", message);
                 e.zone_code = Some(z.code);
+                e.zone_detail = Some(z.detail);
                 return e;
             }
         };
@@ -277,22 +286,272 @@ pub(crate) struct OpBody {
     binding: Option<String>,
 }
 
-/// `POST /api/me/zones/{zone_id}/ops {op, args?, binding?}`: a read-only request relayed to the
-/// zone as one of the account's bindings there. Answers `{"ok": <result>}`.
+/// The ops whose bundle the site fills in from the catalogue.
+const FETCHING_OPS: &[&str] = &["check_feature", "install_feature", "update_feature"];
+/// The ops whose stages can be followed as server-sent events.
+const STAGED_OPS: &[&str] = &["install_feature", "update_feature"];
+
+fn catalogue(st: &AppState) -> ApiResult<Arc<Catalogue>> {
+    st.catalogue().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "catalogue_off",
+            "This site has no feature catalogue.",
+        )
+    })
+}
+
+/// Fills in a fetching op's `url`, `sha256` and `signature` from the official list, by `id`
+/// and `version`. A request that names them itself is refused: the site relays only the
+/// bundles on its list.
+fn fill_bundle(cat: &Catalogue, args: &mut Map<String, Value>) -> ApiResult<()> {
+    if ["url", "sha256", "signature"]
+        .iter()
+        .any(|k| args.contains_key(*k))
+    {
+        return Err(ApiError::bad_request_text(
+            "Name a feature by id and version; the site fills in where its bundle comes from.",
+        ));
+    }
+    let (Some(id), Some(version)) = (
+        args.get("id").and_then(Value::as_str),
+        args.get("version").and_then(Value::as_str),
+    ) else {
+        return Err(ApiError::bad_request_text(
+            "A feature is named by id and version.",
+        ));
+    };
+    let e = cat.find(id, version).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_official",
+            "That feature and version are not in the Foundation's catalogue.",
+        )
+    })?;
+    args.insert("url".into(), json!(e.url));
+    args.insert("sha256".into(), json!(e.sha256));
+    args.insert("signature".into(), json!(e.signature));
+    Ok(())
+}
+
+fn wants_events(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .any(|t| t.trim().starts_with("text/event-stream"))
+        })
+}
+
+/// `POST /api/me/zones/{zone_id}/ops {op, args?, binding?}`: a request relayed to the zone as
+/// one of the account's bindings there. Answers `{"ok": <result>}`; with `Accept:
+/// text/event-stream`, `install_feature` and `update_feature` answer with their stages as
+/// server-sent events instead (`docs/api.md`).
 pub(crate) async fn op(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(zone_id): Path<String>,
     body: Result<Json<OpBody>, JsonRejection>,
-) -> ApiResult<Json<Value>> {
-    let Json(b) = body.map_err(ApiError::bad_request)?;
+) -> ApiResult<Response> {
+    let Json(mut b) = body.map_err(ApiError::bad_request)?;
     let link = link(&st)?;
     let acct = session_account(&st, &headers).await?;
+    let fetching = FETCHING_OPS.contains(&b.op.as_str());
+    let changes = site_link::changes_features(&b.op, &b.args);
+    if fetching || changes {
+        // A change of features comes only from the site's own pages: the general check lets a
+        // request without an Origin through, this one does not.
+        if headers.get(header::ORIGIN).is_none() {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "bad_origin",
+                "This request did not say which site it came from.",
+            ));
+        }
+    }
+    if fetching {
+        let cat = catalogue(&st)?;
+        fill_bundle(&cat, &mut b.args)?;
+    }
+    let acct_key = acct.id.to_string();
+    let zone_key = format!("{}:{zone_id}", acct.id);
+    if fetching || changes {
+        take_all(
+            &st,
+            &[
+                (Scope::ZoneRequests, &acct_key),
+                (Scope::FeatureOps, &zone_key),
+            ],
+        )?;
+    } else {
+        take_all(&st, &[(Scope::ZoneRequests, &acct_key)])?;
+    }
+    let events = STAGED_OPS.contains(&b.op.as_str()) && wants_events(&headers);
+    let call = link.send(acct.id, &zone_id, b.binding.as_deref(), &b.op, b.args)?;
+    if !events {
+        let ok = link.answer(call).await.map_err(ApiError::from)?;
+        return Ok(Json(json!({ "ok": ok })).into_response());
+    }
+    // The zone has the request; its stages and answer go to the page as they come. The op goes
+    // on if the page goes away: the zone decides, and the result is in list_features.
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
+    tokio::spawn(async move {
+        let progress = tx.clone();
+        let res = link
+            .answer_with_progress(call, move |stage| {
+                let _ = progress.send(
+                    Event::default()
+                        .event("progress")
+                        .data(json!({ "stage": stage }).to_string()),
+                );
+            })
+            .await;
+        let last = match res {
+            Ok(ok) => Event::default()
+                .event("done")
+                .data(json!({ "ok": ok }).to_string()),
+            Err(e) => Event::default()
+                .event("failed")
+                .data(json!({ "error": ApiError::from(e).body() }).to_string()),
+        };
+        let _ = tx.send(last);
+        // `tx` drops here, and the stream ends after the last event.
+    });
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|e| (Ok::<Event, std::convert::Infallible>(e), rx))
+    });
+    Ok(Sse::new(stream).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CatalogueQuery {
+    #[serde(default)]
+    binding: Option<String>,
+}
+
+/// What `zone_info` reports the zone can run with (`server_api`, `capabilities`, `modules`),
+/// with its installed features from `list_features`; `None` when it does not report them.
+fn zone_facts(info: &Map<String, Value>, installed: &[Value]) -> Option<ZoneFacts> {
+    let server_api = info.get("server_api")?.as_str()?.to_owned();
+    let capabilities = info
+        .get("capabilities")?
+        .as_object()?
+        .iter()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_u64()?)))
+        .collect();
+    let modules = info
+        .get("modules")?
+        .as_object()?
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_str().map(str::to_owned)))
+        .collect();
+    let features = installed
+        .iter()
+        .filter_map(|f| {
+            Some((
+                f.get("id")?.as_str()?.to_owned(),
+                f.get("version")?.as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    Some(ZoneFacts {
+        server_api,
+        capabilities,
+        features,
+        modules,
+    })
+}
+
+/// `GET /api/me/zones/{zone_id}/catalogue[?binding=]`: the Foundation's feature catalogue, each
+/// entry marked with whether it can run in this zone and why not (`docs/api.md`).
+pub(crate) async fn catalogue_for_zone(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(zone_id): Path<String>,
+    query: Result<axum::extract::Query<CatalogueQuery>, axum::extract::rejection::QueryRejection>,
+) -> ApiResult<Json<Value>> {
+    let axum::extract::Query(q) = query.map_err(|e| ApiError::bad_request_text(&e.body_text()))?;
+    let link = link(&st)?;
+    let cat = catalogue(&st)?;
+    let acct = session_account(&st, &headers).await?;
     take_all(&st, &[(Scope::ZoneRequests, &acct.id.to_string())])?;
-    let ok = link
-        .request(acct.id, &zone_id, b.binding.as_deref(), &b.op, b.args)
+    let binding = q.binding.as_deref();
+    let info = link
+        .request(acct.id, &zone_id, binding, "zone_info", Map::new())
         .await?;
-    Ok(Json(json!({ "ok": ok })))
+    let has_features = info
+        .get("scopes")
+        .and_then(Value::as_array)
+        .is_some_and(|s| s.iter().any(|x| x == "features"));
+    let (installed, blocked) = if has_features {
+        let l = link
+            .request(acct.id, &zone_id, binding, "list_features", Map::new())
+            .await?;
+        (
+            l.get("features")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            l.get("blocked").and_then(Value::as_bool).unwrap_or(false),
+        )
+    } else {
+        (Vec::new(), false)
+    };
+    let facts = zone_facts(&info, &installed);
+    let entries = cat.entries();
+    let list: Vec<Value> = entries
+        .iter()
+        .map(|e| {
+            let mut v = Value::Object(e.raw.clone());
+            let have = installed
+                .iter()
+                .find(|f| f.get("id").and_then(Value::as_str) == Some(e.id.as_str()))
+                .and_then(|f| f.get("version").cloned());
+            v["installed"] = have.unwrap_or(Value::Null);
+            let (runnable, why): (Value, Value) = if !has_features {
+                (
+                    json!(false),
+                    json!("The zone does not take feature operations from the site."),
+                )
+            } else if let Some(z) = &facts {
+                // Where it may run: anywhere it allows, so a zone-wide bundle in one arena is not
+                // held against it.
+                let mut unmet: Vec<Value> = Vec::new();
+                for scope in ["zone", "arena"] {
+                    let u = features::resolve(e, z, scope);
+                    if u.is_empty() {
+                        unmet.clear();
+                        break;
+                    }
+                    if unmet.is_empty() || u.len() < unmet.len() {
+                        unmet = u;
+                    }
+                }
+                v["unmet"] = json!(unmet);
+                if unmet.is_empty() {
+                    (json!(true), Value::Null)
+                } else {
+                    (
+                        json!(false),
+                        json!("The zone lacks what this feature needs."),
+                    )
+                }
+            } else {
+                (
+                    Value::Null,
+                    json!("The zone does not report what it can run."),
+                )
+            };
+            v["runnable"] = runnable;
+            v["reason"] = why;
+            v
+        })
+        .collect();
+    Ok(Json(json!({ "features": list, "blocked": blocked })))
 }
 
 /// Runs a link call (SQLite) on a blocking thread.

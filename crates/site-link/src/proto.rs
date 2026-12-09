@@ -1,4 +1,4 @@
-//! Zone-link frames, codes and the proof (spec `zone-link` 0.1.0): pure
+//! Zone-link frames, codes and the proof (spec `zone-link` 0.2.0): pure
 //! functions, run by the conformance vectors.
 //!
 //! The same as oss-server's `zonelink::proto` (the zone end), so the two ends read the spec alike.
@@ -38,7 +38,8 @@ impl FrameError {
     }
 }
 
-/// `{"code", "message"}`.
+/// `{"code", "message"}`, and for a feature op's error the members that op adds (`stage`,
+/// `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`), kept as the zone sent them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorObj {
     /// What went wrong, from the spec's lists.
@@ -46,6 +47,9 @@ pub struct ErrorObj {
     /// For a person to read.
     #[serde(default)]
     pub message: String,
+    /// Any other members.
+    #[serde(flatten)]
+    pub detail: Map<String, Value>,
 }
 
 impl ErrorObj {
@@ -54,6 +58,7 @@ impl ErrorObj {
         Self {
             code: code.to_owned(),
             message: message.into(),
+            detail: Map::new(),
         }
     }
 }
@@ -76,7 +81,10 @@ pub struct Claim {
     pub name: Option<String>,
 }
 
-/// Every frame of zone-link 0.1.0.
+/// The stages of `install_feature` and `update_feature`, in order, as `progress` names them.
+pub const STAGES: &[&str] = &["fetching", "checking", "installing", "starting"];
+
+/// Every frame of zone-link 0.2.0.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[allow(missing_docs)]
@@ -139,6 +147,10 @@ pub enum Frame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<ErrorObj>,
     },
+    Progress {
+        id: String,
+        stage: String,
+    },
     Revoked,
     Error {
         error: ErrorObj,
@@ -158,6 +170,7 @@ const TYPES: &[&str] = &[
     "unlink",
     "req",
     "res",
+    "progress",
     "revoked",
     "error",
 ];
@@ -248,6 +261,7 @@ impl Frame {
                         _ => false,
                     }
             }
+            Frame::Progress { id, stage } => is_identifier(id) && STAGES.contains(&stage.as_str()),
             Frame::Error { error } => is_error(error),
             Frame::Unlink | Frame::Revoked => true,
         }

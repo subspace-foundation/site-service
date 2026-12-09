@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 use site_accounts::{Accounts, ManualClock, MemoryMailer, mail};
 use site_link::proto::{self, Claim, Frame, Software};
 use site_link::{Link, LinkKey};
-use site_service::ratelimit::RateLimiter;
+use site_service::features::Catalogue;
+use site_service::ratelimit::{Limit, RateLimiter, Scope};
 use site_service::{AppState, router};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message};
@@ -38,6 +39,12 @@ impl Drop for Site {
 }
 
 async fn site(tag: &str, with_link: bool) -> Site {
+    site_with(tag, with_link, None).await
+}
+
+/// A site whose feature catalogue is `features` (written to `features.json`), feature ops limited
+/// to `feature_ops` per account and zone.
+async fn site_with(tag: &str, with_link: bool, features: Option<(Value, u32)>) -> Site {
     let dir = std::env::temp_dir().join(format!("site-service-link-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("dir");
@@ -52,17 +59,25 @@ async fn site(tag: &str, with_link: bool) -> Site {
         .last_token("nova@example.org", mail::CONFIRM_PATH)
         .expect("link");
     let session = accounts.verify_email(&t).expect("verify").token;
-    let mut state = AppState::new(
-        accounts,
-        RateLimiter::new(clock.clone()),
-        clock.clone(),
-        ORIGIN,
-        false,
-        true,
-    );
+    let mut limits = RateLimiter::new(clock.clone());
+    if let Some((_, n)) = &features {
+        limits = limits.with_limit(
+            Scope::FeatureOps,
+            Limit {
+                burst: *n,
+                per_secs: 3600,
+            },
+        );
+    }
+    let mut state = AppState::new(accounts, limits, clock.clone(), ORIGIN, false, true);
     if with_link {
         let link = Link::open(&path, LinkKey::from_bytes([3; 32]), clock).expect("link");
         state = state.with_link(Arc::new(link));
+    }
+    if let Some((list, _)) = &features {
+        let file = dir.join("features.json");
+        std::fs::write(&file, list.to_string()).expect("write");
+        state = state.with_catalogue(Arc::new(Catalogue::new(file)));
     }
     let app = router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -109,6 +124,74 @@ impl Site {
         (status, v)
     }
 
+    /// A POST with the given headers (and no Origin unless given); the status, content type and
+    /// body text.
+    async fn post_raw(
+        &self,
+        path: &str,
+        body: Value,
+        headers: &[(&str, &str)],
+    ) -> (StatusCode, String, String) {
+        let mut b = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(header::COOKIE, format!("{COOKIE}={}", self.session))
+            .header(header::CONTENT_TYPE, "application/json");
+        for (k, v) in headers {
+            b = b.header(*k, *v);
+        }
+        let mut req = b.body(Body::from(body.to_string())).expect("request");
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+        let res = self.app.clone().oneshot(req).await.expect("response");
+        let status = res.status();
+        let ty = res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let bytes = res.into_body().collect().await.expect("body").to_bytes();
+        (status, ty, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Links a zone that offers the feature ops; its socket and zone id.
+    async fn linked_zone(&self) -> (Ws, String) {
+        let (_, code) = self
+            .call(
+                Method::POST,
+                "/api/me/link-codes",
+                Some(json!({"kind": "claim"})),
+            )
+            .await;
+        let mut ws = self.dial(true).await.expect("dial");
+        let hello = Frame::Hello {
+            protocol: 1,
+            software: Software {
+                name: "test-zone".into(),
+                version: "1.0.0".into(),
+            },
+            ops: site_link::READ_OPS
+                .iter()
+                .chain(site_link::FEATURE_OPS)
+                .map(|o| o.to_string())
+                .collect(),
+            scopes: vec!["read".into(), "features".into()],
+            zone_id: None,
+            claim: Some(Claim {
+                code: proto::normalize_code(code["code"].as_str().expect("code")).expect("code"),
+                name: Some("Nova".into()),
+            }),
+        };
+        ws.send(Message::Text(hello.to_text().into()))
+            .await
+            .expect("send");
+        let Frame::Welcome { zone_id, .. } = next_frame(&mut ws).await else {
+            panic!("welcome");
+        };
+        (ws, zone_id)
+    }
+
     async fn dial(
         &self,
         subprotocol: bool,
@@ -137,6 +220,60 @@ impl Site {
         );
         Ok(ws)
     }
+}
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn send(ws: &mut Ws, f: Frame) {
+    ws.send(Message::Text(f.to_text().into()))
+        .await
+        .expect("send");
+}
+
+fn ok(v: Value) -> Option<serde_json::Map<String, Value>> {
+    v.as_object().cloned()
+}
+
+/// The events of a server-sent event stream, as (event, data).
+fn events(text: &str) -> Vec<(String, Value)> {
+    text.split("\n\n")
+        .filter(|b| !b.trim().is_empty())
+        .map(|b| {
+            let mut ev = String::new();
+            let mut data = String::new();
+            for line in b.lines() {
+                if let Some(e) = line.strip_prefix("event:") {
+                    ev = e.trim().to_owned();
+                } else if let Some(d) = line.strip_prefix("data:") {
+                    data.push_str(d.trim_start());
+                }
+            }
+            (ev, serde_json::from_str(&data).expect("event data"))
+        })
+        .collect()
+}
+
+const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn catalogue() -> Value {
+    json!({"format": 1, "features": [
+        {
+            "id": "example.round-mode", "version": "0.2.0", "name": "Round mode",
+            "url": "https://example.org/features/files/example.round-mode-0.2.0.feature.zip",
+            "sha256": SHA, "signature": "feature-bundle-signature 1\nkey 00\nsig 00\n",
+            "module": {"id": "round_mode", "api": "0.4.0"},
+            "requires": {"server_api": ">=0.4, <1", "server": ["ledger>=1"]},
+            "uses": {"scope": ["zone", "arena"]},
+        },
+        {
+            "id": "example.shop", "version": "1.0.0", "name": "Shop",
+            "url": "https://example.org/features/files/example.shop-1.0.0.feature.zip",
+            "sha256": SHA, "signature": "feature-bundle-signature 1\n",
+            "module": {"id": "shop", "api": "0.4.0"},
+            "requires": {"server_api": ">=0.4, <1", "server": ["ledger>=2"]},
+        },
+    ]})
 }
 
 async fn next_frame<S>(ws: &mut S) -> Frame
@@ -401,4 +538,318 @@ async fn binds_sent_together_are_each_looked_at_after_the_pause() {
         took >= site_link::BIND_FAIL_PAUSE * 2 - std::time::Duration::from_millis(100),
         "each failed bind waited its pause: {took:?}"
     );
+}
+
+#[tokio::test]
+async fn an_install_is_filled_in_from_the_catalogue_and_its_stages_arrive_as_events() {
+    let s = site_with("install", true, Some((catalogue(), 20))).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    let sse = [("origin", ORIGIN), ("accept", "text/event-stream")];
+
+    // The page names the bundle; it cannot say where it comes from.
+    let (status, _, body) = s
+        .post_raw(
+            &ops,
+            json!({"op": "install_feature", "args": {
+                "id": "example.round-mode", "version": "0.2.0", "scope": "zone",
+                "url": "https://elsewhere.example/x.zip"}}),
+            &sse,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    // Only bundles on the list.
+    let (status, _, body) = s
+        .post_raw(
+            &ops,
+            json!({"op": "install_feature", "args": {
+                "id": "example.round-mode", "version": "9.9.9", "scope": "zone"}}),
+            &sse,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(body.contains("not_official"), "{body}");
+    // A change of features needs the site's own Origin.
+    let (status, _, body) = s
+        .post_raw(
+            &ops,
+            json!({"op": "install_feature", "args": {
+                "id": "example.round-mode", "version": "0.2.0", "scope": "zone"}}),
+            &[("accept", "text/event-stream")],
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("bad_origin"), "{body}");
+
+    let app = s.post_raw(
+        &ops,
+        json!({"op": "install_feature", "args": {
+            "id": "example.round-mode", "version": "0.2.0", "scope": "zone"}}),
+        &sse,
+    );
+    let zone = async {
+        let Frame::Req { id, op, args, .. } = next_frame(&mut ws).await else {
+            panic!("req");
+        };
+        assert_eq!(op, "install_feature");
+        assert_eq!(
+            (
+                args["url"].as_str(),
+                args["sha256"].as_str(),
+                args["signature"].as_str()
+            ),
+            (
+                Some("https://example.org/features/files/example.round-mode-0.2.0.feature.zip"),
+                Some(SHA),
+                Some("feature-bundle-signature 1\nkey 00\nsig 00\n")
+            ),
+            "the site filled in the bundle from its list"
+        );
+        for stage in proto::STAGES {
+            send(
+                &mut ws,
+                Frame::Progress {
+                    id: id.clone(),
+                    stage: stage.to_string(),
+                },
+            )
+            .await;
+        }
+        // A stage for a request the site never sent is ignored.
+        send(
+            &mut ws,
+            Frame::Progress {
+                id: "r999".into(),
+                stage: "fetching".into(),
+            },
+        )
+        .await;
+        send(
+            &mut ws,
+            Frame::Res {
+                id,
+                ok: ok(json!({"feature": {"id": "example.round-mode", "version": "0.2.0"}})),
+                error: None,
+            },
+        )
+        .await;
+    };
+    let ((status, ty, body), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(ty.starts_with("text/event-stream"), "{ty}");
+    let got = events(&body);
+    let names: Vec<&str> = got.iter().map(|(e, _)| e.as_str()).collect();
+    assert_eq!(
+        names,
+        ["progress", "progress", "progress", "progress", "done"]
+    );
+    let stages: Vec<&str> = got[..4]
+        .iter()
+        .map(|(_, d)| d["stage"].as_str().expect("stage"))
+        .collect();
+    assert_eq!(stages, proto::STAGES);
+    assert_eq!(got[4].1["ok"]["feature"]["version"], "0.2.0");
+
+    // A failed update ends with `failed`, carrying the zone's code and the error's other members.
+    let app = s.post_raw(
+        &ops,
+        json!({"op": "update_feature", "args": {"id": "example.shop", "version": "1.0.0"}}),
+        &sse,
+    );
+    let zone = async {
+        let Frame::Req { id, .. } = next_frame(&mut ws).await else {
+            panic!("req");
+        };
+        send(
+            &mut ws,
+            Frame::Progress {
+                id: id.clone(),
+                stage: "fetching".into(),
+            },
+        )
+        .await;
+        let mut e = proto::ErrorObj::new("hash_mismatch", "The bundle is not the one listed.");
+        e.detail.insert("stage".into(), json!("fetching"));
+        e.detail.insert("rolled_back".into(), json!(false));
+        send(
+            &mut ws,
+            Frame::Res {
+                id,
+                ok: None,
+                error: Some(e),
+            },
+        )
+        .await;
+    };
+    let ((status, _, body), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let got = events(&body);
+    assert_eq!(got.len(), 2, "{body}");
+    assert_eq!(got[1].0, "failed");
+    let err = &got[1].1["error"];
+    assert_eq!(
+        (
+            err["zone_code"].as_str(),
+            err["detail"]["stage"].as_str(),
+            err["detail"]["rolled_back"].as_bool()
+        ),
+        (Some("hash_mismatch"), Some("fetching"), Some(false))
+    );
+
+    // Without asking for events, a feature op is answered as JSON, its error's members kept.
+    let app = s.call(
+        Method::POST,
+        &ops,
+        Some(json!({"op": "remove_feature", "args": {"id": "example.shop"}})),
+    );
+    let zone = async {
+        let Frame::Req { id, op, .. } = next_frame(&mut ws).await else {
+            panic!("req");
+        };
+        assert_eq!(op, "remove_feature");
+        let mut e = proto::ErrorObj::new("in_use", "Another feature needs it.");
+        e.detail.insert("by".into(), json!(["example.round-mode"]));
+        send(
+            &mut ws,
+            Frame::Res {
+                id,
+                ok: None,
+                error: Some(e),
+            },
+        )
+        .await;
+    };
+    let ((status, answer), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(
+        answer["error"]["detail"]["by"],
+        json!(["example.round-mode"])
+    );
+}
+
+#[tokio::test]
+async fn feature_ops_are_limited_per_account_and_zone() {
+    let s = site_with("feature-limit", true, Some((catalogue(), 2))).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    for _ in 0..2 {
+        let app = s.call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "remove_feature", "args": {"id": "example.shop"}})),
+        );
+        let zone = async {
+            let Frame::Req { id, .. } = next_frame(&mut ws).await else {
+                panic!("req");
+            };
+            send(
+                &mut ws,
+                Frame::Res {
+                    id,
+                    ok: ok(json!({"removed": "example.shop", "data_deleted": false})),
+                    error: None,
+                },
+            )
+            .await;
+        };
+        let ((status, _), ()) = tokio::join!(app, zone);
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, answer) = s
+        .call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "remove_feature", "args": {"id": "example.shop"}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+    assert_eq!(answer["error"]["code"], "rate_limited");
+    // A preview changes nothing, so it is not limited.
+    let app = s.call(
+        Method::POST,
+        &ops,
+        Some(json!({"op": "configure_feature", "args": {"id": "example.shop", "target": "zone", "settings": {}, "preview": true}})),
+    );
+    let zone = async {
+        let Frame::Req { id, .. } = next_frame(&mut ws).await else {
+            panic!("req");
+        };
+        send(
+            &mut ws,
+            Frame::Res {
+                id,
+                ok: ok(json!({"changes": []})),
+                error: None,
+            },
+        )
+        .await;
+    };
+    let ((status, _), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_catalogue_is_marked_for_what_the_zone_can_run() {
+    let s = site_with("catalogue", true, Some((catalogue(), 20))).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let path = format!("/api/me/zones/{zone_id}/catalogue");
+
+    for reports in [true, false] {
+        let app = s.call(Method::GET, &path, None);
+        let zone = async {
+            let Frame::Req { id, op, .. } = next_frame(&mut ws).await else {
+                panic!("req");
+            };
+            assert_eq!(op, "zone_info");
+            let mut info =
+                json!({"name": "Test Zone", "scopes": ["read", "features"], "players": 0});
+            if reports {
+                info["server_api"] = json!("0.5.0");
+                info["capabilities"] = json!({"ledger": 1});
+                info["modules"] = json!({"round_mode": "example.round-mode"});
+            }
+            send(
+                &mut ws,
+                Frame::Res {
+                    id,
+                    ok: ok(info),
+                    error: None,
+                },
+            )
+            .await;
+            let Frame::Req { id, op, .. } = next_frame(&mut ws).await else {
+                panic!("req");
+            };
+            assert_eq!(op, "list_features");
+            let list = json!({"blocked": false, "features": [
+                {"id": "example.round-mode", "version": "0.1.0"}]});
+            send(
+                &mut ws,
+                Frame::Res {
+                    id,
+                    ok: ok(list),
+                    error: None,
+                },
+            )
+            .await;
+        };
+        let ((status, body), ()) = tokio::join!(app, zone);
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let f = &body["features"];
+        assert_eq!(f[0]["id"], "example.round-mode");
+        assert_eq!(f[0]["installed"], "0.1.0");
+        assert_eq!(
+            f[0]["name"], "Round mode",
+            "the list's own members are kept"
+        );
+        if reports {
+            assert_eq!(f[0]["runnable"], true, "{body}");
+            assert_eq!(f[1]["runnable"], false, "{body}");
+            assert_eq!(f[1]["unmet"][0]["kind"], "capability");
+            assert_eq!(f[1]["unmet"][0]["have"], "1");
+        } else {
+            assert_eq!(f[0]["runnable"], Value::Null, "{body}");
+            assert!(f[0]["reason"].is_string());
+        }
+    }
 }

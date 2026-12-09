@@ -35,7 +35,7 @@ fn check(c: &Value, got: Result<Value, &str>) {
 #[test]
 fn parse_frame_vectors() {
     let cases = load("frames");
-    assert_eq!(cases.len(), 40);
+    assert_eq!(cases.len(), 45);
     for c in &cases {
         let i = &c["input"];
         let max = i["max_bytes"]

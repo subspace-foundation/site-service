@@ -1,10 +1,11 @@
-//! The site end of the zone link (spec `zone-link` 0.1.0; `docs/design/zone-link.md`).
+//! The site end of the zone link (spec `zone-link` 0.2.0; `docs/design/zone-link.md`).
 //!
 //! Zones dial in over a WebSocket and keep it open. A signed-in account gets a **claim code** to
 //! link a zone (it then owns that zone on the site) or a **bind code** to bind one of its players
-//! in an already linked zone. The site then relays read-only requests from its pages down the
-//! zone's connection, on behalf of one of the account's bindings; the zone checks each one against
-//! its own staff groups.
+//! in an already linked zone. The site then relays requests from its pages down the zone's
+//! connection, on behalf of one of the account's bindings: the read ops, and the feature ops
+//! (install, update, configure, remove), whose `progress` it passes on. The zone checks each one
+//! against its own staff groups, and decides.
 //!
 //! This crate knows nothing of HTTP. A web server hands each WebSocket to [`Link::session`] and
 //! pumps text frames between the socket and the [`ZoneSession`]; the account pages call
@@ -64,6 +65,41 @@ pub const READ_OPS: &[&str] = &[
     "get_map",
     "list_files",
 ];
+/// The feature operations of zone-link 0.2.0 (scope `features`) that the site relays.
+pub const FEATURE_OPS: &[&str] = &[
+    "list_features",
+    "check_feature",
+    "install_feature",
+    "configure_feature",
+    "update_feature",
+    "remove_feature",
+    "feature_log",
+];
+/// How long the site waits for a feature op that fetches a bundle (`check_feature`,
+/// `install_feature`, `update_feature`): the zone may take 60 seconds to fetch, then checks it,
+/// loads it in a throwaway host and waits up to 10 seconds per start.
+pub const FETCHING_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long the site waits for `configure_feature` and `remove_feature`, which restart modules.
+pub const CHANGE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Whether `op` with `args` changes features (spec: `install_feature`, `update_feature`,
+/// `remove_feature`, and `configure_feature` without `preview`).
+pub fn changes_features(op: &str, args: &Map<String, Value>) -> bool {
+    match op {
+        "install_feature" | "update_feature" | "remove_feature" => true,
+        "configure_feature" => args.get("preview") != Some(&Value::Bool(true)),
+        _ => false,
+    }
+}
+
+/// How long the site waits for `op`.
+pub fn timeout_for(op: &str) -> Duration {
+    match op {
+        "check_feature" | "install_feature" | "update_feature" => FETCHING_TIMEOUT,
+        "configure_feature" | "remove_feature" => CHANGE_TIMEOUT,
+        _ => REQUEST_TIMEOUT,
+    }
+}
 
 /// Something the link could not do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,7 +204,28 @@ pub enum Out {
     Pause(Duration),
 }
 
-type Pending = HashMap<String, oneshot::Sender<Result<Map<String, Value>, ErrorObj>>>;
+/// A zone's answer to one request.
+pub type Answer = Result<Map<String, Value>, ErrorObj>;
+
+/// One request waiting for its `res`, and where its `progress` stages go.
+struct Waiting {
+    answer: oneshot::Sender<Answer>,
+    progress: Option<mpsc::UnboundedSender<String>>,
+}
+
+type Pending = HashMap<String, Waiting>;
+
+/// A request sent to a zone: its `progress` stages as they come, then its answer
+/// ([`Link::answer`]).
+pub struct Call {
+    zone_id: String,
+    id: String,
+    timeout: Duration,
+    answer: oneshot::Receiver<Answer>,
+    /// The stages the zone reports, in order (`fetching`, `checking`, `installing`, `starting`).
+    /// Closes when the answer comes.
+    pub progress: mpsc::UnboundedReceiver<String>,
+}
 
 /// A connected, ready zone.
 struct Live {
@@ -357,8 +414,8 @@ impl Link {
         }
     }
 
-    /// Relays a read-only request to a zone, as one of the account's bindings there (`binding`,
-    /// or the first one), and waits up to [`REQUEST_TIMEOUT`] for the answer.
+    /// Relays a request to a zone, as one of the account's bindings there (`binding`, or the
+    /// first one), and waits for the answer ([`timeout_for`] the op).
     pub async fn request(
         &self,
         account_id: i64,
@@ -367,7 +424,23 @@ impl Link {
         op: &str,
         args: Map<String, Value>,
     ) -> Result<Map<String, Value>, LinkError> {
-        if !READ_OPS.contains(&op) {
+        let call = self.send(account_id, zone_id, binding, op, args)?;
+        self.answer(call).await
+    }
+
+    /// Sends a request to a zone, as one of the account's bindings there (`binding`, or the
+    /// first one), without waiting: the [`Call`] gives its progress, and [`Link::answer`] its
+    /// answer. Only [`READ_OPS`] and [`FEATURE_OPS`] are relayed; what the request may do is the
+    /// zone's to decide.
+    pub fn send(
+        &self,
+        account_id: i64,
+        zone_id: &str,
+        binding: Option<&str>,
+        op: &str,
+        args: Map<String, Value>,
+    ) -> Result<Call, LinkError> {
+        if !READ_OPS.contains(&op) && !FEATURE_OPS.contains(&op) {
             return Err(LinkError::UnknownOp);
         }
         let binding: Option<String> = lock(&self.db)
@@ -386,16 +459,24 @@ impl Link {
                 LinkError::NotFound
             });
         };
-        let (id, rx) = {
-            let mut live = lock(&self.live);
-            let l = live.get_mut(zone_id).ok_or(LinkError::Offline)?;
-            if l.pending.len() >= MAX_IN_FLIGHT {
-                return Err(LinkError::Busy);
-            }
-            l.next_req += 1;
-            let id = format!("r{}", l.next_req);
-            let (tx, rx) = oneshot::channel();
-            l.pending.insert(id.clone(), tx);
+        let mut live = lock(&self.live);
+        let l = live.get_mut(zone_id).ok_or(LinkError::Offline)?;
+        if l.pending.len() >= MAX_IN_FLIGHT {
+            return Err(LinkError::Busy);
+        }
+        l.next_req += 1;
+        let id = format!("r{}", l.next_req);
+        let (tx, rx) = oneshot::channel();
+        let (ptx, prx) = mpsc::unbounded_channel();
+        l.pending.insert(
+            id.clone(),
+            Waiting {
+                answer: tx,
+                progress: Some(ptx),
+            },
+        );
+        let timeout = timeout_for(op);
+        {
             let req = Frame::Req {
                 id: id.clone(),
                 op: op.to_owned(),
@@ -406,19 +487,57 @@ impl Link {
                 l.pending.remove(&id);
                 return Err(LinkError::Offline);
             }
-            (id, rx)
-        };
-        match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
+        }
+        Ok(Call {
+            zone_id: zone_id.to_owned(),
+            id,
+            timeout,
+            answer: rx,
+            progress: prx,
+        })
+    }
+
+    /// Waits for the answer to a request sent with [`Link::send`].
+    pub async fn answer(&self, call: Call) -> Result<Map<String, Value>, LinkError> {
+        let Call {
+            zone_id,
+            id,
+            timeout,
+            answer,
+            ..
+        } = call;
+        match tokio::time::timeout(timeout, answer).await {
             Ok(Ok(Ok(ok))) => Ok(ok),
             Ok(Ok(Err(e))) => Err(LinkError::Zone(e)),
             Ok(Err(_)) => Err(LinkError::Offline), // the connection went away
             Err(_) => {
-                if let Some(l) = lock(&self.live).get_mut(zone_id) {
+                if let Some(l) = lock(&self.live).get_mut(&zone_id) {
                     l.pending.remove(&id);
                 }
                 Err(LinkError::Timeout)
             }
         }
+    }
+
+    /// Waits for the answer to `call`, sending each progress stage to `on_stage` as it comes.
+    pub async fn answer_with_progress(
+        &self,
+        mut call: Call,
+        mut on_stage: impl FnMut(String),
+    ) -> Result<Map<String, Value>, LinkError> {
+        let deadline = tokio::time::Instant::now() + call.timeout;
+        loop {
+            tokio::select! {
+                s = call.progress.recv() => match s {
+                    Some(s) => on_stage(s),
+                    // The answer came (or the zone went): no more stages.
+                    None => break,
+                },
+                () = tokio::time::sleep_until(deadline) => break,
+            }
+        }
+        call.timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
+        self.answer(call).await
     }
 
     fn visible(&self, account_id: i64, zone_id: &str) -> Result<bool, LinkError> {
@@ -914,12 +1033,26 @@ impl ZoneSession {
                     .get_mut(zone_id)
                     .filter(|l| l.conn == self.conn)
                     .and_then(|l| l.pending.remove(&id));
-                if let Some(tx) = waiting {
-                    let _ = tx.send(match (ok, error) {
+                if let Some(w) = waiting {
+                    let _ = w.answer.send(match (ok, error) {
                         (Some(ok), _) => Ok(ok),
                         (None, Some(e)) => Err(e),
                         (None, None) => Err(ErrorObj::new("internal", "")),
                     });
+                    // `w.progress` drops here: the stages end with the answer.
+                }
+                true
+            }
+            Frame::Progress { id, stage } => {
+                // A stage for a request this connection has in flight; any other is ignored, as
+                // a site ignores a frame it does not know.
+                if let Some(tx) = lock(&self.link.live)
+                    .get_mut(zone_id)
+                    .filter(|l| l.conn == self.conn)
+                    .and_then(|l| l.pending.get(&id))
+                    .and_then(|w| w.progress.as_ref())
+                {
+                    let _ = tx.send(stage);
                 }
                 true
             }

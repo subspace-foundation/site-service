@@ -1,7 +1,7 @@
 # Seam: the zone link
 
 **Built: phase 1** (crate `site-link`, on when `SITE_LINK_KEY` is set). The zone link (spec
-`zone-link`, 0.1.0) is the authenticated WebSocket a zone dials out to the site on. This page says
+`zone-link`, 0.2.0) is the authenticated WebSocket a zone dials out to the site on. This page says
 where the site end lives in this service and what it needs from accounts. The routes are in
 `docs/api.md`.
 
@@ -64,7 +64,15 @@ both copies later.
   proof is compared in constant time; an unknown zone and a wrong proof get the same
   `unauthorized`.
 - A request is relayed as the account's binding in that zone (the first, or the one named), with
-  at most 8 in flight per zone and a 10-second wait. The site relays only the five read ops.
+  at most 8 in flight per zone. The site relays the five read ops and the seven feature ops,
+  nothing else; it waits 10 seconds for a read op, 60 for `configure_feature` and
+  `remove_feature`, 180 for the ops that fetch a bundle.
+- A feature op that fetches names its bundle by id and version; the site fills in the address,
+  hash and signature from the Hub's catalogue (`SITE_FEATURES`), and relays nothing else. The
+  zone still checks the source, hash and signature itself.
+- `progress` frames go to the request they name, if this connection has it in flight; any other
+  is ignored. The request's stages end when its `res` comes, and reach the page as server-sent
+  events.
 - A binding's name is the zone's claim; the site cannot check who a zone's player is. Binding a
   name the zone already has a binding for (in any case) **replaces** it, whichever account had
   it. So a bind needs a code from the account it binds to, and wrong codes are limited: the site

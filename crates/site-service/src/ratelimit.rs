@@ -42,6 +42,8 @@ pub enum Scope {
     Account,
     /// Requests relayed to zones for one signed-in account.
     ZoneRequests,
+    /// Feature ops that fetch a bundle or change features, by one account in one zone.
+    FeatureOps,
     /// Zone connections opened from one client address.
     LinkIp,
 }
@@ -69,6 +71,7 @@ impl Scope {
             Scope::TokenIp => l(20, 900),
             Scope::Account => l(30, 3600),
             Scope::ZoneRequests => l(120, 600),
+            Scope::FeatureOps => l(20, 3600),
             Scope::LinkIp => l(30, 600),
         }
     }
