@@ -1184,8 +1184,21 @@ async fn every_arena_op_is_relayed_for_the_account_s_binding() {
             json!({"name": "duel-pit", "player": "rhea"}),
             json!({"arena": record("duel-pit", "active")}),
         ),
+        // The owner feature ops (zone-link 0.5.0); install_arena_feature, which the site fills in
+        // from its catalogue, has a test of its own.
+        (
+            "set_arena_feature_settings",
+            json!({"name": "duel-pit", "id": "example.round-mode",
+                   "settings": {"RoundSecs": "240"}}),
+            json!({"arena": "duel-pit", "changes": [], "feature": {"id": "example.round-mode"}}),
+        ),
+        (
+            "remove_arena_feature",
+            json!({"name": "duel-pit", "id": "example.round-mode"}),
+            json!({"arena": "duel-pit", "removed": "example.round-mode"}),
+        ),
     ];
-    assert_eq!(cases.len(), site_link::ARENA_OPS.len());
+    assert_eq!(cases.len() + 1, site_link::ARENA_OPS.len());
     for (op, args, result) in cases {
         let app = s.call(Method::POST, &ops, Some(json!({"op": op, "args": args})));
         let zone = answer_one(&mut ws, op, args.clone(), Ok(result.clone()));
@@ -1722,6 +1735,22 @@ async fn owner_writes_are_limited_per_account_and_zone_apart_from_staff_ops() {
     );
     let ((status, _), ()) = tokio::join!(app, zone);
     assert_eq!(status, StatusCode::OK);
+    // The owner feature ops count with the owner writes too (zone-link 0.5.0).
+    for (op, args) in [
+        (
+            "set_arena_feature_settings",
+            json!({"name": "duel-pit", "id": "example.round-mode", "settings": {"A": "1"}}),
+        ),
+        (
+            "remove_arena_feature",
+            json!({"name": "duel-pit", "id": "example.round-mode"}),
+        ),
+    ] {
+        let (status, answer) = s
+            .call(Method::POST, &ops, Some(json!({"op": op, "args": args})))
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{op}: {answer}");
+    }
     // Staff ops have their own bucket.
     let approve = json!({"name": "duel-pit"});
     let app = s.call(
@@ -2282,4 +2311,344 @@ async fn without_records_the_comods_come_from_changes_and_from_my_arenas() {
     let (_, list) = s.public(&format!("/api/zones/{zone_id}/arenas")).await;
     assert_eq!(list["arenas"][0]["comods"], json!([]), "{list}");
     assert_eq!(list["arenas"][0]["owner"], "nova", "{list}");
+}
+
+#[tokio::test]
+async fn owner_feature_ops_come_only_from_the_site_and_an_install_is_filled_in_from_the_catalogue()
+{
+    let s = site_with("owner-features", true, Some((catalogue(), 20))).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    let install = json!({"name": "duel-pit", "id": "example.round-mode", "version": "0.2.0",
+        "settings": {"RoundSecs": "240"}});
+    let set = json!({"name": "duel-pit", "id": "example.round-mode",
+        "settings": {"RoundSecs": "300", "Layout": null}});
+    let remove = json!({"name": "duel-pit", "id": "example.round-mode"});
+
+    // All three change an arena, so all three need the site's Origin.
+    for (op, args) in [
+        ("install_arena_feature", &install),
+        ("set_arena_feature_settings", &set),
+        ("remove_arena_feature", &remove),
+    ] {
+        let (status, _, body) = s.post_raw(&ops, json!({"op": op, "args": args}), &[]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{op}: {body}");
+        assert!(body.contains("bad_origin"), "{body}");
+    }
+    // The page names the bundle; it cannot say where it comes from, and only listed ones go.
+    let mut named = install.clone();
+    named["url"] = json!("https://elsewhere.example/x.zip");
+    let (status, answer) = s
+        .call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "install_arena_feature", "args": named})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    let mut unlisted = install.clone();
+    unlisted["version"] = json!("9.9.9");
+    let (status, answer) = s
+        .call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "install_arena_feature", "args": unlisted})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+    assert_eq!(answer["error"]["code"], "not_official");
+    let quiet =
+        tokio::time::timeout(std::time::Duration::from_millis(200), next_frame(&mut ws)).await;
+    assert!(quiet.is_err(), "nothing was relayed");
+
+    // An install reaches the zone with the bundle the catalogue lists.
+    let mut sent = install.clone();
+    sent["url"] = json!("https://example.org/features/files/example.round-mode-0.2.0.feature.zip");
+    sent["sha256"] = json!(SHA);
+    sent["signature"] = json!("feature-bundle-signature 1\nkey 00\nsig 00\n");
+    let entry = json!({"id": "example.round-mode", "version": "0.2.0", "sha256": SHA,
+        "name": "Round mode", "module": "round_mode", "pack": null,
+        "settings": {"RoundSecs": "240"}, "state": "running", "error": null});
+    let app = s.call(
+        Method::POST,
+        &ops,
+        Some(json!({"op": "install_arena_feature", "args": install})),
+    );
+    let zone = answer_one(
+        &mut ws,
+        "install_arena_feature",
+        sent.clone(),
+        Ok(json!({"arena": "duel-pit", "feature": entry})),
+    );
+    let ((status, answer), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["ok"]["feature"]["state"], "running");
+
+    // Its stages can be followed as events, as an install of the zone's own.
+    let app = s.post_raw(
+        &ops,
+        json!({"op": "install_arena_feature", "args": install}),
+        &[("origin", ORIGIN), ("accept", "text/event-stream")],
+    );
+    let zone = async {
+        let Frame::Req { id, op, .. } = next_frame(&mut ws).await else {
+            panic!("req");
+        };
+        assert_eq!(op, "install_arena_feature");
+        for stage in proto::STAGES {
+            send(
+                &mut ws,
+                Frame::Progress {
+                    id: id.clone(),
+                    stage: stage.to_string(),
+                },
+            )
+            .await;
+        }
+        send(
+            &mut ws,
+            Frame::Res {
+                id,
+                ok: ok(json!({"arena": "duel-pit", "feature": entry})),
+                error: None,
+            },
+        )
+        .await;
+    };
+    let ((status, ty, body), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(ty.starts_with("text/event-stream"), "{ty}");
+    let got = events(&body);
+    let names: Vec<&str> = got.iter().map(|(e, _)| e.as_str()).collect();
+    assert_eq!(
+        names,
+        ["progress", "progress", "progress", "progress", "done"]
+    );
+    assert_eq!(got[4].1["ok"]["arena"], "duel-pit");
+
+    // Settings and removal go as the page sent them: no bundle to fill in.
+    for (op, args, result) in [
+        (
+            "set_arena_feature_settings",
+            &set,
+            json!({"arena": "duel-pit", "changes": [{"key": "RoundSecs", "old": "240",
+                "new": "300"}], "feature": entry}),
+        ),
+        (
+            "remove_arena_feature",
+            &remove,
+            json!({"arena": "duel-pit", "removed": "example.round-mode"}),
+        ),
+    ] {
+        let app = s.call(Method::POST, &ops, Some(json!({"op": op, "args": args})));
+        let zone = answer_one(&mut ws, op, args.clone(), Ok(result.clone()));
+        let ((status, answer), ()) = tokio::join!(app, zone);
+        assert_eq!(status, StatusCode::OK, "{op}: {answer}");
+        assert_eq!(answer["ok"], result);
+    }
+}
+
+#[tokio::test]
+async fn owner_feature_ops_refusals_reach_the_page_with_their_members() {
+    let s = site_with("owner-feature-refusals", true, Some((catalogue(), 20))).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    let set = json!({"name": "duel-pit", "id": "example.round-mode",
+        "settings": {"RoundSecs": "99999"}});
+    let remove = json!({"name": "duel-pit", "id": "example.round-mode"});
+    let install = json!({"name": "duel-pit", "id": "example.round-mode", "version": "0.2.0"});
+    let mut sent_install = install.clone();
+    sent_install["url"] =
+        json!("https://example.org/features/files/example.round-mode-0.2.0.feature.zip");
+    sent_install["sha256"] = json!(SHA);
+    sent_install["signature"] = json!("feature-bundle-signature 1\nkey 00\nsig 00\n");
+
+    // (op, the args the page sends, the args the zone gets, code, limit, status)
+    type Case<'a> = (
+        &'a str,
+        &'a Value,
+        &'a Value,
+        &'a str,
+        Option<&'a str>,
+        StatusCode,
+    );
+    let cases: [Case; 13] = [
+        (
+            "install_arena_feature",
+            &install,
+            &sent_install,
+            "not_for_owners",
+            None,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "install_arena_feature",
+            &install,
+            &sent_install,
+            "wrong_version",
+            None,
+            StatusCode::CONFLICT,
+        ),
+        (
+            "install_arena_feature",
+            &install,
+            &sent_install,
+            "already_installed",
+            None,
+            StatusCode::CONFLICT,
+        ),
+        (
+            "install_arena_feature",
+            &install,
+            &sent_install,
+            "pack_conflict",
+            None,
+            StatusCode::CONFLICT,
+        ),
+        (
+            "install_arena_feature",
+            &install,
+            &sent_install,
+            "unmet",
+            None,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "install_arena_feature",
+            &install,
+            &sent_install,
+            "limit_reached",
+            Some("features"),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "install_arena_feature",
+            &install,
+            &sent_install,
+            "limit_reached",
+            Some("arenas"),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "set_arena_feature_settings",
+            &set,
+            &set,
+            "bad_settings",
+            None,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "set_arena_feature_settings",
+            &set,
+            &set,
+            "not_installed",
+            None,
+            StatusCode::CONFLICT,
+        ),
+        (
+            "set_arena_feature_settings",
+            &set,
+            &set,
+            "forbidden",
+            None,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "set_arena_feature_settings",
+            &set,
+            &set,
+            "limit_reached",
+            Some("per_minute"),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "remove_arena_feature",
+            &remove,
+            &remove,
+            "in_use",
+            None,
+            StatusCode::CONFLICT,
+        ),
+        (
+            "remove_arena_feature",
+            &remove,
+            &remove,
+            "wrong_state",
+            None,
+            StatusCode::CONFLICT,
+        ),
+    ];
+    for (op, args, sent, code, limit, status) in cases {
+        let mut error = json!({"code": code, "message": "No.", "stage": null,
+            "rolled_back": false});
+        if let Some(l) = limit {
+            error["limit"] = json!(l);
+        }
+        if code == "bad_settings" {
+            error["stage"] = json!("checking");
+            error["settings"] = json!([{"key": "RoundSecs", "problem": "invalid"}]);
+        }
+        let app = s.call(Method::POST, &ops, Some(json!({"op": op, "args": args})));
+        let zone = answer_one(&mut ws, op, sent.clone(), Err(error));
+        let ((got, answer), ()) = tokio::join!(app, zone);
+        assert_eq!(got, status, "{op} {code}: {answer}");
+        assert_eq!(answer["error"]["code"], "zone_error");
+        assert_eq!(answer["error"]["zone_code"], code, "{answer}");
+        let detail = &answer["error"]["detail"];
+        assert_eq!(
+            detail.get("limit"),
+            limit.map(|l| json!(l)).as_ref(),
+            "{answer}"
+        );
+        assert_eq!(detail["rolled_back"], false, "{answer}");
+        if code == "bad_settings" {
+            assert_eq!(detail["stage"], "checking", "{answer}");
+            assert_eq!(detail["settings"][0]["key"], "RoundSecs", "{answer}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn owner_feature_changes_are_logged_as_summaries() {
+    let s = site("owner-feature-log", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    for f in [
+        event(1, "duel-pit", "requested", None),
+        event(2, "duel-pit", "approved", None),
+        changed(
+            3,
+            json!({"what": "feature_installed", "id": "example.round-mode",
+                "version": "0.2.0", "url": "https://elsewhere.example/x.zip"}),
+        ),
+        changed(
+            4,
+            json!({"what": "feature_settings", "id": "example.round-mode",
+                "settings": {"GreetMessage": "a private note"}}),
+        ),
+        changed(
+            5,
+            json!({"what": "feature_removed", "id": "example.round-mode"}),
+        ),
+    ] {
+        send(&mut ws, f).await;
+    }
+    settle(&s, &mut ws, &zone_id).await;
+    let (_, log) = s.public(&format!("/api/zones/{zone_id}/arena-log")).await;
+    let events = log["events"].as_array().expect("events");
+    assert_eq!(
+        events[2]["change"],
+        json!({"what": "feature_installed", "id": "example.round-mode", "version": "0.2.0"})
+    );
+    assert_eq!(
+        events[3]["change"],
+        json!({"what": "feature_settings", "id": "example.round-mode"})
+    );
+    assert_eq!(
+        events[4]["change"],
+        json!({"what": "feature_removed", "id": "example.round-mode"})
+    );
+    // The settings themselves, and anything the spec does not name, are not kept.
+    let text = log.to_string();
+    assert!(!text.contains("a private note"), "{log}");
+    assert!(!text.contains("elsewhere.example"), "{log}");
 }

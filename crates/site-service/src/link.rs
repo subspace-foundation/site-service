@@ -99,6 +99,10 @@ impl From<LinkError> for ApiError {
                     // The co-moderator ops' refusal (zone-link 0.10.0): the player named is not
                     // one of the arena's co-moderators.
                     "not_comod" => StatusCode::NOT_FOUND,
+                    // The owner feature ops' refusals (zone-link 0.5.0): a bundle the zone does
+                    // not let owners use, or another version than the one installed.
+                    "not_for_owners" => StatusCode::UNPROCESSABLE_ENTITY,
+                    "wrong_version" => StatusCode::CONFLICT,
                     _ => StatusCode::BAD_GATEWAY,
                 };
                 // The zone's own words, kept short; `zone_error` marks where they came from.
@@ -123,7 +127,8 @@ const DETAIL_MEMBERS: &[&str] = &[
     "settings",
     "by",
     // `limit_reached` says which limit: "per_player", "per_day", "per_minute" or "files", and
-    // since zone-link 0.6.0 "bots", "bots_per_player" or "matches", and since 0.10.0 "comods".
+    // since zone-link 0.5.0 "features" or "arenas", since 0.6.0 "bots", "bots_per_player" or
+    // "matches", and since 0.10.0 "comods".
     "limit",
     // A `set_bots` refusal says which of its changes, from 0 (zone-link 0.6.0).
     "index",
@@ -362,9 +367,14 @@ pub(crate) struct OpBody {
 }
 
 /// The ops whose bundle the site fills in from the catalogue.
-const FETCHING_OPS: &[&str] = &["check_feature", "install_feature", "update_feature"];
+const FETCHING_OPS: &[&str] = &[
+    "check_feature",
+    "install_feature",
+    "update_feature",
+    "install_arena_feature",
+];
 /// The ops whose stages can be followed as server-sent events.
-const STAGED_OPS: &[&str] = &["install_feature", "update_feature"];
+const STAGED_OPS: &[&str] = &["install_feature", "update_feature", "install_arena_feature"];
 
 fn catalogue(st: &AppState) -> ApiResult<Arc<Catalogue>> {
     st.catalogue().ok_or_else(|| {
@@ -421,7 +431,7 @@ fn wants_events(headers: &HeaderMap) -> bool {
 
 /// `POST /api/me/zones/{zone_id}/ops {op, args?, binding?}`: a request relayed to the zone as
 /// one of the account's bindings there. Answers `{"ok": <result>}`; with `Accept:
-/// text/event-stream`, `install_feature` and `update_feature` answer with their stages as
+/// text/event-stream`, `install_feature`, `update_feature` and `install_arena_feature` answer with their stages as
 /// server-sent events instead (`docs/api.md`).
 pub(crate) async fn op(
     State(st): State<AppState>,
@@ -452,7 +462,8 @@ pub(crate) async fn op(
     }
     let acct_key = acct.id.to_string();
     let zone_key = format!("{}:{zone_id}", acct.id);
-    if fetching || changes {
+    let owner_write = site_link::OWNER_WRITES.contains(&b.op.as_str());
+    if (fetching || changes) && !owner_write {
         take_all(
             &st,
             &[
@@ -468,7 +479,7 @@ pub(crate) async fn op(
                 (Scope::ArenaRequests, &acct_key),
             ],
         )?;
-    } else if site_link::OWNER_WRITES.contains(&b.op.as_str()) {
+    } else if owner_write {
         take_all(
             &st,
             &[

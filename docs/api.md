@@ -66,7 +66,7 @@ Times are Unix seconds.
 | `GET /api/me/zones` | | `200 {zones: [{zone_id, owner, online, software, ops, scopes, linked_at, seen_at, bindings: [{binding, name, bound_at}]}]}`: zones the account linked or has a player bound in |
 | `DELETE /api/me/zones/{zone_id}` | | `204`; the owner revokes the zone (it hears `revoked` and is refused after) |
 | `DELETE /api/me/bindings/{binding}` | | `204`; the site stops using this binding |
-| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`, or the owner writes `set_arena_settings`, `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content`, or the bot ops `list_bots` and `set_bots`, or the co-moderator ops `add_arena_comod` and `remove_arena_comod` (spec `zone-link` 0.10.0; see [Feature operations](#feature-operations), [Arenas](#arenas), [Owner writes](#owner-writes), [Bots](#bots) and [Co-moderators](#co-moderators)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`, `section`, `key`, `index`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
+| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`, or the owner writes `set_arena_settings`, `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content`, or the bot ops `list_bots` and `set_bots`, or the co-moderator ops `add_arena_comod` and `remove_arena_comod`, or the owner feature ops `install_arena_feature`, `set_arena_feature_settings` and `remove_arena_feature` (spec `zone-link` 0.10.0; see [Feature operations](#feature-operations), [Arenas](#arenas), [Owner writes](#owner-writes), [Owner features](#owner-features), [Bots](#bots) and [Co-moderators](#co-moderators)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`, `section`, `key`, `index`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
 | `GET /api/me/zones/{zone_id}/catalogue[?binding=]` | | `200 {features: [...], blocked, installed_known}`: the Foundation's feature catalogue, each entry marked for this zone (see [Feature operations](#feature-operations)) |
 | `GET /api/arenas[?zone=&q=&after=&limit=]` | | Public, no session. `200 {arenas: [...], next}`: the [arena directory](#the-arena-directory), active owned arenas of every linked zone, most recently changed first. `400 bad_request` for a bad query |
 | `GET /api/zones/{zone_id}/arenas` | | Public, no session. `200 {arenas: [{name, owner, pitch, created, comods}]}`: the linked zone's active owned arenas, each with its co-moderators (player names in lower case, `[]` for none), by name (see [Arenas](#arenas)); `404 not_found` for a zone that is not linked |
@@ -306,6 +306,36 @@ applies a `set_bots` call's changes all or none.
   `feature_installed`, `feature_settings` and `feature_removed` of 0.5.0, and `bots` with the
   names `added`, `removed` and `set` and the `matches` set), and keeps any other well-formed kind
   with its `what` alone, so a newer zone never costs an arena its record.
+
+## Owner features
+
+Since `zone-link` 0.5.0 an arena's owner may add a feature (a game mode, say) to their own open
+arena, change its settings there and take it out again, when the zone's operator lists that
+feature for owners; since 0.10.0 its co-moderators may change its settings too. The site relays
+`install_arena_feature` (`{name, id, version, settings?}`), `set_arena_feature_settings` (`{name,
+id, settings}`, a `null` value removing a key) and `remove_arena_feature` (`{name, id}`) like the
+other arena ops; the zone decides who may, and which settings an owner may set (those the bundle's
+`[owner]` names, within its limits).
+
+- **Only official bundles.** As for `install_feature`, the page names the bundle by `id` and
+  `version`, and the site fills in its `url`, `sha256` and `signature` from its catalogue; a
+  request that names them itself is `400`, and one not on the list `404 not_official`.
+- **Stages.** With `Accept: text/event-stream`, `install_arena_feature` answers with its stages as
+  server-sent events, as `install_feature` does. The site waits 180 seconds for it, 60 for the
+  other two.
+- **From the site's own pages.** All three need the site's `Origin`.
+- **Limits.** All three count with the owner writes, 60 an hour per account and zone, as the zone
+  counts them towards its `WritesPerMinute`.
+- **Refusals.** `not_for_owners` (a bundle with no `[owner]` table), `bad_settings` (with
+  `error.detail.settings`), `unmet` and the bundle checks are `422 zone_error`;
+  `already_installed`, `not_installed`, `wrong_version` (another version is installed),
+  `in_use`, `blocked`, `pack_conflict`, `wrong_state` and `limit_reached` (`"per_minute"`, or
+  `"features"` at the arena's `FeaturesMax`, or `"arenas"` for a feature in 64 arenas already)
+  are `409`; `forbidden` (the operator does not list the feature for owners) is `403`. The
+  errors carry `stage` and `rolled_back` as the feature ops' do.
+- **The arena log.** Their `changed` events are kept as summaries: `feature_installed` with `id`
+  and `version`, `feature_settings` and `feature_removed` with `id` (the settings themselves are
+  not kept).
 
 ## Co-moderators
 
