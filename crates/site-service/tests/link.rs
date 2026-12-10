@@ -1927,6 +1927,47 @@ async fn the_arena_directory_lists_active_arenas_with_what_zones_said_and_nothin
     let (status, h3, _) = s.public_full("/api/arenas", Some(&etag)).await;
     assert_eq!(status, StatusCode::OK, "a change is a new page");
     assert_ne!(h3[header::ETAG], etag.as_str());
+
+    // zone-link 0.7.0: a valid play_url in zone_info gives each arena a join link; one that breaks
+    // the spec's rules, or none at all, clears it.
+    let info = |play_url: &Value| {
+        let mut i = json!({"name": "Vega Station", "software": "x", "protocol": 1,
+            "ops": [], "scopes": ["read", "arenas"], "players": 4});
+        if !play_url.is_null() {
+            i["play_url"] = play_url.clone();
+        }
+        i
+    };
+    for (play_url, want) in [
+        (
+            json!("https://play.example.org/vega"),
+            json!("https://play.example.org/vega?arena=duel-pit"),
+        ),
+        (
+            json!("https://play.example.org/p?zone=vega"),
+            json!("https://play.example.org/p?zone=vega&arena=duel-pit"),
+        ),
+        (json!("http://play.example.org/vega"), Value::Null),
+        (json!("https://user:pw@play.example.org/vega"), Value::Null),
+        (json!("https://play.example.org/vega#top"), Value::Null),
+        (json!(443), Value::Null),
+        (
+            json!("https://play.example.org/vega"),
+            json!("https://play.example.org/vega?arena=duel-pit"),
+        ),
+        (Value::Null, Value::Null),
+    ] {
+        relay(&s, &mut ws, &zone_id, "zone_info", info(&play_url)).await;
+        let (_, list) = s.public("/api/arenas").await;
+        let duel = list["arenas"]
+            .as_array()
+            .expect("list")
+            .iter()
+            .find(|a| a["arena"] == "duel-pit")
+            .cloned()
+            .expect("duel-pit listed");
+        assert_eq!(duel["join"], want, "{play_url}: {list}");
+    }
 }
 
 #[tokio::test]

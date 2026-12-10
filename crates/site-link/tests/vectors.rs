@@ -1,5 +1,5 @@
 //! The zone-link spec's conformance vectors for the site's side (`parse_frame`,
-//! `normalize_code`, `auth_proof`, `zone_facts`), copied in `vectors/` (see its README).
+//! `normalize_code`, `auth_proof`, `zone_facts`, `join_link`), copied in `vectors/` (see its README).
 
 use serde_json::{Value, json};
 use site_link::proto;
@@ -10,6 +10,7 @@ fn load(name: &str) -> Vec<Value> {
         "codes" => include_str!("vectors/codes.json"),
         "zone_facts" => include_str!("vectors/zone_facts.json"),
         "arena_frames" => include_str!("vectors/arena_frames.json"),
+        "join" => include_str!("vectors/join.json"),
         _ => include_str!("vectors/proof.json"),
     };
     let v: Value = serde_json::from_str(text).expect("json");
@@ -111,5 +112,22 @@ fn zone_facts_vectors() {
             })
             .map_err(proto::FrameError::code);
         check(c, got);
+    }
+}
+
+#[test]
+fn join_link_vectors() {
+    // zone-link 0.7.0: the link into an arena from zone_info's play_url, or none.
+    let cases = load("join");
+    assert_eq!(cases.len(), 25);
+    for c in &cases {
+        let i = &c["input"];
+        let arena = i["arena"].as_str().expect("arena");
+        let url = i["info"]
+            .get("play_url")
+            .and_then(Value::as_str)
+            .filter(|u| proto::is_play_url(u))
+            .map(|u| proto::join_link(u, arena));
+        check(c, Ok(json!({ "url": url })));
     }
 }

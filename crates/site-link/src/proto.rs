@@ -239,6 +239,60 @@ pub const CHANGE_WHATS: &[&str] = &[
     "bots",
 ];
 
+/// A valid `zone_info.play_url` (zone-link 0.7.0): 9–512 bytes of printable ASCII, `https://` in
+/// lower case, an authority that is a plain host (1–253 of `a`–`z`, `A`–`Z`, `0`–`9`, `.`, `-`) with
+/// an optional port from 1 to 65535 without leading zeros, and no `#`. So no credentials, no
+/// fragment and no other scheme.
+pub fn is_play_url(s: &str) -> bool {
+    if !(9..=512).contains(&s.len()) || !s.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return false;
+    }
+    let Some(rest) = s.strip_prefix("https://") else {
+        return false;
+    };
+    if s.contains('#') {
+        return false;
+    }
+    let authority = rest.split(['/', '?']).next().unwrap_or("");
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    let host_ok = (1..=253).contains(&host.len())
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    let port_ok = port.is_none_or(|p| {
+        !p.is_empty()
+            && p.len() <= 5
+            && !p.starts_with('0')
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u32>().is_ok_and(|n| (1..=65535).contains(&n))
+    });
+    host_ok && port_ok
+}
+
+/// The link into `arena` from a valid `play_url` (zone-link 0.7.0): `?arena=`, or `&arena=` when it
+/// already has a query, then the name with every UTF-8 byte but `A`–`Z`, `a`–`z`, `0`–`9`, `-`,
+/// `.`, `_` and `~` as `%XX` in upper-case hex.
+pub fn join_link(play_url: &str, arena: &str) -> String {
+    let mut out = String::with_capacity(play_url.len() + 7 + arena.len() * 3);
+    out.push_str(play_url);
+    out.push_str(if play_url.contains('?') {
+        "&arena="
+    } else {
+        "?arena="
+    });
+    for b in arena.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// A `changed` event's `what` (zone-link 0.6.0): 1–32 of `a`–`z`, `0`–`9` and `_`, known or not.
 pub fn is_change_what(s: &str) -> bool {
     (1..=32).contains(&s.len())

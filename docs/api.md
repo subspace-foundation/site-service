@@ -219,8 +219,8 @@ the arena ops as the account's binding, like any op, and keeps the zone's public
 
 `GET /api/arenas` lists the active owned arenas of every linked zone, from what the site keeps of
 their arena logs. Requested, declined, suspended and archived arenas are never listed. It never asks
-a zone anything: a zone's name and an arena's players are what the zone said in the last answers
-the site relayed for a signed-in page (`zone_info` and `list_arenas`).
+a zone anything: a zone's name and play address and an arena's players are what the zone said in the
+last answers the site relayed for a signed-in page (`zone_info` and `list_arenas`).
 
 | Query | Meaning |
 |---|---|
@@ -240,7 +240,7 @@ Each entry:
   "created_at": 1800000003,
   "changed_at": 1800000003,
   "players": 2,
-  "join": null
+  "join": "https://play.example.org/vega?arena=duel-pit"
 }
 ```
 
@@ -250,8 +250,12 @@ Each entry:
 - `pitch` and `created_at` are `null` when the site has not seen them. A pitch that breaks those
   rules is kept as `null` on all the site's public arena pages; the arena itself is still listed.
 - `players` is `null` unless a relayed `list_arenas` counted them in the last 10 minutes.
-- `join` is `null` for now. It will be a link to play there once zones report a play address
-  (subspace-extensions#131).
+- `join` is a link to play in the arena, from the `play_url` of the zone's last relayed
+  `zone_info` (`zone-link` 0.7.0): `play_url?arena=<name>`, or `&arena=` when `play_url` already
+  has a query, the name percent-encoded. It is `null` when the zone gave no `play_url` or one that
+  breaks the spec's rules (an `https` address of at most 512 printable ASCII bytes, with a plain
+  host and optional port, no credentials and no fragment); such a `zone_info` clears the one the
+  site had.
 
 The order is `changed_at`, newest first, then zone id and arena name, so a page boundary is exact.
 `changed_at` is the time of the arena's last event as the zone gives it, but never later than when

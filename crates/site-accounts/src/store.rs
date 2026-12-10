@@ -24,7 +24,7 @@ use crate::error::Error;
 ///   (`link_arenas`), zone-link 0.3.0. The `site-link` crate reads and writes them.
 /// - 6: what an owner write changed (`link_arena_events.change`, zone-link 0.4.0), and the files
 ///   owners upload for their arenas (`uploads`).
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 const SCHEMA_1: &str = "
 CREATE TABLE accounts (
@@ -246,6 +246,12 @@ CREATE INDEX link_arenas_directory ON link_arenas(state, changed_at, zone_id, na
 
 /// Schema 4 rebuilds `accounts` (SQLite cannot drop a NOT NULL), keeping every row and id. It
 /// runs with foreign keys off, as SQLite's documented table rebuild needs, and checks them after.
+/// Schema 8: where a zone's players play from a web page (`zone_info`'s `play_url`, zone-link
+/// 0.7.0), for the directory's join links; `NULL` until a relayed `zone_info` gives a valid one.
+const SCHEMA_8: &str = "
+ALTER TABLE link_zones ADD COLUMN play_url TEXT;
+";
+
 const SCHEMA_4: &str = "
 CREATE TABLE accounts_new (
     id                  INTEGER PRIMARY KEY,
@@ -466,6 +472,12 @@ impl Store {
             let tx = self.db.transaction()?;
             tx.execute_batch(SCHEMA_7)?;
             tx.execute_batch("PRAGMA user_version = 7")?;
+            tx.commit()?;
+        }
+        if version < 8 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_8)?;
+            tx.execute_batch("PRAGMA user_version = 8")?;
             tx.commit()?;
         }
         Ok(())
@@ -991,6 +1003,37 @@ mod tests {
     }
 
     #[test]
+    fn schema_8_keeps_what_zones_said_and_adds_where_they_play() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v7-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v7.db");
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).expect("new"));
+        {
+            // Back to a schema 7 database with a named zone.
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(
+                "ALTER TABLE link_zones DROP COLUMN play_url;
+                 PRAGMA user_version = 7;
+                 INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
+                 VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
+                 INSERT INTO link_zones (zone_id, owner_id, secret, linked_at, zone_name)
+                 VALUES ('z1', 1, x'00', 0, 'Vega Station');",
+            )
+            .expect("v7 rows");
+        }
+        let s = Store::open(&path).expect("migrate");
+        let (name, play_url): (Option<String>, Option<String>) =
+            s.db.query_row("SELECT zone_name, play_url FROM link_zones", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .expect("zone");
+        assert_eq!((name.as_deref(), play_url), (Some("Vega Station"), None));
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn schema_7_keeps_owned_arenas_and_adds_what_zones_said() {
         let dir = std::env::temp_dir().join(format!("site-accounts-v6-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
@@ -1003,6 +1046,7 @@ mod tests {
             c.execute_batch(
                 "DROP TABLE link_arena_players;
                  DROP INDEX link_arenas_directory;
+                 ALTER TABLE link_zones DROP COLUMN play_url;
                  ALTER TABLE link_zones DROP COLUMN zone_name;
                  PRAGMA user_version = 6;
                  INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
@@ -1054,6 +1098,7 @@ mod tests {
             c.execute_batch(
                 "DROP TABLE link_arena_players;
                  DROP INDEX link_arenas_directory;
+                 ALTER TABLE link_zones DROP COLUMN play_url;
                  ALTER TABLE link_zones DROP COLUMN zone_name;
                  DROP TABLE uploads;
                  DROP TABLE upload_log;
