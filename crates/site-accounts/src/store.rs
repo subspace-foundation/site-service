@@ -240,7 +240,8 @@ CREATE TABLE link_arena_players (
     seen_at INTEGER NOT NULL,
     PRIMARY KEY (zone_id, name)
 );
-CREATE INDEX link_arenas_directory ON link_arenas(state, changed_at);
+-- The directory's order, so a page after a cursor is a seek.
+CREATE INDEX link_arenas_directory ON link_arenas(state, changed_at, zone_id, name);
 ";
 
 /// Schema 4 rebuilds `accounts` (SQLite cannot drop a NOT NULL), keeping every row and id. It

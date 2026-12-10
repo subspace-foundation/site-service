@@ -237,14 +237,21 @@ Each entry:
 }
 ```
 
-- `zone.name` is `null` until a relayed `zone_info` gives one (1–64 characters, no control
-  characters).
-- `pitch` and `created_at` are `null` when the site has not seen them.
+- `zone.name` is `null` until a relayed `zone_info` gives one: 1–64 characters, with no control
+  characters (Cc) and no format characters (Cf: bidi overrides and isolates, zero-width
+  characters, the byte order mark and the like). A name that breaks these rules clears the one
+  the site had.
+- `pitch` and `created_at` are `null` when the site has not seen them. A pitch with a format
+  character is kept as `null` on all the site's public arena pages; the arena itself is still
+  listed.
 - `players` is `null` unless a relayed `list_arenas` counted them in the last 10 minutes.
 - `join` is `null` for now. It will be a link to play there once zones report a play address
   (subspace-extensions#131).
 
 The order is `changed_at`, newest first, then zone id and arena name, so a page boundary is exact.
+`changed_at` is the time of the arena's last event as the zone gives it, but never later than when
+the site received it, so a zone cannot keep its arenas at the top by dating events in the future.
+The public log keeps the zone's own times.
 `next` is `null` on the last page. Only the public fields above are listed: no account, email,
 binding or upload URL.
 

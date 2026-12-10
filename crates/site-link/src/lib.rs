@@ -844,7 +844,7 @@ impl Link {
             tx.execute(
                 "INSERT INTO link_arenas (zone_id, name, owner, state, pitch, created_at, changed_at)
                  VALUES (?1, ?2, ?3, coalesce(?4, 'unknown'), NULL,
-                         CASE WHEN ?5 = 'created' THEN ?6 END, ?6)
+                         CASE WHEN ?5 = 'created' THEN ?6 END, ?7)
                  ON CONFLICT (zone_id, name) DO UPDATE SET
                     owner = excluded.owner,
                     state = coalesce(?4, link_arenas.state),
@@ -854,8 +854,10 @@ impl Link {
                     created_at = CASE WHEN ?5 = 'created' THEN ?6
                                       WHEN ?5 = 'requested' THEN NULL
                                       ELSE link_arenas.created_at END,
-                    changed_at = ?6",
-                params![zone_id, e.arena, e.owner, state, e.kind, at],
+                    changed_at = ?7",
+                // When it changed is the zone's time, but never later than the site's: the
+                // directory sorts by it, and a zone must not pin its arenas to the top.
+                params![zone_id, e.arena, e.owner, state, e.kind, at, at.min(now)],
             )?;
         }
         if let Some(r) = record {
@@ -864,7 +866,14 @@ impl Link {
             tx.execute(
                 "UPDATE link_arenas SET owner = ?3, state = ?4, pitch = ?5
                  WHERE zone_id = ?1 AND name = ?2",
-                params![zone_id, r.name, r.owner, r.state, r.pitch],
+                // A pitch with invisible characters is not shown on the site's public pages.
+                params![
+                    zone_id,
+                    r.name,
+                    r.owner,
+                    r.state,
+                    proto::is_shown(&r.pitch).then_some(r.pitch.as_str())
+                ],
             )?;
         }
         tx.execute(
@@ -917,6 +926,8 @@ impl Link {
             {
                 continue;
             }
+            // A pitch with invisible characters is not shown; the rest of the record is kept.
+            let pitch = proto::is_shown(pitch).then_some(pitch);
             let r = db.execute(
                 "INSERT INTO link_arenas (zone_id, name, owner, state, pitch, created_at, changed_at)
                  SELECT ?1, ?2, ?3, ?4, ?5, NULL, ?6
@@ -1098,10 +1109,9 @@ impl Link {
             return Ok(());
         };
         let name = name.trim();
-        let name = (!name.is_empty()
-            && name.chars().count() <= ZONE_NAME_MAX
-            && !name.chars().any(char::is_control))
-        .then_some(name);
+        let name =
+            (!name.is_empty() && name.chars().count() <= ZONE_NAME_MAX && proto::is_shown(name))
+                .then_some(name);
         lock(&self.db).execute(
             "UPDATE link_zones SET zone_name = ?2 WHERE zone_id = ?1",
             params![zone_id, name],
@@ -1158,21 +1168,26 @@ impl Link {
             ),
             None => (None, None, None),
         };
-        let db = lock(&self.db);
-        let mut st = db.prepare(
-            "SELECT a.zone_id, z.zone_name, a.name, a.owner, a.pitch, a.created_at, a.changed_at,
-                    CASE WHEN p.seen_at >= ?7 THEN p.players END
+        // Two statements, so that with a cursor the page is a seek on `link_arenas_directory`
+        // rather than a scan with a filter that `?3 IS NULL OR ...` would leave.
+        const SELECT: &str = "SELECT a.zone_id, z.zone_name, a.name, a.owner, a.pitch,
+                    a.created_at, a.changed_at, CASE WHEN p.seen_at >= ?7 THEN p.players END
              FROM link_arenas a
              JOIN link_zones z ON z.zone_id = a.zone_id
              LEFT JOIN link_arena_players p ON p.zone_id = a.zone_id AND p.name = a.name
              WHERE a.state = 'active'
                AND (?1 IS NULL OR a.zone_id = ?1)
                AND (?2 IS NULL OR instr(lower(a.name), ?2) > 0
-                    OR instr(lower(coalesce(a.pitch, '')), ?2) > 0)
-               AND (?3 IS NULL OR (a.changed_at, a.zone_id, a.name) < (?3, ?4, ?5))
-             ORDER BY a.changed_at DESC, a.zone_id DESC, a.name DESC
-             LIMIT ?6",
-        )?;
+                    OR instr(lower(coalesce(a.pitch, '')), ?2) > 0)";
+        const ORDER: &str = " ORDER BY a.changed_at DESC, a.zone_id DESC, a.name DESC LIMIT ?6";
+        let sql = if q.after.is_some() {
+            format!("{SELECT} AND (a.changed_at, a.zone_id, a.name) < (?3, ?4, ?5){ORDER}")
+        } else {
+            // ?3–?5 are unused here; SQLite allows that.
+            format!("{SELECT} AND ?3 IS NULL AND ?4 IS NULL AND ?5 IS NULL{ORDER}")
+        };
+        let db = lock(&self.db);
+        let mut st = db.prepare_cached(&sql)?;
         let mut rows = st
             .query_map(
                 params![

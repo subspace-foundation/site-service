@@ -32,6 +32,7 @@ struct Site {
     session: String,
     /// A second account's session, with no zone of its own.
     other: String,
+    clock: Arc<ManualClock>,
 }
 
 impl Drop for Site {
@@ -77,7 +78,7 @@ async fn site_with(tag: &str, with_link: bool, features: Option<(Value, u32)>) -
     }
     let mut state = AppState::new(accounts, limits, clock.clone(), ORIGIN, false, true);
     if with_link {
-        let link = Link::open(&path, LinkKey::from_bytes([3; 32]), clock).expect("link");
+        let link = Link::open(&path, LinkKey::from_bytes([3; 32]), clock.clone()).expect("link");
         state = state.with_link(Arc::new(link));
     }
     if let Some((list, _)) = &features {
@@ -104,6 +105,7 @@ async fn site_with(tag: &str, with_link: bool, features: Option<(Value, u32)>) -
         addr,
         session,
         other,
+        clock,
     }
 }
 
@@ -1696,6 +1698,8 @@ async fn relay(s: &Site, ws: &mut Ws, zone_id: &str, op: &str, ok: Value) {
 async fn the_arena_directory_lists_active_arenas_with_what_zones_said_and_nothing_private() {
     let s = site("directory", true).await;
     let (mut ws, zone_id) = s.linked_zone().await;
+    // The events below are in the site's past: a later one would count as now.
+    s.clock.advance(100);
     for f in [
         event(1, "duel-pit", "requested", None),
         event(2, "duel-pit", "approved", None),
@@ -1791,6 +1795,7 @@ async fn the_arena_directory_lists_active_arenas_with_what_zones_said_and_nothin
 async fn the_arena_directory_filters_searches_pages_and_refuses_bad_queries() {
     let s = site("directory-query", true).await;
     let (mut ws, zone_id) = s.linked_zone().await;
+    s.clock.advance(100);
     for (i, name) in ["alpha", "bravo", "charlie"].into_iter().enumerate() {
         let seq = i as u64 * 2 + 1;
         send(&mut ws, event(seq, name, "requested", None)).await;
