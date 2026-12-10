@@ -8,3 +8,7 @@ side and are not used here. Copy them again when the spec's version changes.
 and `ready` with `arena_after` and `arena_changes`), each case copied unchanged, from
 subspace-extensions commit a0d76091045fdec19231ed37a5bf845229f727ca (zone-link 0.6.0 on main). The rest of `arenas.json` and `bots.json` is the zone's side (`answer`), and `arenas.json` is over
 a megabyte, so it is not copied.
+
+`join.json` is subspace-extensions `conformance/vectors/zone-link/join.json` (zone-link 0.7.0: the
+`join_link` cases, a site's link into an arena from `zone_info`'s `play_url`), copied unchanged from
+commit e34914ddd0105dba22eeba4d9d371a0dcbfe0953.

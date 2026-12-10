@@ -226,7 +226,8 @@ pub struct DirectoryEntry {
     pub changed_at: i64,
     /// Players in it, from an answer the site relayed in the last [`PLAYERS_FRESH`] seconds.
     pub players: Option<i64>,
-    /// A link to play there; `null` until zones report a play address.
+    /// A link to play there, from the zone's `play_url` (zone-link 0.7.0), or `null` when the zone
+    /// has given no valid one.
     pub join: Option<String>,
 }
 
@@ -1102,7 +1103,8 @@ impl Link {
     }
 
     /// Keeps what a relayed answer of the zone said of itself, for the public directory: the
-    /// name from `zone_info`, the players of its owned arenas from `list_arenas`. Anything else,
+    /// name and (zone-link 0.7.0) `play_url` from `zone_info`, the players of its owned arenas
+    /// from `list_arenas`. Anything else,
     /// or anything malformed, is left alone. It never fails the answer: storage errors are logged.
     pub fn note_zone_answer(&self, zone_id: &str, op: &str, ok: &Map<String, Value>) {
         let res = match op {
@@ -1123,9 +1125,15 @@ impl Link {
         let name =
             (!name.is_empty() && name.chars().count() <= ZONE_NAME_MAX && proto::is_shown(name))
                 .then_some(name);
+        // Where its players play from a web page: kept only when valid by zone-link 0.7.0's rules,
+        // and cleared when the zone leaves it out or sends one that breaks them.
+        let play_url = ok
+            .get("play_url")
+            .and_then(Value::as_str)
+            .filter(|u| proto::is_play_url(u));
         lock(&self.db).execute(
-            "UPDATE link_zones SET zone_name = ?2 WHERE zone_id = ?1",
-            params![zone_id, name],
+            "UPDATE link_zones SET zone_name = ?2, play_url = ?3 WHERE zone_id = ?1",
+            params![zone_id, name, play_url],
         )?;
         Ok(())
     }
@@ -1182,7 +1190,8 @@ impl Link {
         // Two statements, so that with a cursor the page is a seek on `link_arenas_directory`
         // rather than a scan with a filter that `?3 IS NULL OR ...` would leave.
         const SELECT: &str = "SELECT a.zone_id, z.zone_name, a.name, a.owner, a.pitch,
-                    a.created_at, a.changed_at, CASE WHEN p.seen_at >= ?7 THEN p.players END
+                    a.created_at, a.changed_at, CASE WHEN p.seen_at >= ?7 THEN p.players END,
+                    z.play_url
              FROM link_arenas a
              JOIN link_zones z ON z.zone_id = a.zone_id
              LEFT JOIN link_arena_players p ON p.zone_id = a.zone_id AND p.name = a.name
@@ -1211,18 +1220,22 @@ impl Link {
                     fresh
                 ],
                 |r| {
+                    let arena: String = r.get(2)?;
+                    let play_url: Option<String> = r.get(8)?;
                     Ok(DirectoryEntry {
                         zone: DirectoryZone {
                             id: r.get(0)?,
                             name: r.get(1)?,
                         },
-                        arena: r.get(2)?,
+                        join: play_url
+                            .filter(|u| proto::is_play_url(u))
+                            .map(|u| proto::join_link(&u, &arena)),
+                        arena,
                         owner: r.get(3)?,
                         pitch: r.get(4)?,
                         created_at: r.get(5)?,
                         changed_at: r.get(6)?,
                         players: r.get(7)?,
-                        join: None,
                     })
                 },
             )?
