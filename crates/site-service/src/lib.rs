@@ -648,8 +648,19 @@ async fn admin_page(
         Some(t) => run(&st, move |a| a.account_for_session(&t)).await.ok(),
         None => None,
     };
-    let Some(account) = account.filter(|a| st.0.admins.is_admin(a)) else {
-        tracing::info!(target: "admin", page = %page.chars().take(64).collect::<String>(), "admin page refused: not an admin");
+    // The page comes from the URL, decoded, so it is logged with Debug (quoted, control
+    // characters escaped): a `%0A` in it cannot start a forged log line.
+    let page_log = page.chars().take(64).collect::<String>();
+    let Some(account) = account.as_ref().filter(|a| st.0.admins.is_admin(a)) else {
+        match &account {
+            Some(a) => {
+                tracing::info!(target: "admin", account = a.id, page = ?page_log, "admin page refused: not an admin")
+            }
+            // Anyone can send these, so they stay out of the normal log.
+            None => {
+                tracing::debug!(target: "admin", page = ?page_log, "admin page refused: not signed in")
+            }
+        }
         return not_found().await.into_response();
     };
     let text = match &st.0.admin_pages {
@@ -662,7 +673,7 @@ async fn admin_page(
         }
         None => None,
     };
-    tracing::info!(target: "admin", account = account.id, page = %page.chars().take(64).collect::<String>(), served = text.is_some(), "admin page");
+    tracing::info!(target: "admin", account = account.id, page = ?page_log, served = text.is_some(), "admin page");
     match text {
         Some(t) => (
             [

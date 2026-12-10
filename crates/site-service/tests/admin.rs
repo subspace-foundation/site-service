@@ -1,11 +1,13 @@
 //! The admin role, set in the admin file only, and the admin pages: a signed-in admin gets a
 //! page; anyone else (signed out, a normal account, an admin since removed) gets the same 404 as
-//! a path that does not exist.
+//! a path that does not exist. Admin is by account id: a listed pilot name counts for the
+//! account that held it when the file was read, and for no one else.
 
+use std::io::Write;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Body;
@@ -37,28 +39,31 @@ impl Drop for Dir {
 
 struct Site {
     app: Router,
+    state: AppState,
+    clock: Arc<ManualClock>,
     mail: Arc<MemoryMailer>,
     admins: Arc<Admins>,
     dir: Dir,
 }
 
 impl Site {
-    /// A site whose admin file says `admins`, with the page `running-the-site`.
-    fn new(admins: &str) -> Self {
+    /// A site whose admin file is empty (no account exists yet to name), with the page
+    /// `running-the-site`. Tests make accounts, then [`Site::set`] the file.
+    fn new() -> Self {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("site-admin-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("pages")).expect("dir");
-        std::fs::write(dir.join("admins"), admins).expect("admins");
+        std::fs::write(dir.join("admins"), "# no admins yet\n").expect("admins");
         std::fs::write(dir.join("pages/running-the-site.html"), GUIDE).expect("page");
         let clock = Arc::new(ManualClock::at(1_800_000_000));
         let mail = Arc::new(MemoryMailer::new());
         let accounts = Accounts::in_memory(ORIGIN, clock.clone(), mail.clone()).expect("accounts");
-        let admins = Arc::new(Admins::load(&dir.join("admins")).expect("admin file"));
+        let admins = Arc::new(Admins::load(&dir.join("admins"), &accounts).expect("admin file"));
         let state = AppState::new(
             accounts,
             RateLimiter::new(clock.clone()),
-            clock,
+            clock.clone(),
             ORIGIN,
             true,
             true,
@@ -66,7 +71,9 @@ impl Site {
         .with_admins(admins.clone())
         .with_admin_pages(dir.join("pages"));
         Self {
-            app: router(state),
+            app: router(state.clone()),
+            state,
+            clock,
             mail,
             admins,
             dir: Dir(dir),
@@ -75,6 +82,16 @@ impl Site {
 
     fn set_admins(&self, text: &str) {
         std::fs::write(self.dir.0.join("admins"), text).expect("admins");
+    }
+
+    fn reload(&self) -> Result<usize, String> {
+        self.admins.reload(self.state.accounts())
+    }
+
+    /// Writes the admin file and reloads it, which must succeed.
+    fn set(&self, text: &str) {
+        self.set_admins(text);
+        self.reload().expect("reload");
     }
 
     async fn send(
@@ -176,9 +193,10 @@ impl Site {
 
 #[tokio::test]
 async fn only_a_configured_admin_gets_the_page_everyone_else_a_plain_404() {
-    let s = Site::new("# the site's admins\nVega\n");
+    let s = Site::new();
     let (admin, _) = s.member("Vega", "vega@example.org").await;
     let (normal, _) = s.member("Nova", "nova@example.org").await;
+    s.set("# the site's admins\nVega\n");
 
     let (status, body, headers) = s.page(Some(&admin)).await;
     assert_eq!(status, StatusCode::OK);
@@ -209,25 +227,26 @@ async fn only_a_configured_admin_gets_the_page_everyone_else_a_plain_404() {
 
 #[tokio::test]
 async fn an_admin_may_be_listed_by_account_id_and_names_match_without_case() {
-    let s = Site::new("");
+    let s = Site::new();
     let (by_id, id) = s.member("Orion", "orion@example.org").await;
     let (by_name, _) = s.member("Lyra Star", "lyra@example.org").await;
-    s.set_admins(&format!("{id}\nlyra star\n"));
-    s.admins.reload().expect("reload");
+    // an all-digit line is an account id; any other is a pilot name, in any case
+    s.set(&format!("{id}\nlyra star\n"));
     assert_eq!(s.page(Some(&by_id)).await.0, StatusCode::OK);
     assert_eq!(s.page(Some(&by_name)).await.0, StatusCode::OK);
 }
 
 #[tokio::test]
 async fn a_reload_picks_up_admins_added_and_removed() {
-    let s = Site::new("Vega\n");
+    let s = Site::new();
     let (vega, _) = s.member("Vega", "vega@example.org").await;
     let (nova, _) = s.member("Nova", "nova@example.org").await;
+    s.set("Vega\n");
     assert_eq!(s.page(Some(&nova)).await.0, StatusCode::NOT_FOUND);
     // until the reload, the file's new text changes nothing
     s.set_admins("Nova\n");
     assert_eq!(s.page(Some(&vega)).await.0, StatusCode::OK);
-    assert_eq!(s.admins.reload(), Ok(1));
+    assert_eq!(s.reload(), Ok(1));
     assert_eq!(s.page(Some(&nova)).await.0, StatusCode::OK);
     // the removed admin, still signed in, gets the plain 404
     let (status, body, _) = s.page(Some(&vega)).await;
@@ -238,25 +257,27 @@ async fn a_reload_picks_up_admins_added_and_removed() {
 
 #[tokio::test]
 async fn a_bad_admin_file_is_refused_and_a_reload_keeps_the_last_good_list() {
-    let s = Site::new("Vega\n");
+    let s = Site::new();
     let (vega, _) = s.member("Vega", "vega@example.org").await;
+    s.set("Vega\n");
     s.set_admins("Vega\nnot/a name\n");
-    let e = s.admins.reload().expect_err("refused");
+    let e = s.reload().expect_err("refused");
     assert!(e.contains("line 2"), "{e}");
     assert_eq!(s.page(Some(&vega)).await.0, StatusCode::OK, "unchanged");
     std::fs::remove_file(s.dir.0.join("admins")).expect("rm");
-    assert!(s.admins.reload().is_err());
+    assert!(s.reload().is_err());
     assert_eq!(s.page(Some(&vega)).await.0, StatusCode::OK, "unchanged");
     // and at start a bad file stops the service
     let bad = s.dir.0.join("bad");
     std::fs::write(&bad, "\u{1}\n").expect("bad");
-    assert!(Admins::load(&bad).is_err());
+    assert!(Admins::load(&bad, s.state.accounts()).is_err());
 }
 
 #[tokio::test]
 async fn an_admin_gets_404_for_a_page_that_is_not_there() {
-    let s = Site::new("Vega\n");
+    let s = Site::new();
     let (vega, _) = s.member("Vega", "vega@example.org").await;
+    s.set("Vega\n");
     for path in [
         "/api/admin/pages/no-such-page",
         "/api/admin/pages/..%2Fadmins",
@@ -273,16 +294,18 @@ async fn a_site_without_an_admin_file_has_no_admins() {
     let clock = Arc::new(ManualClock::at(1_800_000_000));
     let mail = Arc::new(MemoryMailer::new());
     let accounts = Accounts::in_memory(ORIGIN, clock.clone(), mail.clone()).expect("accounts");
-    let app = router(AppState::new(
+    let state = AppState::new(
         accounts,
         RateLimiter::new(clock.clone()),
-        clock,
+        clock.clone(),
         ORIGIN,
         true,
         true,
-    ));
+    );
     let s = Site {
-        app,
+        app: router(state.clone()),
+        state,
+        clock,
         mail,
         admins: Arc::new(Admins::none()),
         dir: Dir(std::env::temp_dir().join("site-admin-none-unused")),
@@ -290,4 +313,116 @@ async fn a_site_without_an_admin_file_has_no_admins() {
     let (session, _) = s.member("Vega", "vega@example.org").await;
     assert_eq!(s.is_admin(&session).await, false);
     assert_eq!(s.page(Some(&session)).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_listed_name_nobody_holds_is_refused_and_signing_it_up_makes_no_admin() {
+    let s = Site::new();
+    let (vega, _) = s.member("Vega", "vega@example.org").await;
+    s.set("Vega\n");
+    s.set_admins("Vega\nGhost\n");
+    let e = s.reload().expect_err("an unheld name is refused");
+    assert!(e.contains("line 2") && e.contains("Ghost"), "{e}");
+    // whoever signs the name up afterwards is not an admin: the list was kept as it was
+    let (ghost, _) = s.member("Ghost", "ghost@example.org").await;
+    assert_eq!(s.page(Some(&ghost)).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(s.is_admin(&ghost).await, false);
+    assert_eq!(s.page(Some(&vega)).await.0, StatusCode::OK);
+    // and at start such a file stops the service
+    let bad = s.dir.0.join("unheld");
+    std::fs::write(&bad, "Nobody Here\n").expect("file");
+    let e = Admins::load(&bad, s.state.accounts()).expect_err("refused");
+    assert!(e.contains("no account holds"), "{e}");
+}
+
+#[tokio::test]
+async fn a_name_released_and_taken_by_another_account_makes_no_one_else_admin() {
+    let s = Site::new();
+    let (vega, vega_id) = s.member("Vega", "vega@example.org").await;
+    s.set("Vega\n");
+    // Vega takes a new name and lets "Vega" go
+    let (st, b, ..) = s
+        .send(
+            Method::POST,
+            "/api/me/names",
+            Some(json!({"name": "Altair"})),
+            Some(&vega),
+        )
+        .await;
+    assert!(st.is_success(), "{b}");
+    let (st, b, ..) = s
+        .send(Method::DELETE, "/api/me/names/Vega", None, Some(&vega))
+        .await;
+    assert!(st.is_success(), "{b}");
+    // past the 30-day hold, another account takes the name
+    s.clock.advance(31 * 24 * 3600);
+    // (signing in again, in case the old session ran out over the 31 days)
+    let (st, b, _, cookie) = s
+        .send(
+            Method::POST,
+            "/api/sessions",
+            Some(json!({"login": "Altair", "password": PW})),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let vega = cookie.expect("session");
+    let (thief, thief_id) = s.member("Vega", "thief@example.org").await;
+    assert_ne!(thief_id, vega_id);
+    // the account the name resolved to stays the admin; the new holder is not one
+    assert_eq!(s.page(Some(&vega)).await.0, StatusCode::OK);
+    assert_eq!(s.is_admin(&vega).await, true);
+    let (status, body, _) = s.page(Some(&thief)).await;
+    assert_eq!((status, body), s.missing(Some(&thief)).await);
+    assert_eq!(s.is_admin(&thief).await, false);
+}
+
+/// Log lines written while `f` runs, at debug and up.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Captured {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log").extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_page_name_cannot_forge_a_log_line_and_signed_out_tries_log_at_debug() {
+    let s = Site::new();
+    let (nova, _) = s.member("Nova", "nova@example.org").await;
+    let log = Captured::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let path =
+        "/api/admin/pages/x%0A2030-01-01T00:00:00Z%20INFO%20admin:%20admin%20page%20served=true";
+    {
+        let _g = tracing::subscriber::set_default(subscriber);
+        s.send(Method::GET, path, None, Some(&nova)).await;
+        s.send(Method::GET, path, None, None).await;
+    }
+    let text = String::from_utf8(log.0.lock().expect("log").clone()).expect("utf-8");
+    let lines: Vec<&str> = text.lines().filter(|l| l.contains("admin")).collect();
+    assert_eq!(lines.len(), 2, "one line per request, none forged:\n{text}");
+    for l in &lines {
+        assert!(l.contains(r"x\n2030"), "the newline is escaped: {l}");
+    }
+    assert!(
+        lines[0].contains(" INFO ") && lines[0].contains("not an admin"),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains(" DEBUG ") && lines[1].contains("not signed in"),
+        "{}",
+        lines[1]
+    );
 }

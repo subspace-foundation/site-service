@@ -59,7 +59,7 @@ SITE_TRUST_PROXY=1                 # the proxy below is on the same host and set
 | `SITE_COOKIE_SECURE` | `1` | `0` only for plain-HTTP local development. |
 | `SITE_LINK_KEY` | (off) | 64 hex digits (`openssl rand -hex 32`) sealing zone-link secrets in the database. Turns on `/link/v1` and the zone routes. Needs `SITE_DATABASE` to be a file. Keep it out of backups of the database; losing it unlinks every zone (each must be linked again). |
 | `SITE_FEATURES` | (off) | Path to the Hub's built `features.json`, the feature catalogue. The only bundles the site relays feature installs and updates for, and what `/api/me/zones/{zone_id}/catalogue` lists. Read again when the file changes. |
-| `SITE_ADMINS` | (off: no admins) | Path to the admin file: one account id or pilot name per line (names match regardless of case), blank lines and `#` comments skipped. Read at start, where a file that can't be read or has a bad line stops the service, and on `systemctl kill -s HUP site-service`, where a bad file is logged and the old list kept. The only way to make or remove an admin. |
+| `SITE_ADMINS` | (off: no admins) | Path to the admin file: one entry per line, blank lines and `#` comments skipped. A line of digits only is an account id; any other line is a pilot name (any case), which is looked up when the file is read and stands for the account holding it then. Admin is by account id only, so a name later released or signed up by someone else makes no one else an admin; a name no account holds is a bad line. The file is read at start, where a file that can't be read or has a bad line stops the service, and on `systemctl kill -s HUP site-service`, where a bad file is logged and the old list kept. The only way to make or remove an admin: see "Changing the admins" below. |
 | `SITE_ADMIN_PAGES` | (off) | Folder of admin pages, `<page>.html`, served by `/api/admin/pages/{page}` to admins only. Read on each request. Keep it outside the public site's folder: these pages are never part of the static build. |
 | `SITE_BILLER_LISTEN` | (off) | UDP `address:port` for the central biller, for example `0.0.0.0:1850`. Needs `SITE_DATABASE` to be a file. See "The central biller". |
 | `RUST_LOG` | `info` | Log filter. |
@@ -205,7 +205,27 @@ The biller keeps its rows (play time, banners, squads, scores, zone passwords) i
    (its log says so, and an older binary refuses a newer schema), also stop the service and put the
    backup from step 1 back. Anything written since is lost.
 
+## Changing the admins
+
+Write the new list to a file beside the admin file, move it into place in one step, then tell
+the service to read it:
+
+```sh
+sudo install -m 640 -o root -g site-service admins.new /etc/site-service.admins.new
+sudo mv /etc/site-service.admins.new /etc/site-service.admins
+sudo systemctl kill -s HUP site-service
+journalctl -u site-service -n 5    # "admins loaded", with the account ids now admins
+```
+
+`mv` replaces the file whole, so the service never reads a half-written one. Use the paths your
+`SITE_ADMINS` names. Check the log: each listed name is shown with the account id it stands for.
+If the file has a bad line, or names a pilot nobody holds, the log says which line, and the old
+list stays in force until a good file is read. Prefer account ids for anyone who changes names
+often; a name is looked up again only when the file is next read.
+
 ## Logs
 
 `journalctl -u site-service`. Logs never contain passwords, tokens or email bodies. The `admin`
-target logs the admin list each time it is read and every admin page request.
+target logs the admin list each time it is read and each admin page request by a signed-in
+account; requests from signed-out visitors are logged only at `debug`. Page names from the URL
+are logged quoted, with control characters escaped.

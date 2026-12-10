@@ -110,15 +110,18 @@ guesses stop only the stranger's address, and nobody can lock a pilot out by fai
 ## Admins
 
 Who is an admin is set only in the service's admin file (`SITE_ADMINS`, see the runbook), read at
-start and on `SIGHUP`. Nothing in the API grants, revokes or lists admins. `GET /api/me` says
+start and on `SIGHUP`. Admin is by account id: a pilot name in the file stands for the account
+that held it when the file was read, never whoever holds it later. Nothing in the API grants, revokes or lists admins. `GET /api/me` says
 whether the signed-in account is one (`"admin": true`).
 
 | Method and path | Body | Answer |
 |---|---|---|
 | `GET /api/admin/pages/{page}` | | `200`, `text/html`: the admin page `page` (1 to 64 of `a`-`z`, `0`-`9`, `-`), to a signed-in admin. To anyone else, signed in or not, and for a page that is not there, the same `404 not_found` as any path that does not exist, so the answer never says whether a page exists |
 
-Each admin page request is logged under the `admin` target with the account id (when signed
-in) and the page, and the admin list is logged each time it is read.
+Each admin page request by a signed-in account is logged under the `admin` target with the
+account id and the page (quoted, control characters escaped); signed-out requests only at
+`debug`. The admin list, with the account id each name resolved to, is logged each time it is
+read.
 
 ## The zone link
 
