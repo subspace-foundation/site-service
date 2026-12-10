@@ -1,17 +1,19 @@
-//! The site end of the zone link (spec `zone-link` 0.2.1; `docs/design/zone-link.md`).
+//! The site end of the zone link (spec `zone-link` 0.3.0; `docs/design/zone-link.md`).
 //!
 //! Zones dial in over a WebSocket and keep it open. A signed-in account gets a **claim code** to
 //! link a zone (it then owns that zone on the site) or a **bind code** to bind one of its players
 //! in an already linked zone. The site then relays requests from its pages down the zone's
 //! connection, on behalf of one of the account's bindings: the read ops, and the feature ops
-//! (install, update, configure, remove), whose `progress` it passes on. The zone checks each one
-//! against its own staff groups, and decides.
+//! (install, update, configure, remove), whose `progress` it passes on, and the arena ops (ask for
+//! an arena, and staff's decisions). The zone checks each one against its own staff groups and
+//! records, and decides. The site keeps each zone's public arena log as the zone sends it
+//! (`arena_event`), for the public arena list and log pages.
 //!
 //! This crate knows nothing of HTTP. A web server hands each WebSocket to [`Link::session`] and
 //! pumps text frames between the socket and the [`ZoneSession`]; the account pages call
 //! [`Link::new_code`], [`Link::zones`], [`Link::request`] and friends.
 //!
-//! The link's tables live in the site's database (schema 3 of `site-accounts`). Zone secrets are
+//! The link's tables live in the site's database (schemas 3 and 5 of `site-accounts`). Zone secrets are
 //! stored sealed with a key from the environment ([`LinkKey`]).
 
 pub mod proto;
@@ -30,7 +32,7 @@ use sha2::{Digest, Sha256};
 use site_accounts::Clock;
 use tokio::sync::{mpsc, oneshot};
 
-pub use proto::{ErrorObj, Frame, Software};
+pub use proto::{ArenaEvent, ErrorObj, Frame, Software};
 pub use seal::LinkKey;
 
 /// How long a claim or bind code works, in seconds (the spec's limit is 10 minutes).
@@ -75,6 +77,35 @@ pub const FEATURE_OPS: &[&str] = &[
     "remove_feature",
     "feature_log",
 ];
+/// The arena operations of zone-link 0.3.0 (scope `arenas`) that the site relays. Any bound player
+/// may use the first four; the zone allows the rest only to staff whose global group has
+/// `zonelink_arenas` (and `revive_arena` to an archived arena's owner).
+pub const ARENA_OPS: &[&str] = &[
+    "request_arena",
+    "arena_status",
+    "list_my_arenas",
+    "arena_log",
+    "approve_arena",
+    "decline_arena",
+    "suspend_arena",
+    "archive_arena",
+    "revive_arena",
+    "transfer_arena",
+];
+/// The arena ops that change a zone's records: `request_arena` and the staff ops.
+pub fn changes_arenas(op: &str) -> bool {
+    ARENA_OPS.contains(&op) && !matches!(op, "arena_status" | "list_my_arenas" | "arena_log")
+}
+/// Events of one zone's arena log the site keeps; older ones are pruned.
+pub const ARENA_EVENTS_KEPT: i64 = 2000;
+/// Owned arenas of one zone the site keeps; past this, those changed longest ago go first,
+/// active arenas last.
+pub const ARENAS_KEPT: i64 = 1000;
+/// The most events one read of the public arena log gives (the zone's own `arena_log` limit).
+pub const ARENA_LOG_PAGE: i64 = 200;
+/// The most arena records the site reads from one relayed answer.
+const RECORDS_NOTED: usize = 64;
+
 /// How long the site waits for a feature op that fetches a bundle (`check_feature`,
 /// `install_feature`, `update_feature`): the zone may take 60 seconds to fetch, then checks it,
 /// loads it in a throwaway host and waits up to 10 seconds per start.
@@ -97,8 +128,23 @@ pub fn timeout_for(op: &str) -> Duration {
     match op {
         "check_feature" | "install_feature" | "update_feature" => FETCHING_TIMEOUT,
         "configure_feature" | "remove_feature" => CHANGE_TIMEOUT,
+        // The zone carries out arena changes one at a time, so one may wait its turn.
+        op if changes_arenas(op) => CHANGE_TIMEOUT,
         _ => REQUEST_TIMEOUT,
     }
+}
+
+/// An active owned arena, as the public arena list shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PublicArena {
+    /// The arena's name.
+    pub name: String,
+    /// Its owner's player name, in lower case.
+    pub owner: String,
+    /// The owner's one-line description, when the site has seen it (events do not carry it).
+    pub pitch: Option<String>,
+    /// When it was created, in seconds since 1970-01-01 UTC, when the site has its event.
+    pub created: Option<i64>,
 }
 
 /// Something the link could not do.
@@ -432,8 +478,8 @@ impl Link {
 
     /// Sends a request to a zone, as one of the account's bindings there (`binding`, or the
     /// first one), without waiting: the [`Call`] gives its progress, and [`Link::answer`] its
-    /// answer. Only [`READ_OPS`] and [`FEATURE_OPS`] are relayed; what the request may do is the
-    /// zone's to decide.
+    /// answer. Only [`READ_OPS`], [`FEATURE_OPS`] and [`ARENA_OPS`] are relayed; what the request
+    /// may do is the zone's to decide.
     pub fn send(
         &self,
         account_id: i64,
@@ -442,7 +488,7 @@ impl Link {
         op: &str,
         args: Map<String, Value>,
     ) -> Result<Call, LinkError> {
-        if !READ_OPS.contains(&op) && !FEATURE_OPS.contains(&op) {
+        if !READ_OPS.contains(&op) && !FEATURE_OPS.contains(&op) && !ARENA_OPS.contains(&op) {
             return Err(LinkError::UnknownOp);
         }
         let binding: Option<String> = lock(&self.db)
@@ -598,6 +644,182 @@ impl Link {
             },
             rx,
         ))
+    }
+
+    // --- arenas (zone-link 0.3.0) --------------------------------------------------------------
+
+    /// Keeps one event of a zone's arena log, and what it says of the arena. An event the site
+    /// already has (by `seq`) changes nothing. Then prunes the zone's oldest events and arenas
+    /// past [`ARENA_EVENTS_KEPT`] and [`ARENAS_KEPT`].
+    pub fn record_arena_event(&self, zone_id: &str, e: &ArenaEvent) -> rusqlite::Result<()> {
+        let now = self.clock.now();
+        let (Ok(seq), Ok(at)) = (i64::try_from(e.seq), i64::try_from(e.at)) else {
+            return Ok(()); // beyond what SQLite keeps; no zone gets there
+        };
+        let mut db = lock(&self.db);
+        let tx = db.transaction()?;
+        let added = tx.execute(
+            "INSERT OR IGNORE INTO link_arena_events
+                (zone_id, seq, at, arena, kind, owner, by_name, reason, received_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+             WHERE EXISTS (SELECT 1 FROM link_zones WHERE zone_id = ?1)",
+            params![
+                zone_id, seq, at, e.arena, e.kind, e.owner, e.by, e.reason, now
+            ],
+        )?;
+        if added == 1 {
+            // The state each kind leaves the record in (spec "States"); `transferred` keeps it.
+            let state = match e.kind.as_str() {
+                "requested" => Some("requested"),
+                "approved" | "created" | "revived" => Some("active"),
+                "declined" => Some("declined"),
+                "suspended" => Some("suspended"),
+                "archived" => Some("archived"),
+                _ => None,
+            };
+            // An arena first heard of through `transferred` (the site missed its earlier events)
+            // is kept as `unknown` and listed nowhere until a later event says its state.
+            tx.execute(
+                "INSERT INTO link_arenas (zone_id, name, owner, state, pitch, created_at, changed_at)
+                 VALUES (?1, ?2, ?3, coalesce(?4, 'unknown'), NULL,
+                         CASE WHEN ?5 = 'created' THEN ?6 END, ?6)
+                 ON CONFLICT (zone_id, name) DO UPDATE SET
+                    owner = excluded.owner,
+                    state = coalesce(?4, link_arenas.state),
+                    -- A declined record frees its name: a new request is a new arena.
+                    pitch = CASE WHEN ?5 = 'requested' AND link_arenas.state = 'declined'
+                                 THEN NULL ELSE link_arenas.pitch END,
+                    created_at = CASE WHEN ?5 = 'created' THEN ?6
+                                      WHEN ?5 = 'requested' THEN NULL
+                                      ELSE link_arenas.created_at END,
+                    changed_at = ?6",
+                params![zone_id, e.arena, e.owner, state, e.kind, at],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM link_arena_events WHERE zone_id = ?1 AND seq <=
+                (SELECT seq FROM link_arena_events WHERE zone_id = ?1
+                 ORDER BY seq DESC LIMIT 1 OFFSET ?2)",
+            params![zone_id, ARENA_EVENTS_KEPT],
+        )?;
+        tx.execute(
+            "DELETE FROM link_arenas WHERE zone_id = ?1 AND name IN
+                (SELECT name FROM link_arenas WHERE zone_id = ?1
+                 ORDER BY state = 'active' DESC, changed_at DESC, name LIMIT -1 OFFSET ?2)",
+            params![zone_id, ARENAS_KEPT],
+        )?;
+        tx.commit()
+    }
+
+    /// Keeps the pitch of each arena record in a relayed arena op's answer (`arena`, or the list
+    /// `arenas`), which events do not carry. A record the site has no event of yet is added with
+    /// the record's state. Records that are not well formed are skipped.
+    pub fn note_arena_records(&self, zone_id: &str, answer: &Map<String, Value>) {
+        let one = answer.get("arena").into_iter();
+        let many = answer
+            .get("arenas")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten();
+        let now = self.clock.now();
+        let db = lock(&self.db);
+        for r in one.chain(many).take(RECORDS_NOTED) {
+            let Some(r) = r.as_object() else { continue };
+            let text = |k: &str| r.get(k).and_then(Value::as_str);
+            let (Some(name), Some(owner), Some(state), Some(pitch)) =
+                (text("name"), text("owner"), text("state"), text("pitch"))
+            else {
+                continue;
+            };
+            if !proto::is_requestable_name(name)
+                || !proto::is_name(owner)
+                || !["requested", "active", "declined", "suspended", "archived"].contains(&state)
+                || !(1..=120).contains(&pitch.chars().count())
+                || pitch.chars().any(char::is_control)
+            {
+                continue;
+            }
+            let r = db.execute(
+                "INSERT INTO link_arenas (zone_id, name, owner, state, pitch, created_at, changed_at)
+                 SELECT ?1, ?2, ?3, ?4, ?5, NULL, ?6
+                 WHERE EXISTS (SELECT 1 FROM link_zones WHERE zone_id = ?1)
+                 ON CONFLICT (zone_id, name) DO UPDATE SET pitch = excluded.pitch",
+                params![zone_id, name, owner.to_ascii_lowercase(), state, pitch, now],
+            );
+            if let Err(e) = r {
+                tracing::warn!(target: "link", "storage: {e}");
+            }
+        }
+    }
+
+    /// Whether `zone_id` is a linked zone.
+    pub fn is_linked(&self, zone_id: &str) -> Result<bool, LinkError> {
+        Ok(lock(&self.db)
+            .query_row(
+                "SELECT 1 FROM link_zones WHERE zone_id = ?1",
+                params![zone_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// A linked zone's active owned arenas, by name; `None` for a zone that is not linked.
+    pub fn public_arenas(&self, zone_id: &str) -> Result<Option<Vec<PublicArena>>, LinkError> {
+        if !self.is_linked(zone_id)? {
+            return Ok(None);
+        }
+        let db = lock(&self.db);
+        let mut q = db.prepare(
+            "SELECT name, owner, pitch, created_at FROM link_arenas
+             WHERE zone_id = ?1 AND state = 'active' ORDER BY name",
+        )?;
+        let rows = q
+            .query_map(params![zone_id], |r| {
+                Ok(PublicArena {
+                    name: r.get(0)?,
+                    owner: r.get(1)?,
+                    pitch: r.get(2)?,
+                    created: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(rows))
+    }
+
+    /// A linked zone's arena log as the site has it: the events with `seq` above `after` (of
+    /// `arena` only, if given), oldest first, at most [`ARENA_LOG_PAGE`]; `None` for a zone that
+    /// is not linked.
+    pub fn public_arena_log(
+        &self,
+        zone_id: &str,
+        arena: Option<&str>,
+        after: u64,
+    ) -> Result<Option<Vec<ArenaEvent>>, LinkError> {
+        if !self.is_linked(zone_id)? {
+            return Ok(None);
+        }
+        let after = i64::try_from(after).unwrap_or(i64::MAX);
+        let db = lock(&self.db);
+        let mut q = db.prepare(
+            "SELECT seq, at, arena, kind, owner, by_name, reason FROM link_arena_events
+             WHERE zone_id = ?1 AND seq > ?2 AND (?3 IS NULL OR arena = ?3)
+             ORDER BY seq LIMIT ?4",
+        )?;
+        let rows = q
+            .query_map(params![zone_id, after, arena, ARENA_LOG_PAGE], |r| {
+                Ok(ArenaEvent {
+                    seq: r.get::<_, i64>(0)?.unsigned_abs(),
+                    at: r.get::<_, i64>(1)?.unsigned_abs(),
+                    arena: r.get(2)?,
+                    kind: r.get(3)?,
+                    owner: r.get(4)?,
+                    by: r.get(5)?,
+                    reason: r.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(rows))
     }
 
     /// Removes link codes that have expired; how many.
@@ -1044,6 +1266,15 @@ impl ZoneSession {
                         (None, None) => Err(ErrorObj::new("internal", "")),
                     });
                     // `w.progress` drops here: the stages end with the answer.
+                }
+                true
+            }
+            Frame::ArenaEvent { event } => {
+                // The frame parser checked every member.
+                if let Some(e) = proto::arena_event(&event)
+                    && let Err(err) = self.link.record_arena_event(zone_id, &e)
+                {
+                    tracing::warn!(target: "link", "storage: {err}");
                 }
                 true
             }

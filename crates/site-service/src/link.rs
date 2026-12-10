@@ -79,6 +79,9 @@ impl From<LinkError> for ApiError {
                     "too_large" => StatusCode::PAYLOAD_TOO_LARGE,
                     "not_installed" | "already_installed" | "not_newer" | "not_placed"
                     | "in_use" | "blocked" => StatusCode::CONFLICT,
+                    // The arena ops' refusals (zone-link 0.3.0): the zone's records or policy.
+                    "name_refused" | "name_taken" | "limit_reached" | "wrong_state"
+                    | "unknown_player" | "occupied" => StatusCode::CONFLICT,
                     "source_denied" | "hash_mismatch" | "signature_rejected" | "invalid_bundle"
                     | "bundle_mismatch" | "unmet" | "bad_settings" => {
                         StatusCode::UNPROCESSABLE_ENTITY
@@ -106,6 +109,8 @@ const DETAIL_MEMBERS: &[&str] = &[
     "unmet",
     "settings",
     "by",
+    // `limit_reached` says which limit: "per_player" or "per_day".
+    "limit",
 ];
 /// The most of a zone's error detail the site passes on, serialized.
 pub(crate) const DETAIL_MAX: usize = 4096;
@@ -410,7 +415,8 @@ pub(crate) async fn op(
     let acct = session_account(&st, &headers).await?;
     let fetching = FETCHING_OPS.contains(&b.op.as_str());
     let changes = site_link::changes_features(&b.op, &b.args);
-    if fetching || changes {
+    let arena_change = site_link::changes_arenas(&b.op);
+    if fetching || changes || arena_change {
         // A change of features comes only from the site's own pages: the general check lets a
         // request without an Origin through, this one does not.
         if headers.get(header::ORIGIN).is_none() {
@@ -435,13 +441,39 @@ pub(crate) async fn op(
                 (Scope::FeatureOps, &zone_key),
             ],
         )?;
+    } else if b.op == "request_arena" {
+        take_all(
+            &st,
+            &[
+                (Scope::ZoneRequests, &acct_key),
+                (Scope::ArenaRequests, &acct_key),
+            ],
+        )?;
+    } else if arena_change {
+        take_all(
+            &st,
+            &[
+                (Scope::ZoneRequests, &acct_key),
+                (Scope::ArenaOps, &zone_key),
+            ],
+        )?;
     } else {
         take_all(&st, &[(Scope::ZoneRequests, &acct_key)])?;
     }
+    let arena_op = site_link::ARENA_OPS.contains(&b.op.as_str());
     let events = STAGED_OPS.contains(&b.op.as_str()) && wants_events(&headers);
     let call = link.send(acct.id, &zone_id, b.binding.as_deref(), &b.op, b.args)?;
     if !events {
         let ok = link.answer(call).await.map_err(ApiError::from)?;
+        if arena_op {
+            // Events do not carry an arena's pitch; the records in the answer do.
+            let (l, z, o) = (link.clone(), zone_id.clone(), ok.clone());
+            blocking(move || {
+                l.note_arena_records(&z, &o);
+                Ok(())
+            })
+            .await?;
+        }
         return Ok(Json(json!({ "ok": ok })).into_response());
     }
     // The zone has the request; its stages and answer go to the page as they come. The op goes
@@ -627,4 +659,73 @@ async fn blocking<T: Send + 'static>(
             ApiError::internal()
         })?
         .map_err(ApiError::from)
+}
+
+// ---- public arena pages (zone-link 0.3.0) ------------------------------------------------------
+
+fn no_such_zone() -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "There is no linked zone with that id.",
+    )
+}
+
+/// `GET /api/zones/{zone_id}/arenas`: a linked zone's active owned arenas, from the events it
+/// sent. Public: names, owners, pitches and when each was made, nothing about accounts.
+pub(crate) async fn public_arenas(
+    State(st): State<AppState>,
+    ip: ClientIp,
+    Path(zone_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    take_all(&st, &[(Scope::PublicArenas, &ip.key())])?;
+    let link = link(&st)?;
+    if !proto::is_identifier(&zone_id) {
+        return Err(no_such_zone());
+    }
+    let list = blocking(move || link.public_arenas(&zone_id))
+        .await?
+        .ok_or_else(no_such_zone)?;
+    Ok(Json(json!({ "arenas": list })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ArenaLogQuery {
+    #[serde(default)]
+    after: Option<u64>,
+    #[serde(default)]
+    arena: Option<String>,
+}
+
+/// `GET /api/zones/{zone_id}/arena-log[?after=&arena=]`: a linked zone's public arena log as the
+/// site has it, oldest first, 200 at most. Each event has only what the zone's log has: names,
+/// kinds, times and public reasons.
+pub(crate) async fn public_arena_log(
+    State(st): State<AppState>,
+    ip: ClientIp,
+    Path(zone_id): Path<String>,
+    query: Result<axum::extract::Query<ArenaLogQuery>, axum::extract::rejection::QueryRejection>,
+) -> ApiResult<Json<Value>> {
+    take_all(&st, &[(Scope::PublicArenas, &ip.key())])?;
+    let axum::extract::Query(q) = query.map_err(|e| ApiError::bad_request_text(&e.body_text()))?;
+    let link = link(&st)?;
+    if !proto::is_identifier(&zone_id) {
+        return Err(no_such_zone());
+    }
+    let arena = match q.arena {
+        Some(a) => {
+            let a = a.to_ascii_lowercase();
+            if !proto::is_requestable_name(&a) {
+                return Err(ApiError::bad_request_text("That is not an arena name."));
+            }
+            Some(a)
+        }
+        None => None,
+    };
+    let after = q.after.unwrap_or(0);
+    let events = blocking(move || link.public_arena_log(&zone_id, arena.as_deref(), after))
+        .await?
+        .ok_or_else(no_such_zone)?;
+    Ok(Json(json!({ "events": events })))
 }

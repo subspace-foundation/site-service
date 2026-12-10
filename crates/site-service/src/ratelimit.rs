@@ -46,6 +46,14 @@ pub enum Scope {
     FeatureOps,
     /// Zone connections opened from one client address.
     LinkIp,
+    /// `request_arena` relayed for one signed-in account, in any zone. The zone's policy is the
+    /// real limit; this keeps one account from spending a zone's daily requests through the site.
+    ArenaRequests,
+    /// Arena staff ops (approve, decline, suspend, archive, revive, transfer) relayed for one
+    /// account in one zone.
+    ArenaOps,
+    /// Reads of the public arena list and log from one client address.
+    PublicArenas,
 }
 
 /// A limit: `burst` actions at once, refilled evenly over `per_secs`.
@@ -73,6 +81,9 @@ impl Scope {
             Scope::ZoneRequests => l(120, 600),
             Scope::FeatureOps => l(20, 3600),
             Scope::LinkIp => l(30, 600),
+            Scope::ArenaRequests => l(3, 86_400),
+            Scope::ArenaOps => l(60, 3600),
+            Scope::PublicArenas => l(60, 60),
         }
     }
 }

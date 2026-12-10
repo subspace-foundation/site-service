@@ -9,6 +9,7 @@ fn load(name: &str) -> Vec<Value> {
         "frames" => include_str!("vectors/frames.json"),
         "codes" => include_str!("vectors/codes.json"),
         "zone_facts" => include_str!("vectors/zone_facts.json"),
+        "arena_frames" => include_str!("vectors/arena_frames.json"),
         _ => include_str!("vectors/proof.json"),
     };
     let v: Value = serde_json::from_str(text).expect("json");
@@ -37,6 +38,23 @@ fn check(c: &Value, got: Result<Value, &str>) {
 fn parse_frame_vectors() {
     let cases = load("frames");
     assert_eq!(cases.len(), 45);
+    for c in &cases {
+        let i = &c["input"];
+        let max = i["max_bytes"]
+            .as_u64()
+            .map_or(proto::MAX_FRAME, |n| n as usize);
+        let got = proto::parse_frame(i["text"].as_str().expect("text"), max)
+            .map(|f| serde_json::to_value(f).expect("value"))
+            .map_err(proto::FrameError::code);
+        check(c, got);
+    }
+}
+
+#[test]
+fn arena_event_frame_vectors() {
+    // zone-link 0.3.0's arena_event frame (arenas.json's parse_frame cases).
+    let cases = load("arena_frames");
+    assert_eq!(cases.len(), 18);
     for c in &cases {
         let i = &c["input"];
         let max = i["max_bytes"]

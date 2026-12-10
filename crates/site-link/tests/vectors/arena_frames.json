@@ -1,0 +1,293 @@
+{
+  "spec": "zone-link",
+  "spec_version": "0.3.0",
+  "description": "Arena ownership: requests, names, limits, staff decisions, the public log, the arena_event frame, and owners' feature rights under OwnerMay listed. (Only its parse_frame cases, the site side, copied unchanged from arenas.json.)",
+  "cases": [
+    {
+      "id": "frame-event",
+      "description": "A full arena_event parses.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "arena_event",
+          "event": {
+            "seq": 15,
+            "at": 1765300000,
+            "arena": "glade",
+            "kind": "declined",
+            "owner": "kite flyer",
+            "by": "zone mod",
+            "reason": "Too close to an existing arena."
+          }
+        }
+      }
+    },
+    {
+      "id": "frame-event-nulls",
+      "description": "by and reason may be null.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"created\", \"owner\": \"kite flyer\", \"by\": null, \"reason\": null}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "arena_event",
+          "event": {
+            "seq": 15,
+            "at": 1765300000,
+            "arena": "glade",
+            "kind": "created",
+            "owner": "kite flyer",
+            "by": null,
+            "reason": null
+          }
+        }
+      }
+    },
+    {
+      "id": "frame-event-no-seq",
+      "description": "An event without seq is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-event-no-at",
+      "description": "An event without at is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-event-no-arena",
+      "description": "An event without arena is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-event-no-kind",
+      "description": "An event without kind is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-event-no-owner",
+      "description": "An event without owner is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-event-no-by",
+      "description": "An event without by is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-event-no-reason",
+      "description": "An event without reason is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-event-kind",
+      "description": "An unknown kind is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"deleted\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-event-seq-zero",
+      "description": "seq 0 is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 0, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-event-at-negative",
+      "description": "A negative at is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": -1, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-event-reason-121",
+      "description": "A 121-character reason is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-event-reason-empty",
+      "description": "An empty reason is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-event-arena-digit",
+      "description": "An arena that is not a requestable name is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade2\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-event-owner-25",
+      "description": "A 25-character owner is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"ooooooooooooooooooooooooo\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-event-owner-upper",
+      "description": "An owner with an upper-case letter is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"Kite Flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-event-owner-null",
+      "description": "owner may not be null.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": null, \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}
