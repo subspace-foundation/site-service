@@ -5,5 +5,5 @@ side and are not used here. Copy them again when the spec's version changes.
 
 `arena_frames.json` holds the `parse_frame` cases of `arenas.json` (zone-link 0.3.0, the
 `arena_event` frame), each case copied unchanged, from subspace-extensions commit
-6904aa4363749894d0d6329546d9732f4ccd3b1e. The rest of `arenas.json` is the zone's side (`answer`) and over a megabyte, so it is
+3e07d73a1ffecb798e2db66926d3ba898dc49781 (zone-link 0.3.0 on main). The rest of `arenas.json` is the zone's side (`answer`) and over a megabyte, so it is
 not copied.
