@@ -1273,3 +1273,190 @@ async fn a_catch_up_that_sends_all_it_may_is_read_on_until_level() {
     settle(&s, &zone_id).await;
     assert_eq!(s.link.last_arena_seq(&zone_id), max + 210);
 }
+
+fn directory(
+    s: &Site,
+    zone: Option<&str>,
+    q: Option<&str>,
+    after: Option<&str>,
+    limit: usize,
+) -> (Vec<String>, Option<String>) {
+    let dq = site_link::DirectoryQuery {
+        zone: zone.map(str::to_owned),
+        q: q.map(str::to_owned),
+        after: after.map(|a| site_link::DirectoryCursor::parse(a).expect("cursor")),
+        limit,
+    };
+    let (list, next) = s.link.directory(&dq).expect("directory");
+    (
+        list.into_iter()
+            .map(|e| format!("{}/{}", e.zone.id, e.arena))
+            .collect(),
+        next,
+    )
+}
+
+/// Two zones: zone 1 has duel-pit (active, at T0+3), racing (only requested), flagwar
+/// (suspended) and ctf (active, at T0+12); zone 2 has maze (active, at T0+8).
+fn directory_site(tag: &str) -> (Site, Zone, String, Zone, String) {
+    let s = site(tag);
+    let nova = s.member("Nova", "nova@example.org");
+    let (mut z1, zone1, _) = s.linked(nova, Some("Nova"));
+    let (mut z2, zone2, _) = s.linked(nova, Some("Nova"));
+    for f in [
+        arena_event(1, "duel-pit", "requested", "nova", None),
+        arena_event(2, "duel-pit", "approved", "nova", None),
+        arena_event(3, "duel-pit", "created", "nova", None),
+        arena_event(4, "racing", "requested", "orion", None),
+        arena_event(5, "flagwar", "requested", "lyra", None),
+        arena_event(6, "flagwar", "created", "lyra", None),
+        arena_event(7, "flagwar", "suspended", "lyra", Some("Offensive map.")),
+        arena_event(10, "ctf", "requested", "vega", None),
+        arena_event(12, "ctf", "created", "vega", None),
+    ] {
+        assert!(z1.session.on_text(&f.to_text()));
+    }
+    for f in [
+        arena_event(7, "maze", "requested", "rhea", None),
+        arena_event(8, "maze", "created", "rhea", None),
+    ] {
+        assert!(z2.session.on_text(&f.to_text()));
+    }
+    (s, z1, zone1, z2, zone2)
+}
+
+#[test]
+fn the_directory_lists_only_active_owned_arenas_most_recently_changed_first() {
+    let (s, _z1, zone1, _z2, zone2) = directory_site("directory");
+    let (all, next) = directory(&s, None, None, None, 50);
+    assert_eq!(
+        all,
+        vec![
+            format!("{zone1}/ctf"),
+            format!("{zone2}/maze"),
+            format!("{zone1}/duel-pit")
+        ],
+        "requested and suspended arenas are not listed"
+    );
+    assert_eq!(next, None);
+    assert_eq!(
+        directory(&s, Some(&zone2), None, None, 50).0,
+        vec![format!("{zone2}/maze")]
+    );
+    assert!(
+        directory(&s, Some("no-such-zone"), None, None, 50)
+            .0
+            .is_empty()
+    );
+    let (list, _) = s
+        .link
+        .directory(&site_link::DirectoryQuery {
+            limit: 50,
+            ..Default::default()
+        })
+        .expect("dir");
+    let duel = list
+        .iter()
+        .find(|e| e.arena == "duel-pit")
+        .expect("duel-pit");
+    assert_eq!(
+        (duel.owner.as_str(), duel.created_at, duel.changed_at),
+        ("nova", Some(T0 + 3), T0 + 3)
+    );
+    assert_eq!(
+        (duel.zone.name.clone(), duel.players, duel.join.clone()),
+        (None, None, None),
+        "unknown until a zone says"
+    );
+}
+
+#[test]
+fn the_directory_searches_names_and_pitches_without_regard_to_case() {
+    let (s, _z1, zone1, _z2, zone2) = directory_site("directory-search");
+    // A pitch, as a relayed answer's record gives it.
+    s.link.note_arena_records(
+        &zone2,
+        json!({"arena": {"name": "maze", "owner": "rhea", "state": "active",
+        "template": "default", "pitch": "A Twisty LABYRINTH.", "reason": null}})
+        .as_object()
+        .expect("ok"),
+    );
+    assert_eq!(
+        directory(&s, None, Some("labyrinth"), None, 50).0,
+        vec![format!("{zone2}/maze")]
+    );
+    assert_eq!(
+        directory(&s, None, Some("DUEL"), None, 50).0,
+        vec![format!("{zone1}/duel-pit")]
+    );
+    assert_eq!(
+        directory(&s, None, Some("t"), None, 50).0.len(),
+        3,
+        "ctf, maze's pitch, duel-pit"
+    );
+    assert!(
+        directory(&s, None, Some("flagwar"), None, 50).0.is_empty(),
+        "suspended: never found"
+    );
+    assert!(
+        directory(&s, None, Some("%"), None, 50).0.is_empty(),
+        "no pattern characters"
+    );
+}
+
+#[test]
+fn the_directory_pages_by_cursor_with_no_entry_twice_or_missed() {
+    let (s, _z1, zone1, _z2, zone2) = directory_site("directory-pages");
+    let (p1, next) = directory(&s, None, None, None, 2);
+    assert_eq!(p1, vec![format!("{zone1}/ctf"), format!("{zone2}/maze")]);
+    let next = next.expect("more");
+    assert_eq!(next, format!("{}:{zone2}:maze", T0 + 8));
+    let (p2, end) = directory(&s, None, None, Some(&next), 2);
+    assert_eq!(p2, vec![format!("{zone1}/duel-pit")]);
+    assert_eq!(end, None);
+    let (_, next) = directory(&s, None, None, None, 1);
+    assert!(next.is_some());
+    for bad in ["", "x:z:a", "12:z", "12:bad zone:a", "-1:z:a", "12:z:a:b c"] {
+        assert!(site_link::DirectoryCursor::parse(bad).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn zone_names_and_player_counts_come_from_relayed_answers_and_go_stale() {
+    let (s, _z1, zone1, _z2, _zone2) = directory_site("directory-cache");
+    let info = json!({"name": "  Nova's Zone  ", "players": 9, "scopes": []});
+    s.link
+        .note_zone_answer(&zone1, "zone_info", info.as_object().expect("ok"));
+    let arenas = json!({"arenas": [
+        {"name": "duel-pit", "live": true, "players": 3, "may_edit": false, "map": null},
+        {"name": "public", "live": true, "players": 20, "may_edit": false, "map": null},
+        {"name": "ctf", "live": true, "players": "lots", "may_edit": false, "map": null}
+    ]});
+    s.link
+        .note_zone_answer(&zone1, "list_arenas", arenas.as_object().expect("ok"));
+    let get = |name: &str| {
+        let (list, _) = s
+            .link
+            .directory(&site_link::DirectoryQuery {
+                limit: 50,
+                ..Default::default()
+            })
+            .expect("dir");
+        list.into_iter().find(|e| e.arena == name).expect(name)
+    };
+    let duel = get("duel-pit");
+    assert_eq!(duel.zone.name.as_deref(), Some("Nova's Zone"));
+    assert_eq!(duel.players, Some(3));
+    assert_eq!(get("ctf").players, None, "a malformed count is left out");
+    s.clock.advance(site_link::PLAYERS_FRESH + 1);
+    assert_eq!(get("duel-pit").players, None, "an old count is not shown");
+    // A name that breaks the rules takes the old one away rather than show it.
+    let bad = json!({"name": "x\u{7}y"});
+    s.link
+        .note_zone_answer(&zone1, "zone_info", bad.as_object().expect("ok"));
+    assert_eq!(get("duel-pit").zone.name, None);
+    // Other ops say nothing of the zone.
+    s.link
+        .note_zone_answer(&zone1, "get_settings", info.as_object().expect("ok"));
+    assert_eq!(get("duel-pit").zone.name, None);
+}

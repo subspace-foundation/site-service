@@ -490,6 +490,16 @@ pub(crate) async fn op(
             st.0.limits.give_back(Scope::ArenaRequests, &acct_key);
         }
         let ok = answer.map_err(ApiError::from)?;
+        if matches!(b.op.as_str(), "zone_info" | "list_arenas") {
+            // What the zone said of itself, for the public arena directory, which never asks a
+            // zone anything itself.
+            let (l, z, op, o) = (link.clone(), zone_id.clone(), b.op.clone(), ok.clone());
+            blocking(move || {
+                l.note_zone_answer(&z, &op, &o);
+                Ok(())
+            })
+            .await?;
+        }
         if arena_op && !link.sends_records(&zone_id) {
             // Events from a zone before 0.3.1 do not carry an arena's pitch; the records in the
             // answer do.
@@ -754,4 +764,94 @@ pub(crate) async fn public_arena_log(
         .await?
         .ok_or_else(no_such_zone)?;
     Ok(Json(json!({ "events": events })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DirectoryQuery {
+    #[serde(default)]
+    zone: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    after: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// How long a page of the arena directory may be kept by a browser or cache, in seconds.
+pub const DIRECTORY_MAX_AGE: u32 = 60;
+
+/// `GET /api/arenas[?zone=&q=&after=&limit=]`: the public arena directory, the active owned
+/// arenas of every linked zone, most recently changed first. Public, and only what the zones'
+/// logs and answers made public: never an account, an email or an upload. It never asks a zone
+/// anything; zone names and player counts are what earlier relayed answers said.
+pub(crate) async fn arena_directory(
+    State(st): State<AppState>,
+    ip: ClientIp,
+    headers: HeaderMap,
+    query: Result<axum::extract::Query<DirectoryQuery>, axum::extract::rejection::QueryRejection>,
+) -> ApiResult<Response> {
+    take_all(&st, &[(Scope::PublicArenas, &ip.key())])?;
+    let axum::extract::Query(q) = query.map_err(|e| ApiError::bad_request_text(&e.body_text()))?;
+    let link = link(&st)?;
+    if q.zone.as_deref().is_some_and(|z| !proto::is_identifier(z)) {
+        return Err(ApiError::bad_request_text("That is not a zone id."));
+    }
+    let search = match q.q.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(s) if s.chars().count() > site_link::SEARCH_MAX || s.chars().any(char::is_control) => {
+            return Err(ApiError::bad_request_text(&format!(
+                "A search is at most {} characters, on one line.",
+                site_link::SEARCH_MAX
+            )));
+        }
+        Some(s) => Some(s.to_owned()),
+    };
+    let after = match q.after.as_deref() {
+        None => None,
+        Some(a) => Some(site_link::DirectoryCursor::parse(a).ok_or_else(|| {
+            ApiError::bad_request_text("That is not a page of the arena directory.")
+        })?),
+    };
+    let limit = q.limit.unwrap_or(site_link::DIRECTORY_PAGE);
+    if !(1..=site_link::DIRECTORY_PAGE_MAX).contains(&limit) {
+        return Err(ApiError::bad_request_text(&format!(
+            "The limit is from 1 to {}.",
+            site_link::DIRECTORY_PAGE_MAX
+        )));
+    }
+    let dq = site_link::DirectoryQuery {
+        zone: q.zone,
+        q: search,
+        after,
+        limit,
+    };
+    let (arenas, next) = blocking(move || link.directory(&dq)).await?;
+    let body = json!({ "arenas": arenas, "next": next }).to_string();
+    let etag = {
+        use sha2::{Digest, Sha256};
+        let h = Sha256::digest(body.as_bytes());
+        format!("\"{}\"", proto::hex(&h[..16]))
+    };
+    let cache = format!("public, max-age={DIRECTORY_MAX_AGE}");
+    let fresh = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .map(|t| t.trim().trim_start_matches("W/"))
+                .any(|t| t == etag || t == "*")
+        });
+    let mut res = if fresh {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+    };
+    let h = res.headers_mut();
+    if let (Ok(e), Ok(c)) = (etag.parse(), cache.parse()) {
+        h.insert(header::ETAG, e);
+        h.insert(header::CACHE_CONTROL, c);
+    }
+    Ok(res)
 }

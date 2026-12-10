@@ -24,7 +24,7 @@ use crate::error::Error;
 ///   (`link_arenas`), zone-link 0.3.0. The `site-link` crate reads and writes them.
 /// - 6: what an owner write changed (`link_arena_events.change`, zone-link 0.4.0), and the files
 ///   owners upload for their arenas (`uploads`).
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA_1: &str = "
 CREATE TABLE accounts (
@@ -225,6 +225,22 @@ CREATE TABLE upload_log (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX upload_log_account ON upload_log(account_id, created_at);
+";
+
+/// Schema 7: what zones said of themselves in answers the site relayed, for the public arena
+/// directory, which never asks a zone anything: a zone's name (from `zone_info`), and the players
+/// in its owned arenas (from `list_arenas`) with when that was seen.
+const SCHEMA_7: &str = "
+ALTER TABLE link_zones ADD COLUMN zone_name TEXT;
+
+CREATE TABLE link_arena_players (
+    zone_id TEXT NOT NULL REFERENCES link_zones(zone_id) ON DELETE CASCADE,
+    name    TEXT NOT NULL,
+    players INTEGER NOT NULL,
+    seen_at INTEGER NOT NULL,
+    PRIMARY KEY (zone_id, name)
+);
+CREATE INDEX link_arenas_directory ON link_arenas(state, changed_at);
 ";
 
 /// Schema 4 rebuilds `accounts` (SQLite cannot drop a NOT NULL), keeping every row and id. It
@@ -443,6 +459,12 @@ impl Store {
             let tx = self.db.transaction()?;
             tx.execute_batch(SCHEMA_6)?;
             tx.execute_batch("PRAGMA user_version = 6")?;
+            tx.commit()?;
+        }
+        if version < 7 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_7)?;
+            tx.execute_batch("PRAGMA user_version = 7")?;
             tx.commit()?;
         }
         Ok(())
@@ -968,6 +990,48 @@ mod tests {
     }
 
     #[test]
+    fn schema_7_keeps_owned_arenas_and_adds_what_zones_said() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v6-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v6.db");
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).expect("new"));
+        {
+            // Back to a schema 6 database with an owned arena.
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(
+                "DROP TABLE link_arena_players;
+                 DROP INDEX link_arenas_directory;
+                 ALTER TABLE link_zones DROP COLUMN zone_name;
+                 PRAGMA user_version = 6;
+                 INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
+                 VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
+                 INSERT INTO link_zones (zone_id, owner_id, secret, linked_at)
+                 VALUES ('z1', 1, x'00', 0);
+                 INSERT INTO link_arenas (zone_id, name, owner, state, pitch, created_at, changed_at)
+                 VALUES ('z1', 'duel-pit', 'nova', 'active', 'Duels.', 5, 6);",
+            )
+            .expect("v6 rows");
+        }
+        let s = Store::open(&path).expect("migrate");
+        let (name, zone_name): (String, Option<String>) =
+            s.db.query_row(
+                "SELECT a.name, z.zone_name FROM link_arenas a JOIN link_zones z USING (zone_id)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("arena");
+        assert_eq!((name.as_str(), zone_name), ("duel-pit", None));
+        s.db.execute(
+            "INSERT INTO link_arena_players (zone_id, name, players, seen_at) VALUES ('z1', 'duel-pit', 3, 7)",
+            [],
+        )
+        .expect("players");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn schema_6_keeps_the_arena_log_and_adds_uploads() {
         let dir = std::env::temp_dir().join(format!("site-accounts-v5-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
@@ -987,7 +1051,10 @@ mod tests {
             // Back to a schema 5 database with an event in its log.
             let c = Connection::open(&path).expect("open");
             c.execute_batch(
-                "DROP TABLE uploads;
+                "DROP TABLE link_arena_players;
+                 DROP INDEX link_arenas_directory;
+                 ALTER TABLE link_zones DROP COLUMN zone_name;
+                 DROP TABLE uploads;
                  DROP TABLE upload_log;
                  ALTER TABLE link_arena_events DROP COLUMN change;
                  PRAGMA user_version = 5;

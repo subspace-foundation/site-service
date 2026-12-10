@@ -68,6 +68,7 @@ Times are Unix seconds.
 | `DELETE /api/me/bindings/{binding}` | | `204`; the site stops using this binding |
 | `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`, or the owner writes `set_arena_settings`, `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content` (spec `zone-link` 0.4.0; see [Feature operations](#feature-operations), [Arenas](#arenas) and [Owner writes](#owner-writes)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`, `section`, `key`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
 | `GET /api/me/zones/{zone_id}/catalogue[?binding=]` | | `200 {features: [...], blocked, installed_known}`: the Foundation's feature catalogue, each entry marked for this zone (see [Feature operations](#feature-operations)) |
+| `GET /api/arenas[?zone=&q=&after=&limit=]` | | Public, no session. `200 {arenas: [...], next}`: the [arena directory](#the-arena-directory), active owned arenas of every linked zone, most recently changed first. `400 bad_request` for a bad query |
 | `GET /api/zones/{zone_id}/arenas` | | Public, no session. `200 {arenas: [{name, owner, pitch, created}]}`: the linked zone's active owned arenas, by name (see [Arenas](#arenas)); `404 not_found` for a zone that is not linked |
 | `POST /api/me/uploads?kind=map\|file\|pack` | the file itself as the body | `201 {name, kind, url, size, sha256, created_at, expires_at}`: kept for an owner write to name by `url` and `sha256` (see [Owner uploads](#owner-uploads)). Needs the site's `Origin` and an arena the account owns. `403 not_an_owner`, `413 too_large`, `422 invalid_file` (not a file of that kind), `429 limit_reached` (`error.detail.limit` `"per_day"`), `409 limit_reached` (`"storage"`), `507 limit_reached` (`"site"`); `404 not_found` when the site takes no uploads |
 | `GET /api/me/uploads` | | `200 {uploads: [...], limits: {map, file, pack, per_day, storage, keep_days}}`, newest first |
@@ -113,7 +114,7 @@ Token buckets, per client address (IPv6: per /64) and per target:
 | Arena staff ops relayed | account and zone | 60 an hour |
 | Owner writes relayed | account and zone | 60 an hour |
 | Uploads | account | 10 per 10 minutes (and 30 a day, 40 MiB kept) |
-| Public arena list and log reads | client address | 60 a minute |
+| Public arena directory, list and log reads | client address | 60 a minute, shared |
 
 Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not count against the
 account. A reset asked for by pilot name counts against the name, not the account's address:
@@ -206,6 +207,49 @@ the arena ops as the account's binding, like any op, and keeps the zone's public
   `what`, `settings` (`section`, `key`, `value`), a file's `name`, `size` and `sha256`, or the
   `pack`'s `id`, `version` and `sha256`, text cut to size. Anything else the zone sends with it,
   a URL included, is dropped. The public log shows it as `change`.
+
+### The arena directory
+
+`GET /api/arenas` lists the active owned arenas of every linked zone, from what the site keeps of
+their arena logs. Requested, declined, suspended and archived arenas are never listed. It never asks
+a zone anything: a zone's name and an arena's players are what the zone said in the last answers
+the site relayed for a signed-in page (`zone_info` and `list_arenas`).
+
+| Query | Meaning |
+|---|---|
+| `zone` | Only this zone's arenas (a zone id). |
+| `q` | Only arenas whose name or pitch holds this text, ASCII letters in any case; at most 64 characters, on one line. |
+| `after` | The page after this one: a page's `next`, as given. |
+| `limit` | At most this many, 1 to 100 (default 50). |
+
+Each entry:
+
+```json
+{
+  "zone": {"id": "z1", "name": "Vega Station"},
+  "arena": "duel-pit",
+  "owner": "nova",
+  "pitch": "One on one, warbirds only.",
+  "created_at": 1800000003,
+  "changed_at": 1800000003,
+  "players": 2,
+  "join": null
+}
+```
+
+- `zone.name` is `null` until a relayed `zone_info` gives one (1–64 characters, no control
+  characters).
+- `pitch` and `created_at` are `null` when the site has not seen them.
+- `players` is `null` unless a relayed `list_arenas` counted them in the last 10 minutes.
+- `join` is `null` for now. It will be a link to play there once zones report a play address
+  (subspace-extensions#131).
+
+The order is `changed_at`, newest first, then zone id and arena name, so a page boundary is exact.
+`next` is `null` on the last page. Only the public fields above are listed: no account, email,
+binding or upload URL.
+
+Answers carry `Cache-Control: public, max-age=60` and an `ETag`. An `If-None-Match` that matches
+gets `304`. The directory shares the public arena pages' rate limit.
 
 ## Owner writes
 
