@@ -79,7 +79,9 @@ pub const FEATURE_OPS: &[&str] = &[
 ];
 /// The arena operations of zone-link 0.3.0 (scope `arenas`) that the site relays. Any bound player
 /// may use the first four; the zone allows the rest only to staff whose global group has
-/// `zonelink_arenas` (and `revive_arena` to an archived arena's owner).
+/// `zonelink_arenas` (and `revive_arena` to an archived arena's owner). Since 0.4.0 the owner
+/// writes and `arena_content`, and since 0.6.0 the [`BOT_OPS`], which the zone allows an arena's
+/// owner in their own open arena and staff in any.
 pub const ARENA_OPS: &[&str] = &[
     "request_arena",
     "arena_status",
@@ -97,14 +99,21 @@ pub const ARENA_OPS: &[&str] = &[
     "remove_arena_file",
     "set_arena_pack",
     "arena_content",
+    "list_bots",
+    "set_bots",
 ];
+/// The bot ops of zone-link 0.6.0: an arena's headless bots, read and changed.
+pub const BOT_OPS: &[&str] = &["list_bots", "set_bots"];
 /// The owner writes of zone-link 0.4.0: an arena's owner (or staff) changing the arena itself.
+/// Since 0.6.0 `set_bots` too, which the zone counts towards the same `WritesPerMinute`, so the
+/// site relays it under the same rules.
 pub const OWNER_WRITES: &[&str] = &[
     "set_arena_settings",
     "set_arena_map",
     "add_arena_file",
     "remove_arena_file",
     "set_arena_pack",
+    "set_bots",
 ];
 /// The arena ops that change a zone's records or an owned arena: `request_arena`, the staff ops
 /// and the owner writes.
@@ -112,7 +121,7 @@ pub fn changes_arenas(op: &str) -> bool {
     ARENA_OPS.contains(&op)
         && !matches!(
             op,
-            "arena_status" | "list_my_arenas" | "arena_log" | "arena_content"
+            "arena_status" | "list_my_arenas" | "arena_log" | "arena_content" | "list_bots"
         )
 }
 /// How long the site waits for an owner write that fetches a file: the zone gives the fetch 30

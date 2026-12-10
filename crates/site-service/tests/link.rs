@@ -1163,6 +1163,16 @@ async fn every_arena_op_is_relayed_for_the_account_s_binding() {
             json!({"arena": record("duel-pit", "active"), "map": null, "files": [],
                    "pack": null, "settings": []}),
         ),
+        // The bot ops (zone-link 0.6.0).
+        ("list_bots", json!({"name": "duel-pit"}), bot_list(&[])),
+        (
+            "set_bots",
+            json!({"name": "duel-pit", "changes": [
+                {"do": "add", "bot": "Kestrel", "ship": 1, "behaviour": "patrol", "team": 0,
+                 "priority": 5, "route": [[512, 512], [600, 512]]},
+                {"do": "match", "team": 0, "size": 2}]}),
+            bot_list(&["Kestrel"]),
+        ),
     ];
     assert_eq!(cases.len(), site_link::ARENA_OPS.len());
     for (op, args, result) in cases {
@@ -1532,6 +1542,110 @@ async fn owner_writes_come_only_from_the_site_and_the_zone_s_refusals_reach_the_
     }
 }
 
+/// What `list_bots` (and `set_bots`) answers for duel-pit with these bots, all playing.
+fn bot_list(names: &[&str]) -> Value {
+    let bots: Vec<Value> = names
+        .iter()
+        .map(|n| {
+            json!({"name": n, "ship": 1, "behaviour": "roam", "team": 0, "priority": 5,
+                   "state": "playing", "by": "nova"})
+        })
+        .collect();
+    json!({"arena": "duel-pit", "bots": bots, "matches": [{"team": 0, "size": 2}], "max": 8,
+           "limits": {"arena": 8, "zone": 32, "player": null}, "zone_bots": names.len(),
+           "your_bots": names.len()})
+}
+
+#[tokio::test]
+async fn set_bots_comes_only_from_the_site_and_each_bot_refusal_reaches_the_page() {
+    let s = site("bot-ops", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    let args = json!({"name": "duel-pit", "changes": [{"do": "remove_all"}]});
+
+    // set_bots changes an arena, so it needs the site's Origin; list_bots only reads.
+    let (status, _, body) = s
+        .post_raw(&ops, json!({"op": "set_bots", "args": args}), &[])
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("bad_origin"), "{body}");
+    let quiet =
+        tokio::time::timeout(std::time::Duration::from_millis(200), next_frame(&mut ws)).await;
+    assert!(quiet.is_err(), "nothing was relayed");
+    let list = json!({"name": "duel-pit"});
+    let app = s.post_raw(&ops, json!({"op": "list_bots", "args": list}), &[]);
+    let zone = answer_one(&mut ws, "list_bots", list.clone(), Ok(bot_list(&["Heron"])));
+    let ((status, _, body), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Each refusal keeps its code, a fitting status, and `limit` and `index` when it has them.
+    let cases = [
+        ("forbidden", None, None, StatusCode::FORBIDDEN),
+        ("not_found", None, None, StatusCode::NOT_FOUND),
+        ("not_running", None, None, StatusCode::CONFLICT),
+        ("bots_off", None, Some(0), StatusCode::CONFLICT),
+        ("bad_team", None, Some(1), StatusCode::UNPROCESSABLE_ENTITY),
+        (
+            "no_such_region",
+            None,
+            Some(0),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        ("no_such_bot", None, Some(2), StatusCode::NOT_FOUND),
+        ("name_refused", None, Some(0), StatusCode::CONFLICT),
+        ("name_taken", None, Some(3), StatusCode::CONFLICT),
+        (
+            "limit_reached",
+            Some("per_minute"),
+            None,
+            StatusCode::CONFLICT,
+        ),
+        ("limit_reached", Some("bots"), Some(0), StatusCode::CONFLICT),
+        (
+            "limit_reached",
+            Some("bots_per_player"),
+            Some(1),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "limit_reached",
+            Some("matches"),
+            Some(7),
+            StatusCode::CONFLICT,
+        ),
+        ("bad_request", None, None, StatusCode::BAD_REQUEST),
+    ];
+    for (code, limit, index, status) in cases {
+        let mut error = json!({"code": code, "message": "No."});
+        if let Some(l) = limit {
+            error["limit"] = json!(l);
+        }
+        if let Some(i) = index {
+            error["index"] = json!(i);
+        }
+        let app = s.call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "set_bots", "args": args})),
+        );
+        let zone = answer_one(&mut ws, "set_bots", args.clone(), Err(error));
+        let ((got, answer), ()) = tokio::join!(app, zone);
+        assert_eq!(got, status, "{code}: {answer}");
+        assert_eq!(answer["error"]["code"], "zone_error");
+        assert_eq!(answer["error"]["zone_code"], code, "{answer}");
+        assert_eq!(
+            answer["error"]["detail"].get("limit"),
+            limit.map(|l| json!(l)).as_ref(),
+            "{answer}"
+        );
+        assert_eq!(
+            answer["error"]["detail"].get("index"),
+            index.map(|i| json!(i)).as_ref(),
+            "{answer}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn owner_writes_are_limited_per_account_and_zone_apart_from_staff_ops() {
     let s = site("owner-write-limit", true).await;
@@ -1563,6 +1677,16 @@ async fn owner_writes_are_limited_per_account_and_zone_apart_from_staff_ops() {
         .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
     assert_eq!(answer["error"]["code"], "rate_limited");
+    // set_bots counts with the owner writes, as the zone's WritesPerMinute counts it.
+    let (status, answer) = s
+        .call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "set_bots", "args": {"name": "duel-pit",
+                "changes": [{"do": "remove_all"}]}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
     // Staff ops have their own bucket.
     let approve = json!({"name": "duel-pit"});
     let app = s.call(
@@ -1624,6 +1748,14 @@ async fn records_carry_the_pitch_and_changes_are_logged_as_their_summary_only() 
         ),
         changed(5, json!({"what": "pack", "pack": null})),
         changed(6, json!({"what": "file_removed", "name": "x".repeat(500)})),
+        changed(
+            7,
+            json!({"what": "bots", "added": ["Kestrel", "x".repeat(21), 7], "removed": [],
+                   "set": ["Heron"], "matches": [{"team": 0, "size": 2}, {"team": 10000, "size": 1}],
+                   "note": "not in the spec"}),
+        ),
+        // A kind the site does not know (zone-link 0.6.0 keeps `what` open): kept, as its kind.
+        changed(8, json!({"what": "weather", "rain": "not in the spec"})),
     ] {
         send(&mut ws, f).await;
     }
@@ -1651,7 +1783,7 @@ async fn records_carry_the_pitch_and_changes_are_logged_as_their_summary_only() 
 
     let (_, log) = s.public(&format!("/api/zones/{zone_id}/arena-log")).await;
     let events = log["events"].as_array().expect("events");
-    assert_eq!(events.len(), 6, "{log}");
+    assert_eq!(events.len(), 8, "{log}");
     assert_eq!(
         events[0].get("change"),
         None,
@@ -1674,6 +1806,12 @@ async fn records_carry_the_pitch_and_changes_are_logged_as_their_summary_only() 
         Some(64),
         "cut to size"
     );
+    assert_eq!(
+        events[6]["change"],
+        json!({"what": "bots", "added": ["Kestrel"], "removed": [], "set": ["Heron"],
+               "matches": [{"team": 0, "size": 2}]})
+    );
+    assert_eq!(events[7]["change"], json!({"what": "weather"}));
     let text = log.to_string();
     for gone in ["extra", "not in the spec", "secret", "url"] {
         assert!(!text.contains(gone), "{gone} in {text}");

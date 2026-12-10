@@ -91,6 +91,11 @@ impl From<LinkError> for ApiError {
                     | "not_cosmetic" => StatusCode::UNPROCESSABLE_ENTITY,
                     "pack_conflict" => StatusCode::CONFLICT,
                     "no_such_file" => StatusCode::NOT_FOUND,
+                    // The bot ops' refusals (zone-link 0.6.0): the arena or the zone as it is now,
+                    // or what was sent.
+                    "not_running" | "bots_off" => StatusCode::CONFLICT,
+                    "bad_team" | "no_such_region" => StatusCode::UNPROCESSABLE_ENTITY,
+                    "no_such_bot" => StatusCode::NOT_FOUND,
                     _ => StatusCode::BAD_GATEWAY,
                 };
                 // The zone's own words, kept short; `zone_error` marks where they came from.
@@ -114,8 +119,11 @@ const DETAIL_MEMBERS: &[&str] = &[
     "unmet",
     "settings",
     "by",
-    // `limit_reached` says which limit: "per_player", "per_day", "per_minute" or "files".
+    // `limit_reached` says which limit: "per_player", "per_day", "per_minute" or "files", and
+    // since zone-link 0.6.0 "bots", "bots_per_player" or "matches".
     "limit",
+    // A `set_bots` refusal says which of its changes, from 0 (zone-link 0.6.0).
+    "index",
     // `bad_value` says which setting.
     "section",
     "key",

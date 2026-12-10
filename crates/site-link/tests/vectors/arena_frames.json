@@ -1,7 +1,7 @@
 {
   "spec": "zone-link",
-  "spec_version": "0.4.0",
-  "description": "Arena ownership: requests, names, limits, staff decisions, the public log, the arena_event frame, and owners' feature rights under OwnerMay listed. (Only its parse_frame cases, the site side, copied unchanged from arenas.json.)",
+  "spec_version": "0.6.0",
+  "description": "Arena ownership and bots: the arena_event frame with record and changed events (what open since 0.6.0), and ready with arena_after and arena_changes. (Only the parse_frame cases, the site side, copied unchanged from arenas.json and bots.json.)",
   "cases": [
     {
       "id": "frame-event",
@@ -891,11 +891,85 @@
     },
     {
       "id": "ow-frame-changed-what",
-      "description": "A change whose what is not one of the five is malformed.",
+      "description": "Since 0.6.0 a what this page does not define is accepted, the event kept as sent.",
       "section": "arena_event-z2s",
       "op": "parse_frame",
       "input": {
         "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": \"rules\"}}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "arena_event",
+          "event": {
+            "seq": 15,
+            "at": 1765300000,
+            "arena": "skyhall",
+            "kind": "changed",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null,
+            "change": {
+              "what": "rules"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "ow-frame-changed-no-what",
+      "description": "A change without what is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"name\": \"a.lvl\"}}}"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "ow-frame-changed-what-type",
+      "description": "A what that is not a string is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": 7}}}"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "ow-frame-changed-what-empty",
+      "description": "An empty what is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": \"\"}}}"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "ow-frame-changed-what-long",
+      "description": "A what of 33 characters is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "ow-frame-changed-what-chars",
+      "description": "A what with a character outside a-z, 0-9 and _ is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": \"File-Added\"}}}"
       },
       "expect": {
         "error": "malformed"
@@ -931,6 +1005,106 @@
             "kind": "revived",
             "owner": "nova pilot",
             "by": "nova pilot",
+            "reason": null
+          }
+        }
+      }
+    },
+    {
+      "id": "frame-changed-bots",
+      "description": "A changed event whose what is bots; its other members are kept as sent.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765000000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"zone mod\", \"reason\": null, \"change\": {\"what\": \"bots\", \"added\": [\"Swift\"], \"removed\": [], \"set\": [], \"matches\": [{\"team\": 0, \"size\": 2}]}}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "arena_event",
+          "event": {
+            "seq": 15,
+            "at": 1765000000,
+            "arena": "skyhall",
+            "kind": "changed",
+            "owner": "nova pilot",
+            "by": "zone mod",
+            "reason": null,
+            "change": {
+              "what": "bots",
+              "added": [
+                "Swift"
+              ],
+              "removed": [],
+              "set": [],
+              "matches": [
+                {
+                  "team": 0,
+                  "size": 2
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "frame-changed-feature",
+      "description": "A changed event of an owner feature op is not malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765000000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"zone mod\", \"reason\": null, \"change\": {\"what\": \"feature_installed\", \"id\": \"example.beacon-run\", \"version\": \"1.0.0\"}}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "arena_event",
+          "event": {
+            "seq": 15,
+            "at": 1765000000,
+            "arena": "skyhall",
+            "kind": "changed",
+            "owner": "nova pilot",
+            "by": "zone mod",
+            "reason": null,
+            "change": {
+              "what": "feature_installed",
+              "id": "example.beacon-run",
+              "version": "1.0.0"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "frame-changed-unknown",
+      "description": "A what no version of this page defines is accepted with its record, so a site keeps the arena's state and shows the event generically.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765000000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"zone mod\", \"reason\": null, \"change\": {\"what\": \"weather\", \"rain\": true}}, \"record\": {\"name\": \"skyhall\", \"owner\": \"nova pilot\", \"state\": \"active\", \"template\": \"default\", \"pitch\": \"Open sky, long lanes.\", \"reason\": null}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "arena_event",
+          "event": {
+            "seq": 15,
+            "at": 1765000000,
+            "arena": "skyhall",
+            "kind": "changed",
+            "owner": "nova pilot",
+            "by": "zone mod",
+            "reason": null,
+            "change": {
+              "what": "weather",
+              "rain": true
+            }
+          },
+          "record": {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
             "reason": null
           }
         }

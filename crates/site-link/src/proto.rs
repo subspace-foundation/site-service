@@ -224,8 +224,27 @@ pub const ARENA_EVENT_KINDS: &[&str] = &[
     "changed",
 ];
 
-/// What a `changed` event's `change` may say changed (zone-link 0.4.0 "Owner writes").
-pub const CHANGE_WHATS: &[&str] = &["settings", "map", "file_added", "file_removed", "pack"];
+/// The kinds of `changed` event the site knows and keeps a summary of: zone-link 0.4.0's owner
+/// writes, 0.5.0's owner features and 0.6.0's bots. Since 0.6.0 `what` is open: a kind not here
+/// is kept with its `what` alone and shown generically.
+pub const CHANGE_WHATS: &[&str] = &[
+    "settings",
+    "map",
+    "file_added",
+    "file_removed",
+    "pack",
+    "feature_installed",
+    "feature_settings",
+    "feature_removed",
+    "bots",
+];
+
+/// A `changed` event's `what` (zone-link 0.6.0): 1–32 of `a`–`z`, `0`–`9` and `_`, known or not.
+pub fn is_change_what(s: &str) -> bool {
+    (1..=32).contains(&s.len())
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
 
 /// The states of an arena record (spec "Records").
 pub const ARENA_STATES: &[&str] = &["requested", "active", "declined", "suspended", "archived"];
@@ -554,6 +573,54 @@ pub fn change_summary(change: &Map<String, Value>) -> Value {
             };
             out.insert("pack".into(), pack);
         }
+        "feature_installed" | "feature_removed" => {
+            out.insert("id".into(), short(change.get("id"), 128));
+            if what == "feature_installed" {
+                out.insert("version".into(), short(change.get("version"), 32));
+            }
+        }
+        "feature_settings" => {
+            out.insert("id".into(), short(change.get("id"), 128));
+        }
+        "bots" => {
+            // The bots added, removed and given a new team or priority (names of 1–20 printable
+            // characters), and each match size set, as the zone listed them.
+            let names = |k: &str| -> Value {
+                let list: Vec<Value> = change
+                    .get(k)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|n| {
+                        (1..=20).contains(&n.len()) && n.bytes().all(|c| (0x20..=0x7e).contains(&c))
+                    })
+                    .take(16)
+                    .map(|n| Value::String(n.to_owned()))
+                    .collect();
+                Value::Array(list)
+            };
+            for k in ["added", "removed", "set"] {
+                out.insert(k.into(), names(k));
+            }
+            let matches: Vec<Value> = change
+                .get("matches")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object)
+                .filter_map(|m| {
+                    let team = m.get("team")?.as_u64().filter(|t| *t <= 9999)?;
+                    let size = m.get("size")?.as_u64().filter(|s| *s <= 16)?;
+                    let mut o = Map::new();
+                    o.insert("team".into(), team.into());
+                    o.insert("size".into(), size.into());
+                    Some(Value::Object(o))
+                })
+                .take(16)
+                .collect();
+            out.insert("matches".into(), Value::Array(matches));
+        }
         _ => {}
     }
     let v = Value::Object(out);
@@ -606,7 +673,9 @@ pub fn arena_event(event: &Map<String, Value>) -> Option<ArenaEvent> {
     // Since 0.4.0 a `changed` event says what changed; with any other kind `change` is ignored.
     let change = if kind == "changed" {
         let c = event.get("change")?.as_object()?;
-        if !CHANGE_WHATS.contains(&c.get("what")?.as_str()?) {
+        // Since 0.6.0 any well-formed `what` is accepted, so a newer kind never costs the site an
+        // arena's record or state; only a missing or malformed one makes the frame malformed.
+        if !is_change_what(c.get("what")?.as_str()?) {
             return None;
         }
         Some(change_summary(c))
