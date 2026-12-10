@@ -203,6 +203,13 @@ the arena ops as the account's binding, like any op, and keeps the zone's public
   arena names, kinds, times, pitches and the zone's public reasons, never anything about accounts
   or addresses. Unlinking or revoking a zone removes them. A player asking for an arena should be
   told that their pitch and the decision will be public.
+- **Text shown publicly.** Zone names, pitches and reasons are shown only if they have no control
+  characters (Cc) and no format characters (Cf: bidi overrides and isolates, zero-width spaces,
+  the byte order mark and the like). Two Cf uses are kept, because emoji need them: a zero width
+  joiner (U+200D) between two emoji (a family, a rainbow flag; the first may end in a skin tone or
+  U+FE0F), and tags (U+E0020–E007F) in a flag tag sequence (U+1F3F4, tag digits or small letters,
+  then U+E007F, as in the flag of England). A lone or misplaced joiner or tag is refused. A reason
+  that breaks these rules is shown as `null`, and its event is still in the log.
 - **Changes.** A `changed` event (0.4.0) is kept as its summary only: `what` and, for that
   `what`, `settings` (`section`, `key`, `value`), a file's `name`, `size` and `sha256`, or the
   `pack`'s `id`, `version` and `sha256`, text cut to size. Anything else the zone sends with it,
@@ -237,13 +244,11 @@ Each entry:
 }
 ```
 
-- `zone.name` is `null` until a relayed `zone_info` gives one: 1–64 characters, with no control
-  characters (Cc) and no format characters (Cf: bidi overrides and isolates, zero-width
-  characters, the byte order mark and the like). A name that breaks these rules clears the one
-  the site had.
-- `pitch` and `created_at` are `null` when the site has not seen them. A pitch with a format
-  character is kept as `null` on all the site's public arena pages; the arena itself is still
-  listed.
+- `zone.name` is `null` until a relayed `zone_info` gives one: 1–64 characters, shown as
+  [text shown publicly](#arenas) must be. A name that breaks these rules clears the one the site
+  had.
+- `pitch` and `created_at` are `null` when the site has not seen them. A pitch that breaks those
+  rules is kept as `null` on all the site's public arena pages; the arena itself is still listed.
 - `players` is `null` unless a relayed `list_arenas` counted them in the last 10 minutes.
 - `join` is `null` for now. It will be a link to play there once zones report a play address
   (subspace-extensions#131).

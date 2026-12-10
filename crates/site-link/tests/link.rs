@@ -1597,3 +1597,136 @@ fn invisible_and_bidi_characters_never_reach_the_public_name_or_pitch() {
     assert!(!closed && out.is_empty(), "{out:?}");
     assert_eq!(get("duel-pit").pitch, None);
 }
+
+#[test]
+fn emoji_sequences_are_shown_but_a_misplaced_joiner_or_tag_is_not() {
+    use site_link::proto::is_shown;
+    let england = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+    for ok in [
+        "Family night \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+        "\u{1F468}\u{1F3FD}\u{200D}\u{1F9B0} red hair, skin tone",
+        "\u{2764}\u{FE0F}\u{200D}\u{1F525} hot",
+        "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308} pride",
+        &format!("Come on {england}!"),
+        &format!("{england}{england}"),
+        "\u{1F3F4} a plain black flag",
+        "\u{1F3F4}\u{200D}\u{2620}\u{FE0F} pirates",
+    ] {
+        assert!(is_shown(ok), "{ok:?}");
+    }
+    for bad in [
+        "\u{200D}",
+        "a\u{200D}b",
+        "\u{1F468}\u{200D}",
+        "\u{200D}\u{1F469}",
+        "\u{1F468}\u{200D}a",
+        "a\u{200D}\u{1F469}",
+        "\u{1F468}\u{200D}\u{200D}\u{1F469}",
+        // Tags: no cancel tag, nothing between, an upper-case tag letter, no black flag, the
+        // language tag.
+        "\u{1F3F4}\u{E0067}\u{E0062}",
+        "\u{1F3F4}\u{E007F}",
+        "\u{1F3F4}\u{E0047}\u{E0042}\u{E007F}",
+        "x\u{E0067}\u{E0062}\u{E007F}",
+        "\u{E0001}\u{E0065}\u{E006E}",
+        // Other Cf stays refused, emoji or not.
+        "\u{1F468}\u{202E}\u{1F469}",
+        "\u{1F468}\u{200B}\u{1F469}",
+    ] {
+        assert!(!is_shown(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_reason_with_a_bidi_override_is_cleared_and_emoji_names_and_pitches_are_kept() {
+    let (s, mut z1, zone1, _z2, zone2) = directory_site("public-text");
+    // A reason with an override: the event is kept, the reason is not shown.
+    for f in [
+        arena_event(
+            31,
+            "racing",
+            "declined",
+            "orion",
+            Some("Too close \u{202E}ot rehtona"),
+        ),
+        arena_event(32, "flagwar", "revived", "lyra", None),
+        arena_event(
+            33,
+            "flagwar",
+            "suspended",
+            "lyra",
+            Some("Off topic \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"),
+        ),
+    ] {
+        let (out, closed) = z1.say_raw(&f.to_text());
+        assert!(!closed && out.is_empty(), "{out:?}");
+    }
+    let log = s
+        .link
+        .public_arena_log(&zone1, None, 30)
+        .expect("log")
+        .expect("linked");
+    let reasons: Vec<_> = log
+        .iter()
+        .map(|e| (e.seq, e.kind.as_str(), e.reason.clone()))
+        .collect();
+    assert_eq!(
+        reasons,
+        vec![
+            (31, "declined", None),
+            (32, "revived", None),
+            (
+                33,
+                "suspended",
+                Some("Off topic \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}".to_owned())
+            ),
+        ]
+    );
+
+    // A family emoji pitch and a flag in the zone's name are kept.
+    let family = "Family duels \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    s.link.note_arena_records(
+        &zone2,
+        json!({"arena": {"name": "maze", "owner": "rhea", "state": "active",
+        "template": "default", "pitch": family, "reason": null}})
+        .as_object()
+        .expect("ok"),
+    );
+    let name = "Lyra's \u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F} zone";
+    s.link.note_zone_answer(
+        &zone2,
+        "zone_info",
+        json!({"name": name}).as_object().expect("ok"),
+    );
+    let (list, _) = s
+        .link
+        .directory(&site_link::DirectoryQuery {
+            limit: 50,
+            ..Default::default()
+        })
+        .expect("dir");
+    let maze = list.iter().find(|e| e.arena == "maze").expect("maze");
+    assert_eq!(maze.pitch.as_deref(), Some(family));
+    assert_eq!(maze.zone.name.as_deref(), Some(name));
+    // A joiner between letters is not.
+    s.link.note_zone_answer(
+        &zone2,
+        "zone_info",
+        json!({"name": "Ly\u{200D}ra"}).as_object().expect("ok"),
+    );
+    let (list, _) = s
+        .link
+        .directory(&site_link::DirectoryQuery {
+            limit: 50,
+            ..Default::default()
+        })
+        .expect("dir");
+    assert_eq!(
+        list.iter()
+            .find(|e| e.arena == "maze")
+            .expect("maze")
+            .zone
+            .name,
+        None
+    );
+}
