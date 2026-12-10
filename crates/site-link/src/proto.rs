@@ -237,6 +237,7 @@ pub const CHANGE_WHATS: &[&str] = &[
     "feature_settings",
     "feature_removed",
     "bots",
+    "comods",
 ];
 
 /// A valid `zone_info.play_url` (zone-link 0.7.0): 9–512 bytes of printable ASCII, `https://` in
@@ -340,7 +341,13 @@ pub struct ArenaRecord {
     pub pitch: String,
     /// For `declined` and `suspended`, the public reason.
     pub reason: Option<String>,
+    /// Since zone-link 0.10.0, its co-moderators: player names in lower case, in the order they
+    /// were added. Empty when the record has none.
+    pub comods: Vec<String>,
 }
+
+/// The most co-moderators a record lists (zone-link 0.10.0).
+pub const COMODS_MAX: usize = 16;
 
 /// The format characters (Unicode general category Cf, as of Unicode 15.1): bidi overrides,
 /// embeddings, isolates and marks, zero-width characters, the byte order mark and the like. They
@@ -547,6 +554,25 @@ pub fn arena_record(record: &Map<String, Value>, arena: &str) -> Option<ArenaRec
         Value::String(r) if (1..=120).contains(&r.chars().count()) => Some(r.clone()),
         _ => return None,
     };
+    // Since 0.10.0: 1–16 player names in lower case, none twice; left out when there are none.
+    let comods = match record.get("comods") {
+        None => Vec::new(),
+        Some(v) => {
+            let list = v.as_array()?;
+            if !(1..=COMODS_MAX).contains(&list.len()) {
+                return None;
+            }
+            let mut names: Vec<String> = Vec::with_capacity(list.len());
+            for n in list {
+                let n = n.as_str().filter(|n| is_event_name(n))?;
+                if names.iter().any(|m| m == n) {
+                    return None;
+                }
+                names.push(n.to_owned());
+            }
+            names
+        }
+    };
     Some(ArenaRecord {
         name: name.to_owned(),
         owner: owner.to_owned(),
@@ -554,6 +580,7 @@ pub fn arena_record(record: &Map<String, Value>, arena: &str) -> Option<ArenaRec
         template: template.to_owned(),
         pitch: pitch.to_owned(),
         reason,
+        comods,
     })
 }
 
@@ -674,6 +701,18 @@ pub fn change_summary(change: &Map<String, Value>) -> Value {
                 .take(16)
                 .collect();
             out.insert("matches".into(), Value::Array(matches));
+        }
+        "comods" => {
+            // The co-moderator added or removed (zone-link 0.10.0), a player name in lower case.
+            for k in ["added", "removed"] {
+                if let Some(n) = change
+                    .get(k)
+                    .and_then(Value::as_str)
+                    .filter(|n| is_event_name(n))
+                {
+                    out.insert(k.into(), Value::String(n.to_owned()));
+                }
+            }
         }
         _ => {}
     }
@@ -899,7 +938,9 @@ pub fn parse_frame(text: &str, max_bytes: usize) -> Result<Frame, FrameError> {
                 record: record.map(|r| {
                     keep(
                         &r,
-                        &["name", "owner", "state", "template", "pitch", "reason"],
+                        &[
+                            "name", "owner", "state", "template", "pitch", "reason", "comods",
+                        ],
                     )
                 }),
             }

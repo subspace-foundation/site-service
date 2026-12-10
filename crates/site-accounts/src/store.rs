@@ -24,7 +24,7 @@ use crate::error::Error;
 ///   (`link_arenas`), zone-link 0.3.0. The `site-link` crate reads and writes them.
 /// - 6: what an owner write changed (`link_arena_events.change`, zone-link 0.4.0), and the files
 ///   owners upload for their arenas (`uploads`).
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA_1: &str = "
 CREATE TABLE accounts (
@@ -250,6 +250,12 @@ CREATE INDEX link_arenas_directory ON link_arenas(state, changed_at, zone_id, na
 /// 0.7.0), for the directory's join links; `NULL` until a relayed `zone_info` gives a valid one.
 const SCHEMA_8: &str = "
 ALTER TABLE link_zones ADD COLUMN play_url TEXT;
+";
+
+/// Schema 9: an owned arena's co-moderators (zone-link 0.10.0), as a JSON list of player names in
+/// lower case, in the order they were added; `NULL` when it has none.
+const SCHEMA_9: &str = "
+ALTER TABLE link_arenas ADD COLUMN comods TEXT;
 ";
 
 const SCHEMA_4: &str = "
@@ -478,6 +484,12 @@ impl Store {
             let tx = self.db.transaction()?;
             tx.execute_batch(SCHEMA_8)?;
             tx.execute_batch("PRAGMA user_version = 8")?;
+            tx.commit()?;
+        }
+        if version < 9 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_9)?;
+            tx.execute_batch("PRAGMA user_version = 9")?;
             tx.commit()?;
         }
         Ok(())
@@ -1003,6 +1015,40 @@ mod tests {
     }
 
     #[test]
+    fn schema_9_keeps_arenas_and_adds_their_comods() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v8-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v8.db");
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).expect("new"));
+        {
+            // Back to a schema 8 database with an owned arena.
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(
+                "ALTER TABLE link_arenas DROP COLUMN comods;
+                 PRAGMA user_version = 8;
+                 INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
+                 VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
+                 INSERT INTO link_zones (zone_id, owner_id, secret, linked_at)
+                 VALUES ('z1', 1, x'00', 0);
+                 INSERT INTO link_arenas (zone_id, name, owner, state, changed_at)
+                 VALUES ('z1', 'duel-pit', 'nova', 'active', 5);",
+            )
+            .expect("v8 rows");
+        }
+        let s = Store::open(&path).expect("migrate");
+        let (owner, comods): (String, Option<String>) =
+            s.db.query_row("SELECT owner, comods FROM link_arenas", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .expect("arena");
+        assert_eq!(owner, "nova");
+        assert_eq!(comods, None);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn schema_8_keeps_what_zones_said_and_adds_where_they_play() {
         let dir = std::env::temp_dir().join(format!("site-accounts-v7-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
@@ -1013,7 +1059,8 @@ mod tests {
             // Back to a schema 7 database with a named zone.
             let c = Connection::open(&path).expect("open");
             c.execute_batch(
-                "ALTER TABLE link_zones DROP COLUMN play_url;
+                "ALTER TABLE link_arenas DROP COLUMN comods;
+                 ALTER TABLE link_zones DROP COLUMN play_url;
                  PRAGMA user_version = 7;
                  INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
                  VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
@@ -1046,6 +1093,7 @@ mod tests {
             c.execute_batch(
                 "DROP TABLE link_arena_players;
                  DROP INDEX link_arenas_directory;
+                 ALTER TABLE link_arenas DROP COLUMN comods;
                  ALTER TABLE link_zones DROP COLUMN play_url;
                  ALTER TABLE link_zones DROP COLUMN zone_name;
                  PRAGMA user_version = 6;
@@ -1098,6 +1146,7 @@ mod tests {
             c.execute_batch(
                 "DROP TABLE link_arena_players;
                  DROP INDEX link_arenas_directory;
+                 ALTER TABLE link_arenas DROP COLUMN comods;
                  ALTER TABLE link_zones DROP COLUMN play_url;
                  ALTER TABLE link_zones DROP COLUMN zone_name;
                  DROP TABLE uploads;

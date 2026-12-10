@@ -81,7 +81,8 @@ pub const FEATURE_OPS: &[&str] = &[
 /// may use the first four; the zone allows the rest only to staff whose global group has
 /// `zonelink_arenas` (and `revive_arena` to an archived arena's owner). Since 0.4.0 the owner
 /// writes and `arena_content`, and since 0.6.0 the [`BOT_OPS`], which the zone allows an arena's
-/// owner in their own open arena and staff in any.
+/// owner in their own open arena and staff in any. Since 0.10.0 the [`COMOD_OPS`], which the
+/// zone allows the owner and staff, and a co-moderator removing themselves.
 pub const ARENA_OPS: &[&str] = &[
     "request_arena",
     "arena_status",
@@ -101,12 +102,18 @@ pub const ARENA_OPS: &[&str] = &[
     "arena_content",
     "list_bots",
     "set_bots",
+    "add_arena_comod",
+    "remove_arena_comod",
 ];
 /// The bot ops of zone-link 0.6.0: an arena's headless bots, read and changed.
 pub const BOT_OPS: &[&str] = &["list_bots", "set_bots"];
+/// The co-moderator ops of zone-link 0.10.0: an arena's owner (or staff) naming and removing its
+/// co-moderators, and a co-moderator stepping down.
+pub const COMOD_OPS: &[&str] = &["add_arena_comod", "remove_arena_comod"];
 /// The owner writes of zone-link 0.4.0: an arena's owner (or staff) changing the arena itself.
-/// Since 0.6.0 `set_bots` too, which the zone counts towards the same `WritesPerMinute`, so the
-/// site relays it under the same rules.
+/// Since 0.6.0 `set_bots` too, and since 0.10.0 `add_arena_comod`, which the zone counts towards
+/// the same `WritesPerMinute`, so the site relays them under the same rules. (`remove_arena_comod`
+/// is not counted there, so that a co-moderator can always step down.)
 pub const OWNER_WRITES: &[&str] = &[
     "set_arena_settings",
     "set_arena_map",
@@ -114,6 +121,7 @@ pub const OWNER_WRITES: &[&str] = &[
     "remove_arena_file",
     "set_arena_pack",
     "set_bots",
+    "add_arena_comod",
 ];
 /// The arena ops that change a zone's records or an owned arena: `request_arena`, the staff ops
 /// and the owner writes.
@@ -174,6 +182,19 @@ pub fn timeout_for(op: &str) -> Duration {
     }
 }
 
+/// An arena's co-moderators as `link_arenas.comods` keeps them: a JSON list, or `NULL` for none.
+fn comods_json(list: &[String]) -> Option<String> {
+    (!list.is_empty()).then(|| Value::from(list.to_vec()).to_string())
+}
+
+/// The co-moderators in a `link_arenas.comods`: none for `NULL` or anything that is not a list of
+/// names.
+fn comods_from(stored: Option<&str>) -> Vec<String> {
+    stored
+        .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+        .unwrap_or_default()
+}
+
 /// An active owned arena, as the public arena list shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PublicArena {
@@ -185,6 +206,9 @@ pub struct PublicArena {
     pub pitch: Option<String>,
     /// When it was created, in seconds since 1970-01-01 UTC, when the site has its event.
     pub created: Option<i64>,
+    /// Its co-moderators (zone-link 0.10.0), player names in lower case, in the order they were
+    /// added.
+    pub comods: Vec<String>,
 }
 
 /// How long a zone's count of an arena's players is shown, in seconds: older counts are `null`.
@@ -871,12 +895,47 @@ impl Link {
                 // directory sorts by it, and a zone must not pin its arenas to the top.
                 params![zone_id, e.arena, e.owner, state, e.kind, at, at.min(now)],
             )?;
+            // Its co-moderators (zone-link 0.10.0): a transfer removes them, a new request starts
+            // a record without any, and a `comods` change adds or removes one.
+            let comods_change = e
+                .change
+                .as_ref()
+                .filter(|c| c.get("what").and_then(Value::as_str) == Some("comods"));
+            if matches!(e.kind.as_str(), "transferred" | "requested") {
+                tx.execute(
+                    "UPDATE link_arenas SET comods = NULL WHERE zone_id = ?1 AND name = ?2",
+                    params![zone_id, e.arena],
+                )?;
+            } else if let Some(c) = comods_change {
+                let had: Option<String> = tx
+                    .query_row(
+                        "SELECT comods FROM link_arenas WHERE zone_id = ?1 AND name = ?2",
+                        params![zone_id, e.arena],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                let mut list = comods_from(had.as_deref());
+                if let Some(n) = c.get("removed").and_then(Value::as_str) {
+                    list.retain(|m| m != n);
+                }
+                if let Some(n) = c.get("added").and_then(Value::as_str)
+                    && !list.iter().any(|m| m == n)
+                    && list.len() < proto::COMODS_MAX
+                {
+                    list.push(n.to_owned());
+                }
+                tx.execute(
+                    "UPDATE link_arenas SET comods = ?3 WHERE zone_id = ?1 AND name = ?2",
+                    params![zone_id, e.arena, comods_json(&list)],
+                )?;
+            }
         }
         if let Some(r) = record {
             // The record as the zone sends it is the arena as it is now (zone-link 0.3.1), so it
             // is taken whole, the pitch included; an event caught up late may be older than it.
             tx.execute(
-                "UPDATE link_arenas SET owner = ?3, state = ?4, pitch = ?5
+                "UPDATE link_arenas SET owner = ?3, state = ?4, pitch = ?5, comods = ?6
                  WHERE zone_id = ?1 AND name = ?2",
                 // A pitch with invisible characters is not shown on the site's public pages.
                 params![
@@ -884,7 +943,8 @@ impl Link {
                     r.name,
                     r.owner,
                     r.state,
-                    proto::is_shown(&r.pitch).then_some(r.pitch.as_str())
+                    proto::is_shown(&r.pitch).then_some(r.pitch.as_str()),
+                    comods_json(&r.comods)
                 ],
             )?;
         }
@@ -915,10 +975,11 @@ impl Link {
             return;
         }
         let one = answer.get("arena").into_iter();
-        let many = answer
-            .get("arenas")
-            .and_then(Value::as_array)
+        // `list_my_arenas` lists the arenas the player owns and, since zone-link 0.10.0, those
+        // they help with as a co-moderator under `helping`.
+        let many = ["arenas", "helping"]
             .into_iter()
+            .filter_map(|k| answer.get(k).and_then(Value::as_array))
             .flatten();
         let now = self.clock.now();
         let db = lock(&self.db);
@@ -940,17 +1001,49 @@ impl Link {
             }
             // A pitch with invisible characters is not shown; the rest of the record is kept.
             let pitch = proto::is_shown(pitch).then_some(pitch);
+            // Co-moderators (zone-link 0.10.0) as the record lists them; a list that breaks the
+            // spec's rules is left out, and the record is kept without it.
+            let comods: Vec<String> = match r.get("comods").and_then(Value::as_array) {
+                Some(l) if l.len() <= proto::COMODS_MAX => {
+                    let names: Vec<String> = l
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|n| proto::is_name(n))
+                        .map(str::to_ascii_lowercase)
+                        .collect();
+                    let unique = names
+                        .iter()
+                        .enumerate()
+                        .all(|(i, n)| !names[..i].contains(n));
+                    if names.len() == l.len() && unique {
+                        names
+                    } else {
+                        Vec::new()
+                    }
+                }
+                _ => Vec::new(),
+            };
             let r = db.execute(
-                "INSERT INTO link_arenas (zone_id, name, owner, state, pitch, created_at, changed_at)
-                 SELECT ?1, ?2, ?3, ?4, ?5, NULL, ?6
+                "INSERT INTO link_arenas
+                    (zone_id, name, owner, state, pitch, created_at, changed_at, comods)
+                 SELECT ?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7
                  WHERE EXISTS (SELECT 1 FROM link_zones WHERE zone_id = ?1)
                  ON CONFLICT (zone_id, name) DO UPDATE SET
                     owner = excluded.owner,
                     state = excluded.state,
                     pitch = excluded.pitch,
+                    comods = excluded.comods,
                     created_at = CASE WHEN excluded.state = 'requested' THEN NULL
                                       ELSE link_arenas.created_at END",
-                params![zone_id, name, owner.to_ascii_lowercase(), state, pitch, now],
+                params![
+                    zone_id,
+                    name,
+                    owner.to_ascii_lowercase(),
+                    state,
+                    pitch,
+                    now,
+                    comods_json(&comods)
+                ],
             );
             if let Err(e) = r {
                 tracing::warn!(target: "link", "storage: {e}");
@@ -1254,7 +1347,7 @@ impl Link {
         }
         let db = lock(&self.db);
         let mut q = db.prepare(
-            "SELECT name, owner, pitch, created_at FROM link_arenas
+            "SELECT name, owner, pitch, created_at, comods FROM link_arenas
              WHERE zone_id = ?1 AND state = 'active' ORDER BY name",
         )?;
         let rows = q
@@ -1264,6 +1357,7 @@ impl Link {
                     owner: r.get(1)?,
                     pitch: r.get(2)?,
                     created: r.get(3)?,
+                    comods: comods_from(r.get::<_, Option<String>>(4)?.as_deref()),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
