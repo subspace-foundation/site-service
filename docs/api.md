@@ -66,7 +66,7 @@ Times are Unix seconds.
 | `GET /api/me/zones` | | `200 {zones: [{zone_id, owner, online, software, ops, scopes, linked_at, seen_at, bindings: [{binding, name, bound_at}]}]}`: zones the account linked or has a player bound in |
 | `DELETE /api/me/zones/{zone_id}` | | `204`; the owner revokes the zone (it hears `revoked` and is refused after) |
 | `DELETE /api/me/bindings/{binding}` | | `204`; the site stops using this binding |
-| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`, or the owner writes `set_arena_settings`, `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content` (spec `zone-link` 0.4.0; see [Feature operations](#feature-operations), [Arenas](#arenas) and [Owner writes](#owner-writes)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`, `section`, `key`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
+| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`, or the owner writes `set_arena_settings`, `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content`, or the bot ops `list_bots` and `set_bots` (spec `zone-link` 0.6.0; see [Feature operations](#feature-operations), [Arenas](#arenas), [Owner writes](#owner-writes) and [Bots](#bots)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`, `section`, `key`, `index`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
 | `GET /api/me/zones/{zone_id}/catalogue[?binding=]` | | `200 {features: [...], blocked, installed_known}`: the Foundation's feature catalogue, each entry marked for this zone (see [Feature operations](#feature-operations)) |
 | `GET /api/arenas[?zone=&q=&after=&limit=]` | | Public, no session. `200 {arenas: [...], next}`: the [arena directory](#the-arena-directory), active owned arenas of every linked zone, most recently changed first. `400 bad_request` for a bad query |
 | `GET /api/zones/{zone_id}/arenas` | | Public, no session. `200 {arenas: [{name, owner, pitch, created}]}`: the linked zone's active owned arenas, by name (see [Arenas](#arenas)); `404 not_found` for a zone that is not linked |
@@ -281,6 +281,27 @@ the other arena ops; the zone decides who may write what (`OwnerWrites`, `OwnerS
   `invalid_pack` (with `error.detail.check`), `has_scripts`, `not_cosmetic`, `source_denied` and
   `hash_mismatch` are `422 zone_error`; `pack_conflict` and `limit_reached` (`"per_minute"`,
   `"files"`) `409`; `no_such_file` `404`; `fetch_failed` `502`.
+
+## Bots
+
+Since `zone-link` 0.6.0 a zone can run headless bots in an arena. The site relays `list_bots` and
+`set_bots` like the other arena ops; the zone decides who may (the owner of an open arena when its
+`OwnerWrites` lists `bots`, and staff whose global group has `zonelink_arenas` in any arena) and
+applies a `set_bots` call's changes all or none.
+
+- **From the site's own pages.** `set_bots` needs the site's `Origin`; `list_bots` is a read and
+  does not.
+- **Waits and limits.** `set_bots` waits 60 seconds and counts with the owner writes, 60 an hour per
+  account and zone; the zone's `WritesPerMinute` is the real limit. `list_bots` waits like the reads.
+- **Refusals.** `error.detail.index` says which change was refused, from 0. `bad_team` and
+  `no_such_region` are `422 zone_error`; `not_running`, `bots_off`, `name_refused`, `name_taken`
+  and `limit_reached` (`"per_minute"`, `"bots"`, `"bots_per_player"`, `"matches"`) `409`;
+  `no_such_bot` `404`.
+- **The arena log.** A `changed` event's `what` is open since 0.6.0: the site keeps a summary of
+  the kinds it knows (`settings`, `map`, `file_added`, `file_removed`, `pack`, the
+  `feature_installed`, `feature_settings` and `feature_removed` of 0.5.0, and `bots` with the
+  names `added`, `removed` and `set` and the `matches` set), and keeps any other well-formed kind
+  with its `what` alone, so a newer zone never costs an arena its record.
 
 ## Owner uploads
 
