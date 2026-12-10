@@ -46,6 +46,14 @@ pub enum Scope {
     FeatureOps,
     /// Zone connections opened from one client address.
     LinkIp,
+    /// `request_arena` relayed for one signed-in account, in any zone. The zone's policy is the
+    /// real limit; this keeps one account from spending a zone's daily requests through the site.
+    ArenaRequests,
+    /// Arena staff ops (approve, decline, suspend, archive, revive, transfer) relayed for one
+    /// account in one zone.
+    ArenaOps,
+    /// Reads of the public arena list and log from one client address.
+    PublicArenas,
 }
 
 /// A limit: `burst` actions at once, refilled evenly over `per_secs`.
@@ -73,6 +81,9 @@ impl Scope {
             Scope::ZoneRequests => l(120, 600),
             Scope::FeatureOps => l(20, 3600),
             Scope::LinkIp => l(30, 600),
+            Scope::ArenaRequests => l(3, 86_400),
+            Scope::ArenaOps => l(60, 3600),
+            Scope::PublicArenas => l(60, 60),
         }
     }
 }
@@ -123,6 +134,15 @@ impl RateLimiter {
     /// Takes one action from the bucket, or says when to come back.
     pub fn take(&self, scope: Scope, key: &str) -> Result<(), RetryAfter> {
         self.with_bucket(scope, key, true)
+    }
+
+    /// Gives back one action taken from the bucket (one that turned out not to count).
+    pub fn give_back(&self, scope: Scope, key: &str) {
+        let burst = f64::from(self.limit(scope).burst);
+        let mut buckets = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(b) = buckets.get_mut(&(scope, key.to_owned())) {
+            b.tokens = (b.tokens + 1.0).min(burst);
+        }
     }
 
     /// Whether an action would be allowed now, without taking it.

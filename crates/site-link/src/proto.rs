@@ -1,4 +1,4 @@
-//! Zone-link frames, codes and the proof (spec `zone-link` 0.2.1): pure
+//! Zone-link frames, codes and the proof (spec `zone-link` 0.3.0): pure
 //! functions, run by the conformance vectors.
 //!
 //! The same as oss-server's `zonelink::proto` (the zone end), so the two ends read the spec alike.
@@ -84,7 +84,7 @@ pub struct Claim {
 /// The stages of `install_feature` and `update_feature`, in order, as `progress` names them.
 pub const STAGES: &[&str] = &["fetching", "checking", "installing", "starting"];
 
-/// Every frame of zone-link 0.2.0.
+/// Every frame of zone-link 0.3.0.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[allow(missing_docs)]
@@ -155,6 +155,10 @@ pub enum Frame {
     Error {
         error: ErrorObj,
     },
+    /// Since 0.3.0: a change in the zone's arena log. `event` is read with [`arena_event`].
+    ArenaEvent {
+        event: Map<String, Value>,
+    },
 }
 
 const TYPES: &[&str] = &[
@@ -173,7 +177,87 @@ const TYPES: &[&str] = &[
     "progress",
     "revoked",
     "error",
+    "arena_event",
 ];
+
+/// The kinds of arena log event (spec "Log and events").
+pub const ARENA_EVENT_KINDS: &[&str] = &[
+    "requested",
+    "approved",
+    "declined",
+    "created",
+    "suspended",
+    "archived",
+    "revived",
+    "transferred",
+];
+
+/// One event of a zone's public arena log, as an `arena_event` frame carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ArenaEvent {
+    /// 1 for the zone's first event, then one more for each.
+    pub seq: u64,
+    /// When, in seconds since 1970-01-01 UTC.
+    pub at: u64,
+    /// The record's name, a requestable name.
+    pub arena: String,
+    /// One of [`ARENA_EVENT_KINDS`].
+    pub kind: String,
+    /// The record's owner after the event, in lower case.
+    pub owner: String,
+    /// The player whose request caused it, in lower case, or `None` when the zone did it.
+    pub by: Option<String>,
+    /// For `declined` and `suspended`, the public reason.
+    pub reason: Option<String>,
+}
+
+/// A requestable arena name (spec "Names"): 1–15 of `a–z 0–9 -`, starting with a letter, not
+/// ending in a digit or `-`, with no `--`.
+pub fn is_requestable_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=15).contains(&b.len())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && b[0].is_ascii_lowercase()
+        && !b[b.len() - 1].is_ascii_digit()
+        && b[b.len() - 1] != b'-'
+        && !s.contains("--")
+}
+
+/// A player name as an arena event carries it: a [`is_name`] with no upper-case `A`–`Z`.
+fn is_event_name(s: &str) -> bool {
+    is_name(s) && !s.bytes().any(|c| c.is_ascii_uppercase())
+}
+
+/// Reads an `arena_event` frame's `event`: `None` (the frame is `malformed`) unless it has every
+/// member, each of its type and range. Other members are ignored. Whether `reason` is null is not
+/// checked against `kind`, as the spec says.
+pub fn arena_event(event: &Map<String, Value>) -> Option<ArenaEvent> {
+    let text = |k: &str| event.get(k).and_then(Value::as_str);
+    let nullable = |k: &str, ok: &dyn Fn(&str) -> bool| -> Option<Option<String>> {
+        match event.get(k)? {
+            Value::Null => Some(None),
+            Value::String(v) if ok(v) => Some(Some(v.clone())),
+            _ => None,
+        }
+    };
+    let seq = event.get("seq")?.as_u64().filter(|n| *n >= 1)?;
+    let at = event.get("at")?.as_u64()?;
+    let arena = text("arena").filter(|a| is_requestable_name(a))?;
+    let kind = text("kind").filter(|k| ARENA_EVENT_KINDS.contains(k))?;
+    let owner = text("owner").filter(|o| is_event_name(o))?;
+    let by = nullable("by", &is_event_name)?;
+    let reason = nullable("reason", &|r: &str| (1..=120).contains(&r.chars().count()))?;
+    Some(ArenaEvent {
+        seq,
+        at,
+        arena: arena.to_owned(),
+        kind: kind.to_owned(),
+        owner: owner.to_owned(),
+        by,
+        reason,
+    })
+}
 
 /// An identifier: 1–64 of `A–Z a–z 0–9 _ -`.
 pub fn is_identifier(s: &str) -> bool {
@@ -263,6 +347,7 @@ impl Frame {
             }
             Frame::Progress { id, stage } => is_identifier(id) && STAGES.contains(&stage.as_str()),
             Frame::Error { error } => is_error(error),
+            Frame::ArenaEvent { event } => arena_event(event).is_some(),
             Frame::Unlink | Frame::Revoked => true,
         }
     }

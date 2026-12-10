@@ -998,3 +998,343 @@ async fn the_catalogue_is_marked_for_what_the_zone_can_run() {
         }
     }
 }
+
+// --- arenas (zone-link 0.3.0) -------------------------------------------------------------------
+
+/// The zone's side of one relayed request: checks its op and args, and answers it.
+async fn answer_one(ws: &mut Ws, op: &str, args: Value, answer: Result<Value, Value>) {
+    let Frame::Req {
+        id,
+        op: got,
+        args: a,
+        ..
+    } = next_frame(ws).await
+    else {
+        panic!("req");
+    };
+    assert_eq!((got.as_str(), Value::Object(a)), (op, args));
+    let (ok, error) = match answer {
+        Ok(v) => (ok(v), None),
+        Err(e) => (None, Some(serde_json::from_value(e).expect("error"))),
+    };
+    send(ws, Frame::Res { id, ok, error }).await;
+}
+
+fn record(name: &str, state: &str) -> Value {
+    json!({"name": name, "owner": "nova", "state": state, "template": "default",
+           "pitch": "One on one, warbirds only.", "reason": null})
+}
+
+impl Site {
+    /// A GET with no session or Origin, as anyone on the web sends it.
+    async fn public(&self, path: &str) -> (StatusCode, Value) {
+        let mut req = Request::builder()
+            .uri(path)
+            .body(Body::empty())
+            .expect("request");
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 7], 40000))));
+        let res = self.app.clone().oneshot(req).await.expect("response");
+        let status = res.status();
+        let bytes = res.into_body().collect().await.expect("body").to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+}
+
+#[tokio::test]
+async fn every_arena_op_is_relayed_for_the_account_s_binding() {
+    let s = site("arena-relay", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    let cases = [
+        (
+            "request_arena",
+            json!({"name": "duel-pit", "pitch": "One on one, warbirds only."}),
+            json!({"arena": record("duel-pit", "requested")}),
+        ),
+        (
+            "arena_status",
+            json!({"name": "duel-pit"}),
+            json!({"arena": record("duel-pit", "requested")}),
+        ),
+        (
+            "list_my_arenas",
+            json!({}),
+            json!({"arenas": [record("duel-pit", "requested")]}),
+        ),
+        ("arena_log", json!({"after": 0}), json!({"events": []})),
+        (
+            "approve_arena",
+            json!({"name": "duel-pit"}),
+            json!({"arena": record("duel-pit", "active")}),
+        ),
+        (
+            "decline_arena",
+            json!({"name": "duel-pit", "reason": "Too close to another."}),
+            json!({"arena": record("duel-pit", "declined")}),
+        ),
+        (
+            "suspend_arena",
+            json!({"name": "duel-pit", "reason": "Offensive map."}),
+            json!({"arena": record("duel-pit", "suspended")}),
+        ),
+        (
+            "archive_arena",
+            json!({"name": "duel-pit"}),
+            json!({"arena": record("duel-pit", "archived")}),
+        ),
+        (
+            "revive_arena",
+            json!({"name": "duel-pit"}),
+            json!({"arena": record("duel-pit", "active")}),
+        ),
+        (
+            "transfer_arena",
+            json!({"name": "duel-pit", "to": "orion"}),
+            json!({"arena": record("duel-pit", "active")}),
+        ),
+    ];
+    assert_eq!(cases.len(), site_link::ARENA_OPS.len());
+    for (op, args, result) in cases {
+        let app = s.call(Method::POST, &ops, Some(json!({"op": op, "args": args})));
+        let zone = answer_one(&mut ws, op, args.clone(), Ok(result.clone()));
+        let ((status, answer), ()) = tokio::join!(app, zone);
+        assert_eq!(status, StatusCode::OK, "{op}: {answer}");
+        assert_eq!(answer["ok"], result, "{op}");
+    }
+}
+
+#[tokio::test]
+async fn arena_staff_ops_are_the_zone_s_to_allow_and_its_refusals_reach_the_page() {
+    let s = site("arena-gate", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+
+    // The bound player's group lacks zonelink_arenas: the zone refuses, the site says so.
+    let approve = json!({"name": "duel-pit"});
+    let app = s.call(
+        Method::POST,
+        &ops,
+        Some(json!({"op": "approve_arena", "args": approve})),
+    );
+    let zone = answer_one(
+        &mut ws,
+        "approve_arena",
+        approve.clone(),
+        Err(json!({
+        "code": "forbidden", "message": "Your group may not decide arenas."})),
+    );
+    let ((status, answer), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(
+        (
+            answer["error"]["code"].as_str(),
+            answer["error"]["zone_code"].as_str()
+        ),
+        (Some("zone_error"), Some("forbidden"))
+    );
+
+    // An arena refusal keeps which limit it was.
+    let req = json!({"name": "duel-pit", "pitch": "One on one."});
+    let app = s.call(
+        Method::POST,
+        &ops,
+        Some(json!({"op": "request_arena", "args": req})),
+    );
+    let zone = answer_one(
+        &mut ws,
+        "request_arena",
+        req.clone(),
+        Err(json!({
+        "code": "limit_reached", "message": "You have an arena already.", "limit": "per_player"})),
+    );
+    let ((status, answer), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["error"]["zone_code"], "limit_reached");
+    assert_eq!(answer["error"]["detail"]["limit"], "per_player", "{answer}");
+
+    // A change from another site, and another account's request, never reach the zone.
+    let (status, _, body) = s
+        .post_raw(
+            &ops,
+            json!({"op": "suspend_arena", "args": {"name": "duel-pit", "reason": "x"}}),
+            &[("origin", "https://elsewhere.example")],
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("bad_origin"), "{body}");
+    let (status, _) = s
+        .call_as(
+            &s.other,
+            Method::POST,
+            &ops,
+            Some(json!({"op": "list_my_arenas", "args": {}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let quiet =
+        tokio::time::timeout(std::time::Duration::from_millis(200), next_frame(&mut ws)).await;
+    assert!(quiet.is_err(), "nothing was relayed");
+}
+
+#[tokio::test]
+async fn arena_requests_are_limited_per_account_and_a_refused_name_is_not_counted() {
+    let s = site("arena-limit", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    let limit = Scope::ArenaRequests.default_limit().burst as usize;
+    let names = [
+        "arena-a", "arena-b", "arena-c", "arena-d", "arena-e", "arena-f", "arena-g",
+    ];
+    let mut names = names.iter();
+    let mut ask = async |code: &str| {
+        let args = json!({"name": names.next().expect("a name"), "pitch": "p"});
+        let app = s.call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "request_arena", "args": args})),
+        );
+        let zone = answer_one(
+            &mut ws,
+            "request_arena",
+            args.clone(),
+            Err(json!({
+            "code": code, "message": "No.", "limit": "per_day"})),
+        );
+        let ((status, _), ()) = tokio::join!(app, zone);
+        assert_eq!(status, StatusCode::CONFLICT);
+    };
+    // Names the zone will not take cost nothing; other refusals count.
+    for _ in 0..limit {
+        ask("name_taken").await;
+    }
+    ask("name_refused").await;
+    for _ in 0..limit {
+        ask("limit_reached").await;
+    }
+    let (status, answer) = s
+        .call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "request_arena", "args": {"name": "late", "pitch": "p"}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+    assert_eq!(answer["error"]["code"], "rate_limited");
+    // Reading is not held back by it.
+    let app = s.call(
+        Method::POST,
+        &ops,
+        Some(json!({"op": "list_my_arenas", "args": {}})),
+    );
+    let zone = answer_one(
+        &mut ws,
+        "list_my_arenas",
+        json!({}),
+        Ok(json!({"arenas": []})),
+    );
+    let ((status, _), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK);
+}
+
+fn event(seq: u64, arena: &str, kind: &str, reason: Option<&str>) -> Frame {
+    let Value::Object(event) = json!({"seq": seq, "at": 1_800_000_000 + seq, "arena": arena,
+        "kind": kind, "owner": "nova", "by": if kind == "requested" { "nova" } else { "rhea" },
+        "reason": reason})
+    else {
+        unreachable!()
+    };
+    Frame::ArenaEvent { event }
+}
+
+#[tokio::test]
+async fn the_public_arena_list_and_log_show_what_the_zone_sent_and_nothing_private() {
+    let s = site("arena-public", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    for f in [
+        event(1, "duel-pit", "requested", None),
+        event(2, "duel-pit", "approved", None),
+        event(3, "duel-pit", "created", None),
+        event(4, "racing", "requested", None),
+        event(5, "racing", "declined", Some("Too close to another arena.")),
+    ] {
+        send(&mut ws, f).await;
+    }
+    // The pitch comes from a relayed answer's record.
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    let args = json!({"name": "duel-pit"});
+    let app = s.call(
+        Method::POST,
+        &ops,
+        Some(json!({"op": "arena_status", "args": args})),
+    );
+    let zone = answer_one(
+        &mut ws,
+        "arena_status",
+        args.clone(),
+        Ok(json!({"arena": record("duel-pit", "active")})),
+    );
+    let ((status, _), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, list) = s.public(&format!("/api/zones/{zone_id}/arenas")).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(
+        list,
+        json!({"arenas": [{"name": "duel-pit", "owner": "nova",
+        "pitch": "One on one, warbirds only.", "created": 1_800_000_003}]})
+    );
+
+    let (status, log) = s.public(&format!("/api/zones/{zone_id}/arena-log")).await;
+    assert_eq!(status, StatusCode::OK, "{log}");
+    let events = log["events"].as_array().expect("events");
+    assert_eq!(events.len(), 5);
+    assert_eq!(
+        events[4],
+        json!({"seq": 5, "at": 1_800_000_005, "arena": "racing",
+        "kind": "declined", "owner": "nova", "by": "rhea", "reason": "Too close to another arena."})
+    );
+    let (_, some) = s
+        .public(&format!(
+            "/api/zones/{zone_id}/arena-log?arena=racing&after=4"
+        ))
+        .await;
+    assert_eq!(some["events"].as_array().map(Vec::len), Some(1), "{some}");
+
+    // Nothing about the account or its binding: no email, pilot name or binding id.
+    let text = format!("{list}{log}");
+    for private in ["example.org", "Nova", "binding", "account", "192.0.2"] {
+        assert!(!text.contains(private), "{private} in {text}");
+    }
+
+    // Not linked, not an arena name, not a known query member.
+    let (status, _) = s.public("/api/zones/no-such-zone/arenas").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = s.public("/api/zones/no-such-zone/arena-log").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = s
+        .public(&format!("/api/zones/{zone_id}/arena-log?arena=9lives"))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = s
+        .public(&format!("/api/zones/{zone_id}/arena-log?ip=1"))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn the_public_arena_pages_are_limited_per_client_address() {
+    let s = site("arena-public-limit", true).await;
+    let (_ws, zone_id) = s.linked_zone().await;
+    let burst = Scope::PublicArenas.default_limit().burst;
+    for i in 0..burst {
+        let path = if i % 2 == 0 { "arenas" } else { "arena-log" };
+        let (status, _) = s.public(&format!("/api/zones/{zone_id}/{path}")).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, answer) = s.public(&format!("/api/zones/{zone_id}/arenas")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+}

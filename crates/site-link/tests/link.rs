@@ -712,3 +712,239 @@ fn a_bind_with_a_name_over_the_spec_limit_closes_the_connection() {
     assert!(out.is_empty() && closed, "{out:?}");
     assert_eq!(s.link.zones(vega).expect("zones")[0].bindings.len(), 1);
 }
+
+// --- arenas (zone-link 0.3.0) -------------------------------------------------------------------
+
+fn arena_event(seq: u64, arena: &str, kind: &str, owner: &str, reason: Option<&str>) -> Frame {
+    let Value::Object(event) = json!({
+        "seq": seq, "at": T0 + seq as i64, "arena": arena, "kind": kind, "owner": owner,
+        "by": if kind == "requested" { json!(owner) } else { json!("rhea") },
+        "reason": reason,
+    }) else {
+        unreachable!()
+    };
+    Frame::ArenaEvent { event }
+}
+
+#[test]
+fn arena_events_are_kept_and_say_which_arenas_are_active() {
+    let s = site("arena-events");
+    let nova = s.member("Nova", "nova@example.org");
+    let (mut z, zone_id, _) = s.linked(nova, Some("Nova"));
+    for f in [
+        arena_event(1, "duel-pit", "requested", "nova", None),
+        arena_event(2, "duel-pit", "approved", "nova", None),
+        arena_event(3, "duel-pit", "created", "nova", None),
+        arena_event(4, "racing", "requested", "orion", None),
+        arena_event(
+            5,
+            "racing",
+            "declined",
+            "orion",
+            Some("Too close to an existing arena."),
+        ),
+        arena_event(6, "flagwar", "requested", "lyra", None),
+        arena_event(7, "flagwar", "approved", "lyra", None),
+        arena_event(8, "flagwar", "created", "lyra", None),
+        arena_event(9, "flagwar", "suspended", "lyra", Some("Offensive map.")),
+        arena_event(10, "duel-pit", "transferred", "orion", None),
+        // A repeat of an event the site has changes nothing.
+        arena_event(3, "duel-pit", "created", "nova", None),
+    ] {
+        let (out, closed) = z.say_raw(&f.to_text());
+        assert!(!closed && out.is_empty(), "{out:?}");
+    }
+    let list = s
+        .link
+        .public_arenas(&zone_id)
+        .expect("list")
+        .expect("linked");
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(
+        (
+            list[0].name.as_str(),
+            list[0].owner.as_str(),
+            list[0].created
+        ),
+        ("duel-pit", "orion", Some(T0 + 3)),
+        "the transfer moved it, the suspended and declined ones are not listed"
+    );
+    let log = s
+        .link
+        .public_arena_log(&zone_id, None, 0)
+        .expect("log")
+        .expect("linked");
+    assert_eq!(
+        log.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        (1..=10).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        log[4].reason.as_deref(),
+        Some("Too close to an existing arena.")
+    );
+    let later = s
+        .link
+        .public_arena_log(&zone_id, Some("flagwar"), 6)
+        .expect("log")
+        .expect("linked");
+    assert_eq!(
+        later.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        vec![7, 8, 9]
+    );
+    assert!(
+        s.link
+            .public_arenas("no-such-zone")
+            .expect("list")
+            .is_none()
+    );
+
+    // An answer's records give the pitch, which events do not carry.
+    let answer = json!({"arena": {"name": "duel-pit", "owner": "Orion", "state": "active",
+        "template": "default", "pitch": "One on one, warbirds only.", "reason": null}});
+    s.link
+        .note_arena_records(&zone_id, answer.as_object().expect("object"));
+    let list = s
+        .link
+        .public_arenas(&zone_id)
+        .expect("list")
+        .expect("linked");
+    assert_eq!(list[0].pitch.as_deref(), Some("One on one, warbirds only."));
+}
+
+#[test]
+fn a_malformed_arena_event_closes_the_connection() {
+    let s = site("arena-malformed");
+    let nova = s.member("Nova", "nova@example.org");
+    let (mut z, zone_id, _) = s.linked(nova, Some("Nova"));
+    let (_, closed) = z.say_raw(&arena_event(1, "duel-pit", "created", "Nova", None).to_text());
+    assert!(closed, "an owner in upper case is malformed");
+    let log = s
+        .link
+        .public_arena_log(&zone_id, None, 0)
+        .expect("log")
+        .expect("linked");
+    assert!(log.is_empty());
+}
+
+#[test]
+fn arena_events_are_kept_up_to_a_bound_per_zone_and_go_with_the_zone() {
+    let s = site("arena-prune");
+    let nova = s.member("Nova", "nova@example.org");
+    let (mut z, zone_id, _) = s.linked(nova, Some("Nova"));
+    let n = site_link::ARENA_EVENTS_KEPT as u64 + 5;
+    for seq in 1..=n {
+        let kind = if seq % 2 == 1 { "suspended" } else { "revived" };
+        assert!(
+            z.session
+                .on_text(&arena_event(seq, "duel-pit", kind, "nova", Some("x")).to_text())
+        );
+    }
+    let mut seqs = Vec::new();
+    let mut after = 0;
+    loop {
+        let page = s
+            .link
+            .public_arena_log(&zone_id, None, after)
+            .expect("log")
+            .expect("linked");
+        assert!(page.len() <= site_link::ARENA_LOG_PAGE as usize);
+        let Some(last) = page.last() else { break };
+        after = last.seq;
+        seqs.extend(page.iter().map(|e| e.seq));
+    }
+    assert_eq!(seqs.len() as i64, site_link::ARENA_EVENTS_KEPT);
+    assert_eq!(
+        (seqs[0], *seqs.last().expect("last")),
+        (6, n),
+        "the oldest went"
+    );
+    // The last event (an odd seq) suspended it.
+    assert!(
+        s.link
+            .public_arenas(&zone_id)
+            .expect("list")
+            .expect("linked")
+            .is_empty()
+    );
+
+    let (_, closed) = z.say_raw(&Frame::Unlink.to_text());
+    assert!(closed);
+    assert!(
+        s.link
+            .public_arena_log(&zone_id, None, 0)
+            .expect("log")
+            .is_none()
+    );
+    let left: i64 = rusqlite::Connection::open(&s.path)
+        .expect("db")
+        .query_row("SELECT count(*) FROM link_arena_events", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!(left, 0, "the zone's events went with it");
+}
+
+#[test]
+fn a_request_after_a_decline_keeps_the_new_pitch_whatever_the_order() {
+    let s = site("arena-rerequest");
+    let nova = s.member("Nova", "nova@example.org");
+    let (mut z, zone_id, _) = s.linked(nova, Some("Nova"));
+    let pitch = |p: &str, state: &str| {
+        json!({"arena": {"name": "duel-pit", "owner": "nova", "state": state,
+            "template": "default", "pitch": p, "reason": null}})
+    };
+    // The first request, answered and then its event, as a zone sends them; then a decline.
+    s.link.note_arena_records(
+        &zone_id,
+        pitch("First idea.", "requested").as_object().expect("o"),
+    );
+    for f in [
+        arena_event(1, "duel-pit", "requested", "nova", None),
+        arena_event(2, "duel-pit", "declined", "nova", Some("Too vague.")),
+    ] {
+        assert!(z.session.on_text(&f.to_text()));
+    }
+    // The second request: the answer comes first, then its event.
+    s.link.note_arena_records(
+        &zone_id,
+        pitch("Duels, warbirds only.", "requested")
+            .as_object()
+            .expect("o"),
+    );
+    for f in [
+        arena_event(3, "duel-pit", "requested", "nova", None),
+        arena_event(4, "duel-pit", "approved", "nova", None),
+        arena_event(5, "duel-pit", "created", "nova", None),
+    ] {
+        assert!(z.session.on_text(&f.to_text()));
+    }
+    let list = s
+        .link
+        .public_arenas(&zone_id)
+        .expect("list")
+        .expect("linked");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].pitch.as_deref(), Some("Duels, warbirds only."));
+    assert_eq!(list[0].created, Some(T0 + 5));
+}
+
+#[test]
+fn an_event_that_reuses_a_seq_is_not_kept() {
+    let s = site("arena-reset");
+    let nova = s.member("Nova", "nova@example.org");
+    let (mut z, zone_id, _) = s.linked(nova, Some("Nova"));
+    assert!(
+        z.session
+            .on_text(&arena_event(1, "duel-pit", "requested", "nova", None).to_text())
+    );
+    // The zone's log started again: seq 1 is another event now.
+    assert!(
+        z.session
+            .on_text(&arena_event(1, "racing", "requested", "orion", None).to_text())
+    );
+    let log = s
+        .link
+        .public_arena_log(&zone_id, None, 0)
+        .expect("log")
+        .expect("linked");
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].arena, "duel-pit");
+}

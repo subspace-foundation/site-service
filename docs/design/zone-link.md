@@ -1,7 +1,7 @@
 # Seam: the zone link
 
 **Built: phase 1** (crate `site-link`, on when `SITE_LINK_KEY` is set). The zone link (spec
-`zone-link`, 0.2.1) is the authenticated WebSocket a zone dials out to the site on. This page says
+`zone-link`, 0.3.0) is the authenticated WebSocket a zone dials out to the site on. This page says
 where the site end lives in this service and what it needs from accounts. The routes are in
 `docs/api.md`.
 
@@ -64,9 +64,13 @@ both copies later.
   proof is compared in constant time; an unknown zone and a wrong proof get the same
   `unauthorized`.
 - A request is relayed as the account's binding in that zone (the first, or the one named), with
-  at most 8 in flight per zone. The site relays the five read ops and the seven feature ops,
-  nothing else; it waits 10 seconds for a read op, 60 for `configure_feature` and
-  `remove_feature`, 180 for the ops that fetch a bundle.
+  at most 8 in flight per zone. The site relays the five read ops, the seven feature ops and the
+  ten arena ops, nothing else; it waits 10 seconds for a read op, 60 for `configure_feature`,
+  `remove_feature` and the arena ops that change records, 180 for the ops that fetch a bundle.
+- `arena_event` frames (0.3.0) are checked member by member (a bad one closes the connection) and
+  kept in `link_arena_events` (schema 5), the last 2000 per zone; `link_arenas` holds the owner,
+  state, pitch and creation time they imply, for the public arena list and log. The site keeps
+  no account data with them.
 - A feature op that fetches names its bundle by id and version; the site fills in the address,
   hash and signature from the Hub's catalogue (`SITE_FEATURES`), and relays nothing else. The
   zone still checks the source, hash and signature itself.

@@ -66,8 +66,10 @@ Times are Unix seconds.
 | `GET /api/me/zones` | | `200 {zones: [{zone_id, owner, online, software, ops, scopes, linked_at, seen_at, bindings: [{binding, name, bound_at}]}]}`: zones the account linked or has a player bound in |
 | `DELETE /api/me/zones/{zone_id}` | | `204`; the owner revokes the zone (it hears `revoked` and is refused after) |
 | `DELETE /api/me/bindings/{binding}` | | `204`; the site stops using this binding |
-| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log` (spec `zone-link` 0.2.1; see [Feature operations](#feature-operations)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
+| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena` (spec `zone-link` 0.3.0; see [Feature operations](#feature-operations) and [Arenas](#arenas)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
 | `GET /api/me/zones/{zone_id}/catalogue[?binding=]` | | `200 {features: [...], blocked, installed_known}`: the Foundation's feature catalogue, each entry marked for this zone (see [Feature operations](#feature-operations)) |
+| `GET /api/zones/{zone_id}/arenas` | | Public, no session. `200 {arenas: [{name, owner, pitch, created}]}`: the linked zone's active owned arenas, by name (see [Arenas](#arenas)); `404 not_found` for a zone that is not linked |
+| `GET /api/zones/{zone_id}/arena-log[?after=&arena=]` | | Public, no session. `200 {events: [{seq, at, arena, kind, owner, by, reason}]}`: the linked zone's arena log as the site has it, events with `seq` above `after` (default 0), of `arena` only if given, oldest first, at most 200. `400 bad_request` for an unknown query member or a name that is not an arena name |
 | `POST /api/me/game-pass` | `{name}`, a pilot name the account holds | `200 {name, pass, expires_at}`: a 22-character single-use password for that name, valid 60 seconds, for logging in to a zone on the central biller |
 | `POST /api/password/forgot` | `{login}`: a pilot name, or an email address if it holds an `@` (older pages may send `{email}`; never both) | `202 {"status": "check_email"}`, whether or not an account holds the name or address. The link goes to the account's own address. A name is only checked for length (3 to 19 characters, `invalid_name`) |
 | `POST /api/password/reset` | `{token, password}` | `200 {account, expires_at}`; every other session ends, signs in |
@@ -101,6 +103,11 @@ Token buckets, per client address (IPv6: per /64) and per target:
 | "Forgot password" by pilot name | pilot name, known or not | 3 an hour |
 | Link tokens tried (confirm, reset) | client address | 20 per 15 minutes |
 | Name, password and address changes | account | 30 an hour |
+| Requests relayed to zones | account | 120 per 10 minutes |
+| Feature ops that fetch or change | account and zone | 20 an hour |
+| `request_arena` relayed | account, in any zone | 3 a day |
+| Arena staff ops relayed | account and zone | 60 an hour |
+| Public arena list and log reads | client address | 60 a minute |
 
 Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not count against the
 account. A reset asked for by pilot name counts against the name, not the account's address:
@@ -126,7 +133,7 @@ read.
 ## The zone link
 
 Zones dial `wss://<site>/link/v1` with the WebSocket subprotocol `zone-link.1` (spec `zone-link`
-0.2.1 in subspace-extensions). The routes above are off (`503 link_off`) unless the service has a
+0.3.0 in subspace-extensions). The routes above are off (`503 link_off`) unless the service has a
 link key (`SITE_LINK_KEY`). Relayed requests are limited per account (120 per 10 minutes), zone
 connections per client address (30 per 10 minutes). A zone connection must be ready within 10 seconds, at most 64 may wait
 to be ready at once, and wrong bind codes are limited (5 per connection, 5 per player and 60 per zone an
@@ -154,6 +161,34 @@ are the site's:
   The zone may still finish; `list_features` shows what it did.
 - Feature ops count against the account's relayed requests and, those that fetch or change, also
   against 20 an hour per account and zone (see [Rate limits](#rate-limits)).
+
+## Arenas
+
+Since `zone-link` 0.3.0 a zone with the scope `arenas` lets its players own arenas. The site relays
+the arena ops as the account's binding, like any op, and keeps the zone's public arena log.
+
+- **The zone decides.** Any bound player may use `request_arena`, `arena_status`,
+  `list_my_arenas` and `arena_log`. The staff ops (`approve_arena`, `decline_arena`,
+  `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`) work only when the zone
+  gives the bound player's group `zonelink_arenas` (and `revive_arena` for an archived arena's
+  owner); the site does not know a zone's groups, so it relays them and passes on the zone's
+  `forbidden`. The zone's refusals `name_refused`, `name_taken`, `limit_reached` (with
+  `error.detail.limit`, `"per_player"` or `"per_day"`), `wrong_state`, `unknown_player` and
+  `occupied` are `409 zone_error`.
+- **From the site's own pages.** `request_arena` and the staff ops need the site's `Origin`, as
+  the feature ops that change do. The site waits 60 seconds for them, 10 for the reads.
+- **Limits.** On top of the account's relayed requests, `request_arena` is limited to 3 a day per
+  account over all zones (a name the zone refuses, `name_taken` or `name_refused`, is not counted), and the staff ops to 60 an hour per account and zone. The zone's own
+  policy (one arena per player, a few requests a day) is the real limit.
+- **The public log.** Zones send each change as an `arena_event` frame. The site keeps the last
+  2000 events of each zone and the state, owner and creation time each implies, for at most 1000
+  arenas per zone (active ones kept longest); a malformed event closes the connection, a repeat
+  (same `seq`) changes nothing, and a different event under a `seq` the site has (the zone's log
+  started again) is not kept and is logged. A pitch is not in the events: the site takes it, with the record's
+  owner and state, from the arena records in relayed answers. The public list and log show only player names (in lower case),
+  arena names, kinds, times, pitches and the zone's public reasons, never anything about accounts
+  or addresses. Unlinking or revoking a zone removes them. A player asking for an arena should be
+  told that their pitch and the decision will be public.
 
 ### Progress as events
 

@@ -168,6 +168,11 @@ pub fn router(state: AppState) -> Router {
             get(link::catalogue_for_zone),
         )
         .route("/api/me/bindings/{binding}", delete(link::unbind))
+        .route("/api/zones/{zone_id}/arenas", get(link::public_arenas))
+        .route(
+            "/api/zones/{zone_id}/arena-log",
+            get(link::public_arena_log),
+        )
         .route("/link/v1", get(link::zone_socket))
         .route("/api/password/forgot", post(forgot))
         .route("/api/password/reset", post(reset))

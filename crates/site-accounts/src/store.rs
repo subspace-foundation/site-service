@@ -20,7 +20,9 @@ use crate::error::Error;
 /// - 4: an account's email address is optional (`email`, `email_key` may be NULL), and an address
 ///   being added to an account without one waits in `pending_email`, `pending_email_key` until its
 ///   link is followed.
-pub const SCHEMA_VERSION: i64 = 4;
+/// - 5: the zones' public arena logs (`link_arena_events`) and the owned arenas they describe
+///   (`link_arenas`), zone-link 0.3.0. The `site-link` crate reads and writes them.
+pub const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA_1: &str = "
 CREATE TABLE accounts (
@@ -163,6 +165,38 @@ CREATE TABLE link_bindings (
     UNIQUE (zone_id, name_key)
 );
 CREATE INDEX link_bindings_account ON link_bindings(account_id);
+";
+
+/// Schema 5: what linked zones report of their owned arenas (zone-link 0.3.0 `arena_event`). Each
+/// zone's events are kept as it sent them, at most a bounded number (the oldest are pruned); each
+/// owned arena's owner, state and pitch follow from them. All of it is public in the zone's own
+/// log: player names, arena names, states and reasons, nothing about accounts. Removing a zone
+/// removes them.
+const SCHEMA_5: &str = "
+CREATE TABLE link_arena_events (
+    zone_id     TEXT NOT NULL REFERENCES link_zones(zone_id) ON DELETE CASCADE,
+    seq         INTEGER NOT NULL,
+    at          INTEGER NOT NULL,
+    arena       TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    owner       TEXT NOT NULL,
+    by_name     TEXT,
+    reason      TEXT,
+    received_at INTEGER NOT NULL,
+    PRIMARY KEY (zone_id, seq)
+);
+CREATE INDEX link_arena_events_arena ON link_arena_events(zone_id, arena, seq);
+
+CREATE TABLE link_arenas (
+    zone_id    TEXT NOT NULL REFERENCES link_zones(zone_id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    owner      TEXT NOT NULL,
+    state      TEXT NOT NULL,
+    pitch      TEXT,
+    created_at INTEGER,
+    changed_at INTEGER NOT NULL,
+    PRIMARY KEY (zone_id, name)
+);
 ";
 
 /// Schema 4 rebuilds `accounts` (SQLite cannot drop a NOT NULL), keeping every row and id. It
@@ -370,6 +404,12 @@ impl Store {
             })();
             self.db.execute_batch("PRAGMA foreign_keys = ON")?;
             step?;
+        }
+        if version < 5 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_5)?;
+            tx.execute_batch("PRAGMA user_version = 5")?;
+            tx.commit()?;
         }
         Ok(())
     }
@@ -865,6 +905,27 @@ mod tests {
         let left: i64 =
             s.db.query_row(
                 "SELECT (SELECT count(*) FROM pilot_names) + (SELECT count(*) FROM sessions)",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count");
+        assert_eq!(left, 0);
+        // Schema 5's arena tables are there, and go with their zone.
+        s.db.execute_batch(
+            "INSERT INTO accounts (id, password_hash, created_at, password_changed_at)
+                VALUES (900, 'h', 1, 1);
+             INSERT INTO link_zones (zone_id, owner_id, secret, linked_at)
+                VALUES ('z1', 900, X'00', 1);
+             INSERT INTO link_arena_events (zone_id, seq, at, arena, kind, owner, received_at)
+                VALUES ('z1', 1, 1, 'duel-pit', 'requested', 'nova', 1);
+             INSERT INTO link_arenas (zone_id, name, owner, state, changed_at)
+                VALUES ('z1', 'duel-pit', 'nova', 'requested', 1);
+             DELETE FROM link_zones WHERE zone_id = 'z1';",
+        )
+        .expect("schema 5");
+        let left: i64 =
+            s.db.query_row(
+                "SELECT (SELECT count(*) FROM link_arena_events) + (SELECT count(*) FROM link_arenas)",
                 [],
                 |r| r.get(0),
             )
