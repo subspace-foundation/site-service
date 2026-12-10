@@ -54,6 +54,12 @@ pub enum Scope {
     ArenaOps,
     /// Reads of the public arena list and log from one client address.
     PublicArenas,
+    /// Owner writes (settings, map, files, pack) relayed for one account in one zone. The
+    /// zone's `WritesPerMinute` is the real limit; this keeps one account from making a zone
+    /// fetch for it all day.
+    OwnerWrites,
+    /// Files uploaded by one account (besides its daily and storage limits).
+    Uploads,
 }
 
 /// A limit: `burst` actions at once, refilled evenly over `per_secs`.
@@ -84,6 +90,8 @@ impl Scope {
             Scope::ArenaRequests => l(3, 86_400),
             Scope::ArenaOps => l(60, 3600),
             Scope::PublicArenas => l(60, 60),
+            Scope::OwnerWrites => l(60, 3600),
+            Scope::Uploads => l(10, 600),
         }
     }
 }

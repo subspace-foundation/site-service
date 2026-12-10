@@ -66,10 +66,14 @@ Times are Unix seconds.
 | `GET /api/me/zones` | | `200 {zones: [{zone_id, owner, online, software, ops, scopes, linked_at, seen_at, bindings: [{binding, name, bound_at}]}]}`: zones the account linked or has a player bound in |
 | `DELETE /api/me/zones/{zone_id}` | | `204`; the owner revokes the zone (it hears `revoked` and is refused after) |
 | `DELETE /api/me/bindings/{binding}` | | `204`; the site stops using this binding |
-| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena` (spec `zone-link` 0.3.0; see [Feature operations](#feature-operations) and [Arenas](#arenas)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
+| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`, or the owner writes `set_arena_settings`, `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content` (spec `zone-link` 0.4.0; see [Feature operations](#feature-operations), [Arenas](#arenas) and [Owner writes](#owner-writes)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`, `section`, `key`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
 | `GET /api/me/zones/{zone_id}/catalogue[?binding=]` | | `200 {features: [...], blocked, installed_known}`: the Foundation's feature catalogue, each entry marked for this zone (see [Feature operations](#feature-operations)) |
 | `GET /api/zones/{zone_id}/arenas` | | Public, no session. `200 {arenas: [{name, owner, pitch, created}]}`: the linked zone's active owned arenas, by name (see [Arenas](#arenas)); `404 not_found` for a zone that is not linked |
-| `GET /api/zones/{zone_id}/arena-log[?after=&arena=]` | | Public, no session. `200 {events: [{seq, at, arena, kind, owner, by, reason}]}`: the linked zone's arena log as the site has it, events with `seq` above `after` (default 0), of `arena` only if given, oldest first, at most 200. `400 bad_request` for an unknown query member or a name that is not an arena name |
+| `POST /api/me/uploads?kind=map\|file\|pack` | the file itself as the body | `201 {name, kind, url, size, sha256, created_at, expires_at}`: kept for an owner write to name by `url` and `sha256` (see [Owner uploads](#owner-uploads)). Needs the site's `Origin`. `413 too_large`, `422 invalid_file` (not a file of that kind), `429 limit_reached` (`error.detail.limit` `"per_day"`), `409 limit_reached` (`"storage"`); `404 not_found` when the site takes no uploads |
+| `GET /api/me/uploads` | | `200 {uploads: [...], limits: {map, file, pack, per_day, storage, keep_days}}`, newest first |
+| `DELETE /api/me/uploads/{name}` | | `204`; `404 no_such_upload` if the account has none of that name. A zone that fetched it keeps its copy |
+| `GET /u/{name}` | | Public. An upload, only ever as a download (see [Owner uploads](#owner-uploads)); `404` for any other name |
+| `GET /api/zones/{zone_id}/arena-log[?after=&arena=]` | | Public, no session. `200 {events: [{seq, at, arena, kind, owner, by, reason, change?}]}`: the linked zone's arena log as the site has it, events with `seq` above `after` (default 0), of `arena` only if given, oldest first, at most 200. `400 bad_request` for an unknown query member or a name that is not an arena name |
 | `POST /api/me/game-pass` | `{name}`, a pilot name the account holds | `200 {name, pass, expires_at}`: a 22-character single-use password for that name, valid 60 seconds, for logging in to a zone on the central biller |
 | `POST /api/password/forgot` | `{login}`: a pilot name, or an email address if it holds an `@` (older pages may send `{email}`; never both) | `202 {"status": "check_email"}`, whether or not an account holds the name or address. The link goes to the account's own address. A name is only checked for length (3 to 19 characters, `invalid_name`) |
 | `POST /api/password/reset` | `{token, password}` | `200 {account, expires_at}`; every other session ends, signs in |
@@ -107,6 +111,8 @@ Token buckets, per client address (IPv6: per /64) and per target:
 | Feature ops that fetch or change | account and zone | 20 an hour |
 | `request_arena` relayed | account, in any zone | 3 a day |
 | Arena staff ops relayed | account and zone | 60 an hour |
+| Owner writes relayed | account and zone | 60 an hour |
+| Uploads | account | 10 per 10 minutes (and 30 a day, 40 MiB kept) |
 | Public arena list and log reads | client address | 60 a minute |
 
 Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not count against the
@@ -133,7 +139,10 @@ read.
 ## The zone link
 
 Zones dial `wss://<site>/link/v1` with the WebSocket subprotocol `zone-link.1` (spec `zone-link`
-0.3.0 in subspace-extensions). The routes above are off (`503 link_off`) unless the service has a
+0.4.0 in subspace-extensions). The site's `ready` asks a known zone to catch it up on its arena
+log (`arena_after`: the highest `seq` the site has, 0 for none) and for `changed` events
+(`arena_changes: true`); a zone before 0.3.1 ignores both. A zone just linked by a claim gets
+`welcome`, not `ready`, and sends them from its next connection. The routes above are off (`503 link_off`) unless the service has a
 link key (`SITE_LINK_KEY`). Relayed requests are limited per account (120 per 10 minutes), zone
 connections per client address (30 per 10 minutes). A zone connection must be ready within 10 seconds, at most 64 may wait
 to be ready at once, and wrong bind codes are limited (5 per connection, 5 per player and 60 per zone an
@@ -184,11 +193,61 @@ the arena ops as the account's binding, like any op, and keeps the zone's public
   2000 events of each zone and the state, owner and creation time each implies, for at most 1000
   arenas per zone (active ones kept longest); a malformed event closes the connection, a repeat
   (same `seq`) changes nothing, and a different event under a `seq` the site has (the zone's log
-  started again) is not kept and is logged. A pitch is not in the events: the site takes it, with the record's
-  owner and state, from the arena records in relayed answers. The public list and log show only player names (in lower case),
+  started again) is not kept and is logged. Since 0.3.1 each frame carries the arena's `record`,
+  which the site takes whole (owner, state and pitch). For a zone that does not send records yet,
+  the site takes them from the arena records in relayed answers instead, until its connection sends
+  one. The public list and log show only player names (in lower case),
   arena names, kinds, times, pitches and the zone's public reasons, never anything about accounts
   or addresses. Unlinking or revoking a zone removes them. A player asking for an arena should be
   told that their pitch and the decision will be public.
+- **Changes.** A `changed` event (0.4.0) is kept as its summary only: `what` and, for that
+  `what`, `settings` (`section`, `key`, `value`), a file's `name`, `size` and `sha256`, or the
+  `pack`'s `id`, `version` and `sha256`, text cut to size. Anything else the zone sends with it,
+  a URL included, is dropped. The public log shows it as `change`.
+
+## Owner writes
+
+Since `zone-link` 0.4.0 an arena's owner (or staff) may change the arena itself: owner settings,
+its map, its level files and a cosmetic pack. The site relays `set_arena_settings`,
+`set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content` like
+the other arena ops; the zone decides who may write what (`OwnerWrites`, `OwnerSettings`,
+`Sources`) and checks every file it fetches.
+
+- **From the site's own pages.** The five writes need the site's `Origin`; `arena_content` is a
+  read and does not.
+- **Waits.** 90 seconds for `set_arena_map`, `add_arena_file` and `set_arena_pack` (the zone gives
+  a fetch 30 seconds, then checks the file and waits its turn), 60 for the other writes.
+- **Limits.** 60 writes an hour per account and zone, apart from the staff ops; the zone's
+  `WritesPerMinute` is the real limit.
+- **Refusals.** `bad_value` (with `error.detail.section` and `key`), `invalid_file`,
+  `invalid_pack` (with `error.detail.check`), `has_scripts`, `not_cosmetic`, `source_denied` and
+  `hash_mismatch` are `422 zone_error`; `pack_conflict` and `limit_reached` (`"per_minute"`,
+  `"files"`) `409`; `no_such_file` `404`; `fetch_failed` `502`.
+
+## Owner uploads
+
+An owner write names a file by URL. With `SITE_UPLOADS` the site keeps files owners upload and
+serves them for zones to fetch: a zone lists the upload host in `[Arenas] Sources` to take them.
+What owners upload is untrusted, so:
+
+- **Who.** A signed-in account, from the site's own pages (`Origin` required), 10 per 10 minutes,
+  30 a day, and at most 40 MiB kept per account. A map is at most 2 MiB, a level file 5 MiB, a pack
+  5 MiB; larger is refused before or while it is read.
+- **What.** The site checks each file for its kind before it keeps it: a map's tileset and tiles,
+  a level file's headers (sections, names, at most 16 MiB unpacked, nothing after the last), a
+  pack's zip structure. The zone checks it again in full. Anything else is `422 invalid_file`, and
+  nothing is kept.
+- **Where.** Under a random name (`<32 hex digits>.lvl|lvz|zip`) that says nothing about the
+  account, in a folder of its own. It is written aside, recorded, then put in place, so a name is
+  only ever served whole.
+- **How it is served.** `GET /u/{name}` serves only recorded names, as `application/octet-stream`
+  with `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and
+  `Content-Security-Policy: default-src 'none'; sandbox`: never as a page. `SITE_UPLOADS_URL`
+  must be on another host than the site, and `/u/` answers `404` to a request for the site's own
+  host, so nothing an owner uploads comes from the site's origin.
+- **How long.** 30 days; a zone keeps its own copy once it has fetched one. The hourly
+  housekeeping removes older uploads, and files in the folder that no account holds (its account
+  was removed, or an upload stopped half way) once they are an hour old.
 
 ### Progress as events
 

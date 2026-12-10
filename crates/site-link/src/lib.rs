@@ -32,7 +32,7 @@ use sha2::{Digest, Sha256};
 use site_accounts::Clock;
 use tokio::sync::{mpsc, oneshot};
 
-pub use proto::{ArenaEvent, ErrorObj, Frame, Software};
+pub use proto::{ArenaEvent, ArenaRecord, ErrorObj, Frame, Software};
 pub use seal::LinkKey;
 
 /// How long a claim or bind code works, in seconds (the spec's limit is 10 minutes).
@@ -91,11 +91,33 @@ pub const ARENA_OPS: &[&str] = &[
     "archive_arena",
     "revive_arena",
     "transfer_arena",
+    "set_arena_settings",
+    "set_arena_map",
+    "add_arena_file",
+    "remove_arena_file",
+    "set_arena_pack",
+    "arena_content",
 ];
-/// The arena ops that change a zone's records: `request_arena` and the staff ops.
+/// The owner writes of zone-link 0.4.0: an arena's owner (or staff) changing the arena itself.
+pub const OWNER_WRITES: &[&str] = &[
+    "set_arena_settings",
+    "set_arena_map",
+    "add_arena_file",
+    "remove_arena_file",
+    "set_arena_pack",
+];
+/// The arena ops that change a zone's records or an owned arena: `request_arena`, the staff ops
+/// and the owner writes.
 pub fn changes_arenas(op: &str) -> bool {
-    ARENA_OPS.contains(&op) && !matches!(op, "arena_status" | "list_my_arenas" | "arena_log")
+    ARENA_OPS.contains(&op)
+        && !matches!(
+            op,
+            "arena_status" | "list_my_arenas" | "arena_log" | "arena_content"
+        )
 }
+/// How long the site waits for an owner write that fetches a file: the zone gives the fetch 30
+/// seconds in all, then checks the file and waits its turn to write it.
+pub const OWNER_FETCH_TIMEOUT: Duration = Duration::from_secs(90);
 /// Events of one zone's arena log the site keeps; older ones are pruned.
 pub const ARENA_EVENTS_KEPT: i64 = 2000;
 /// Owned arenas of one zone the site keeps; past this, those changed longest ago go first,
@@ -128,6 +150,7 @@ pub fn timeout_for(op: &str) -> Duration {
     match op {
         "check_feature" | "install_feature" | "update_feature" => FETCHING_TIMEOUT,
         "configure_feature" | "remove_feature" => CHANGE_TIMEOUT,
+        "set_arena_map" | "add_arena_file" | "set_arena_pack" => OWNER_FETCH_TIMEOUT,
         // The zone carries out arena changes one at a time, so one may wait its turn.
         op if changes_arenas(op) => CHANGE_TIMEOUT,
         _ => REQUEST_TIMEOUT,
@@ -283,6 +306,8 @@ struct Live {
     ops: Vec<String>,
     scopes: Vec<String>,
     next_req: u64,
+    /// Whether this connection's `arena_event` frames carry `record` (zone-link 0.3.1).
+    sends_records: bool,
 }
 
 /// The link service.
@@ -651,20 +676,26 @@ impl Link {
     /// Keeps one event of a zone's arena log, and what it says of the arena. An event the site
     /// already has (by `seq`) changes nothing. Then prunes the zone's oldest events and arenas
     /// past [`ARENA_EVENTS_KEPT`] and [`ARENAS_KEPT`].
-    pub fn record_arena_event(&self, zone_id: &str, e: &ArenaEvent) -> rusqlite::Result<()> {
+    pub fn record_arena_event(
+        &self,
+        zone_id: &str,
+        e: &ArenaEvent,
+        record: Option<&ArenaRecord>,
+    ) -> rusqlite::Result<()> {
         let now = self.clock.now();
         let (Ok(seq), Ok(at)) = (i64::try_from(e.seq), i64::try_from(e.at)) else {
             return Ok(()); // beyond what SQLite keeps; no zone gets there
         };
         let mut db = lock(&self.db);
         let tx = db.transaction()?;
+        let change = e.change.as_ref().map(Value::to_string);
         let added = tx.execute(
             "INSERT OR IGNORE INTO link_arena_events
-                (zone_id, seq, at, arena, kind, owner, by_name, reason, received_at)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+                (zone_id, seq, at, arena, kind, owner, by_name, reason, received_at, change)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
              WHERE EXISTS (SELECT 1 FROM link_zones WHERE zone_id = ?1)",
             params![
-                zone_id, seq, at, e.arena, e.kind, e.owner, e.by, e.reason, now
+                zone_id, seq, at, e.arena, e.kind, e.owner, e.by, e.reason, now, change
             ],
         )?;
         if added == 0 {
@@ -718,6 +749,15 @@ impl Link {
                 params![zone_id, e.arena, e.owner, state, e.kind, at],
             )?;
         }
+        if let Some(r) = record {
+            // The record as the zone sends it is the arena as it is now (zone-link 0.3.1), so it
+            // is taken whole, the pitch included; an event caught up late may be older than it.
+            tx.execute(
+                "UPDATE link_arenas SET owner = ?3, state = ?4, pitch = ?5
+                 WHERE zone_id = ?1 AND name = ?2",
+                params![zone_id, r.name, r.owner, r.state, r.pitch],
+            )?;
+        }
         tx.execute(
             "DELETE FROM link_arena_events WHERE zone_id = ?1 AND seq <=
                 (SELECT seq FROM link_arena_events WHERE zone_id = ?1
@@ -740,6 +780,10 @@ impl Link {
     /// undoing the pitch (a request after a decline). Records that are not well formed are
     /// skipped.
     pub fn note_arena_records(&self, zone_id: &str, answer: &Map<String, Value>) {
+        if self.sends_records(zone_id) {
+            // The zone's events carry the records themselves: nothing to piece together.
+            return;
+        }
         let one = answer.get("arena").into_iter();
         let many = answer
             .get("arenas")
@@ -780,6 +824,30 @@ impl Link {
                 tracing::warn!(target: "link", "storage: {e}");
             }
         }
+    }
+
+    /// Whether the zone's connection now sends records with its arena events (zone-link 0.3.1),
+    /// which makes [`Link::note_arena_records`] unneeded.
+    pub fn sends_records(&self, zone_id: &str) -> bool {
+        lock(&self.live)
+            .get(zone_id)
+            .is_some_and(|l| l.sends_records)
+    }
+
+    /// The highest `seq` of the zone's arena log the site has, 0 for none: `ready`'s
+    /// `arena_after`.
+    pub fn last_arena_seq(&self, zone_id: &str) -> u64 {
+        lock(&self.db)
+            .query_row(
+                "SELECT coalesce(max(seq), 0) FROM link_arena_events WHERE zone_id = ?1",
+                params![zone_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(i64::unsigned_abs)
+            .unwrap_or_else(|e| {
+                tracing::warn!(target: "link", "storage: {e}");
+                0
+            })
     }
 
     /// Whether `zone_id` is a linked zone.
@@ -832,7 +900,7 @@ impl Link {
         let after = i64::try_from(after).unwrap_or(i64::MAX);
         let db = lock(&self.db);
         let mut q = db.prepare(
-            "SELECT seq, at, arena, kind, owner, by_name, reason FROM link_arena_events
+            "SELECT seq, at, arena, kind, owner, by_name, reason, change FROM link_arena_events
              WHERE zone_id = ?1 AND seq > ?2 AND (?3 IS NULL OR arena = ?3)
              ORDER BY seq LIMIT ?4",
         )?;
@@ -846,6 +914,9 @@ impl Link {
                     owner: r.get(4)?,
                     by: r.get(5)?,
                     reason: r.get(6)?,
+                    change: r
+                        .get::<_, Option<String>>(7)?
+                        .and_then(|c| serde_json::from_str(&c).ok()),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -962,6 +1033,7 @@ impl Link {
                 ops: hello.ops.clone(),
                 scopes: hello.scopes.clone(),
                 next_req: 0,
+                sends_records: false,
             },
         );
         if let Some(old) = old {
@@ -1189,8 +1261,13 @@ impl ZoneSession {
                 "This site does not know this zone, or its secret is wrong. Link it again.",
             );
         }
+        // Catch up on the arena log from the newest event the site has, and ask for `changed`
+        // events (zone-link 0.3.1 and 0.4.0; a zone that knows neither ignores both).
+        let arena_after = self.link.last_arena_seq(&zone_id);
         self.send(&Frame::Ready {
             zone_id: zone_id.clone(),
+            arena_after: Some(arena_after),
+            arena_changes: Some(true),
         });
         self.link.go_live(&zone_id, self.conn, &self.out, &hello);
         self.state = State::Ready { zone_id };
@@ -1299,11 +1376,20 @@ impl ZoneSession {
                 }
                 true
             }
-            Frame::ArenaEvent { event } => {
+            Frame::ArenaEvent { event, record } => {
                 // The frame parser checked every member.
-                if let Some(e) = proto::arena_event(&event)
-                    && let Err(err) = self.link.record_arena_event(zone_id, &e)
+                let Some(e) = proto::arena_event(&event) else {
+                    return true;
+                };
+                let record = record.and_then(|r| proto::arena_record(&r, &e.arena));
+                if record.is_some()
+                    && let Some(l) = lock(&self.link.live)
+                        .get_mut(zone_id)
+                        .filter(|l| l.conn == self.conn)
                 {
+                    l.sends_records = true;
+                }
+                if let Err(err) = self.link.record_arena_event(zone_id, &e, record.as_ref()) {
                     tracing::warn!(target: "link", "storage: {err}");
                 }
                 true

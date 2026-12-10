@@ -11,6 +11,7 @@ mod link;
 pub mod mailers;
 pub mod names;
 pub mod ratelimit;
+pub mod uploads;
 
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -49,6 +50,8 @@ struct Inner {
     admins: Arc<admin::Admins>,
     /// The folder of admin pages (`SITE_ADMIN_PAGES`), if any.
     admin_pages: Option<std::path::PathBuf>,
+    /// Owner uploads (`SITE_UPLOADS`), if the site takes them.
+    uploads: Option<Arc<uploads::Uploads>>,
 }
 
 impl AppState {
@@ -72,6 +75,7 @@ impl AppState {
             catalogue: None,
             admins: Arc::new(admin::Admins::none()),
             admin_pages: None,
+            uploads: None,
         }))
     }
 
@@ -92,6 +96,20 @@ impl AppState {
         };
         inner.admin_pages = Some(dir);
         Self(Arc::new(inner))
+    }
+
+    /// Takes owner uploads into `uploads`. Call before the state is shared.
+    pub fn with_uploads(self, uploads: Arc<uploads::Uploads>) -> Self {
+        let Ok(mut inner) = Arc::try_unwrap(self.0) else {
+            panic!("AppState::with_uploads is called before the state is cloned");
+        };
+        inner.uploads = Some(uploads);
+        Self(Arc::new(inner))
+    }
+
+    /// Owner uploads, if the site takes them (for housekeeping).
+    pub fn uploads(&self) -> Option<Arc<uploads::Uploads>> {
+        self.0.uploads.clone()
     }
 
     /// The admins (to reload them).
@@ -173,6 +191,14 @@ pub fn router(state: AppState) -> Router {
             "/api/zones/{zone_id}/arena-log",
             get(link::public_arena_log),
         )
+        .route(
+            "/api/me/uploads",
+            post(uploads::upload)
+                .layer(DefaultBodyLimit::max(uploads::UPLOAD_MAX))
+                .get(uploads::list),
+        )
+        .route("/api/me/uploads/{name}", delete(uploads::remove))
+        .route("/u/{name}", get(uploads::serve))
         .route("/link/v1", get(link::zone_socket))
         .route("/api/password/forgot", post(forgot))
         .route("/api/password/reset", post(reset))
@@ -240,9 +266,18 @@ impl From<Error> for ApiError {
             Error::WrongCredentials | Error::NotSignedIn => StatusCode::UNAUTHORIZED,
             Error::EmailNotVerified => StatusCode::FORBIDDEN,
             Error::InvalidToken => StatusCode::BAD_REQUEST,
+            Error::UploadLimit(site_accounts::UploadLimit::PerDay) => StatusCode::TOO_MANY_REQUESTS,
+            Error::UploadLimit(site_accounts::UploadLimit::Storage) => StatusCode::CONFLICT,
+            Error::NoSuchUpload => StatusCode::NOT_FOUND,
             Error::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
-        Self::new(status, e.code(), e.to_string())
+        let mut out = Self::new(status, e.code(), e.to_string());
+        if let Error::UploadLimit(l) = e {
+            let mut d = serde_json::Map::new();
+            d.insert("limit".into(), l.name().into());
+            out.zone_detail = Some(d);
+        }
+        out
     }
 }
 

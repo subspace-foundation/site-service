@@ -33,8 +33,31 @@ pub enum Error {
     NotSignedIn,
     /// The account already has an email address (changing it is not offered).
     EmailSet,
+    /// An upload would go over one of the account's upload limits.
+    UploadLimit(UploadLimit),
+    /// The account has no upload of that name.
+    NoSuchUpload,
     /// Storage or hashing failed; details are in the log, not here.
     Internal,
+}
+
+/// Which upload limit an upload would go over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadLimit {
+    /// Uploads in a day.
+    PerDay,
+    /// The bytes all of the account's uploads hold.
+    Storage,
+}
+
+impl UploadLimit {
+    /// The limit's name, as the API's `error.limit`.
+    pub fn name(self) -> &'static str {
+        match self {
+            UploadLimit::PerDay => "per_day",
+            UploadLimit::Storage => "storage",
+        }
+    }
 }
 
 impl Error {
@@ -53,6 +76,8 @@ impl Error {
             Error::InvalidToken => "invalid_token",
             Error::NotSignedIn => "not_signed_in",
             Error::EmailSet => "email_set",
+            Error::UploadLimit(_) => "limit_reached",
+            Error::NoSuchUpload => "no_such_upload",
             Error::Internal => "internal",
         }
     }
@@ -81,6 +106,14 @@ impl fmt::Display for Error {
             }
             Error::NotSignedIn => f.write_str("Sign in first."),
             Error::EmailSet => f.write_str("This account already has an email address."),
+            Error::UploadLimit(UploadLimit::PerDay) => f.write_str(
+                "You have uploaded as many files today as an account may. Try again tomorrow.",
+            ),
+            Error::UploadLimit(UploadLimit::Storage) => f.write_str(
+                "Your uploads already use all the room an account has. Remove one you no longer \
+                 need, or wait for old ones to expire.",
+            ),
+            Error::NoSuchUpload => f.write_str("You have no upload of that name."),
             Error::Internal => f.write_str("Something went wrong on our side. Try again shortly."),
         }
     }

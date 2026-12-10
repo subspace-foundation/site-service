@@ -52,9 +52,9 @@ fn parse_frame_vectors() {
 
 #[test]
 fn arena_event_frame_vectors() {
-    // zone-link 0.3.0's arena_event frame (arenas.json's parse_frame cases).
+    // zone-link 0.4.0 arena_event and ready frames (arenas.json's parse_frame cases).
     let cases = load("arena_frames");
-    assert_eq!(cases.len(), 18);
+    assert_eq!(cases.len(), 55);
     for c in &cases {
         let i = &c["input"];
         let max = i["max_bytes"]

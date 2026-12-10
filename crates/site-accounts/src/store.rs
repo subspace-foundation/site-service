@@ -22,7 +22,9 @@ use crate::error::Error;
 ///   link is followed.
 /// - 5: the zones' public arena logs (`link_arena_events`) and the owned arenas they describe
 ///   (`link_arenas`), zone-link 0.3.0. The `site-link` crate reads and writes them.
-pub const SCHEMA_VERSION: i64 = 5;
+/// - 6: what an owner write changed (`link_arena_events.change`, zone-link 0.4.0), and the files
+///   owners upload for their arenas (`uploads`).
+pub const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA_1: &str = "
 CREATE TABLE accounts (
@@ -197,6 +199,25 @@ CREATE TABLE link_arenas (
     changed_at INTEGER NOT NULL,
     PRIMARY KEY (zone_id, name)
 );
+";
+
+/// Schema 6: a `changed` event's summary, as JSON (zone-link 0.4.0), and owner uploads. An upload
+/// is a file in the site's upload folder under a random name; its row says whose it is, so limits
+/// can be kept and old files removed. The name never says whose it is. Removing an account
+/// removes its rows; the service then removes the files.
+const SCHEMA_6: &str = "
+ALTER TABLE link_arena_events ADD COLUMN change TEXT;
+
+CREATE TABLE uploads (
+    name       TEXT PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL,
+    size       INTEGER NOT NULL,
+    sha256     TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX uploads_account ON uploads(account_id, created_at);
+CREATE INDEX uploads_created ON uploads(created_at);
 ";
 
 /// Schema 4 rebuilds `accounts` (SQLite cannot drop a NOT NULL), keeping every row and id. It
@@ -411,6 +432,12 @@ impl Store {
             tx.execute_batch("PRAGMA user_version = 5")?;
             tx.commit()?;
         }
+        if version < 6 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_6)?;
+            tx.execute_batch("PRAGMA user_version = 6")?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -418,6 +445,21 @@ impl Store {
     pub fn tx(&mut self) -> Result<Tx<'_>, Error> {
         Ok(Tx(self.db.transaction()?))
     }
+}
+
+/// A file an owner uploaded (schema 6). The name is the random one it is served under.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Upload {
+    /// The random file name it is served under, like `3f…a1.lvl`.
+    pub name: String,
+    /// `map`, `file` or `pack`.
+    pub kind: String,
+    /// Its length in bytes.
+    pub size: i64,
+    /// Its SHA-256, in lower-case hex.
+    pub sha256: String,
+    /// When it was uploaded.
+    pub created_at: i64,
 }
 
 /// A transaction on the store. Dropped without [`commit`](Tx::commit), it rolls back.
@@ -760,6 +802,74 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// The account's uploads, newest first.
+    pub fn uploads(&self, account_id: i64) -> Result<Vec<Upload>, Error> {
+        let mut st = self.0.prepare(
+            "SELECT name, kind, size, sha256, created_at FROM uploads
+             WHERE account_id = ?1 ORDER BY created_at DESC, name",
+        )?;
+        let rows = st.query_map(params![account_id], |r| {
+            Ok(Upload {
+                name: r.get(0)?,
+                kind: r.get(1)?,
+                size: r.get(2)?,
+                sha256: r.get(3)?,
+                created_at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// How many uploads the account made after `since`, and the bytes all its uploads hold.
+    pub fn upload_use(&self, account_id: i64, since: i64) -> Result<(i64, i64), Error> {
+        Ok(self.0.query_row(
+            "SELECT coalesce(sum(created_at > ?2), 0), coalesce(sum(size), 0)
+             FROM uploads WHERE account_id = ?1",
+            params![account_id, since],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    /// Records an upload.
+    pub fn insert_upload(&self, account_id: i64, u: &Upload) -> Result<(), Error> {
+        self.0.execute(
+            "INSERT INTO uploads (name, account_id, kind, size, sha256, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![u.name, account_id, u.kind, u.size, u.sha256, u.created_at],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets one of the account's uploads. False if it has none of that name.
+    pub fn delete_upload(&self, account_id: i64, name: &str) -> Result<bool, Error> {
+        Ok(self.0.execute(
+            "DELETE FROM uploads WHERE account_id = ?1 AND name = ?2",
+            params![account_id, name],
+        )? > 0)
+    }
+
+    /// Forgets every upload made before `before`; returns their names.
+    pub fn prune_uploads(&self, before: i64) -> Result<Vec<String>, Error> {
+        let mut st = self
+            .0
+            .prepare("DELETE FROM uploads WHERE created_at < ?1 RETURNING name")?;
+        let rows = st.query_map(params![before], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Whether an upload of this name is recorded (for anyone).
+    pub fn upload_exists(&self, name: &str) -> Result<bool, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT 1 FROM uploads WHERE name = ?1",
+                params![name],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
     /// Housekeeping: deletes accounts with an address never confirmed and made before `unverified_before` (which
     /// frees their names), released names held since before `released_before`, and expired
     /// tokens and sessions. Returns how many accounts were deleted.
@@ -819,6 +929,65 @@ mod tests {
         let _ = std::fs::remove_file(&path2);
         drop(Store::open(&path2).expect("first"));
         assert!(Store::open(&path2).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_6_keeps_the_arena_log_and_adds_uploads() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v5-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v5.db");
+        let _ = std::fs::remove_file(&path);
+        {
+            let c = Connection::open(&path).expect("open");
+            for (i, step) in [SCHEMA_1, SCHEMA_2, SCHEMA_3].iter().enumerate() {
+                c.execute_batch(step).expect("step");
+                c.execute_batch(&format!("PRAGMA user_version = {}", i + 1))
+                    .expect("v");
+            }
+            drop(c);
+            drop(Store::open(&path).expect("to 5 and on"));
+        }
+        {
+            // Back to a schema 5 database with an event in its log.
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(
+                "DROP TABLE uploads;
+                 ALTER TABLE link_arena_events DROP COLUMN change;
+                 PRAGMA user_version = 5;
+                 INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
+                 VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
+                 INSERT INTO link_zones (zone_id, owner_id, secret, linked_at)
+                 VALUES ('z1', 1, x'00', 0);
+                 INSERT INTO link_arena_events
+                    (zone_id, seq, at, arena, kind, owner, by_name, reason, received_at)
+                 VALUES ('z1', 1, 0, 'duel-pit', 'requested', 'nova', 'nova', NULL, 0);",
+            )
+            .expect("v5 rows");
+        }
+        let mut s = Store::open(&path).expect("migrate");
+        let (n, change): (i64, Option<String>) =
+            s.db.query_row(
+                "SELECT count(*), max(change) FROM link_arena_events",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("events");
+        assert_eq!((n, change), (1, None));
+        let tx = s.tx().expect("tx");
+        let u = Upload {
+            name: "0123456789abcdef0123456789abcdef.lvl".into(),
+            kind: "map".into(),
+            size: 4,
+            sha256: "00".repeat(32),
+            created_at: 10,
+        };
+        tx.insert_upload(1, &u).expect("upload");
+        assert_eq!(tx.uploads(1).expect("list"), vec![u]);
+        assert_eq!(tx.upload_use(1, 9).expect("use"), (1, 4));
+        assert_eq!(tx.upload_use(1, 10).expect("use"), (0, 4));
+        drop(tx);
+        drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

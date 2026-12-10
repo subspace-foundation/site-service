@@ -1096,6 +1096,47 @@ async fn every_arena_op_is_relayed_for_the_account_s_binding() {
             json!({"name": "duel-pit", "to": "orion"}),
             json!({"arena": record("duel-pit", "active")}),
         ),
+        // The owner writes and arena_content (zone-link 0.4.0).
+        (
+            "set_arena_settings",
+            json!({"name": "duel-pit", "changes": [
+                {"section": "Misc", "key": "TeamMaxMines", "value": "4"}]}),
+            json!({"arena": record("duel-pit", "active"),
+                   "settings": [{"section": "Misc", "key": "TeamMaxMines", "value": "4"}]}),
+        ),
+        (
+            "set_arena_map",
+            json!({"name": "duel-pit", "map": "pit.lvl",
+                   "url": "https://files.example.org/u/0123456789abcdef0123456789abcdef.lvl",
+                   "sha256": SHA}),
+            json!({"arena": record("duel-pit", "active"), "applied": true}),
+        ),
+        (
+            "add_arena_file",
+            json!({"name": "duel-pit", "file": "walls.lvz",
+                   "url": "https://files.example.org/u/0123456789abcdef0123456789abcdef.lvz",
+                   "sha256": SHA}),
+            json!({"arena": record("duel-pit", "active")}),
+        ),
+        (
+            "remove_arena_file",
+            json!({"name": "duel-pit", "file": "walls.lvz"}),
+            json!({"arena": record("duel-pit", "active")}),
+        ),
+        (
+            "set_arena_pack",
+            json!({"name": "duel-pit",
+                   "url": "https://files.example.org/u/0123456789abcdef0123456789abcdef.zip",
+                   "sha256": SHA}),
+            json!({"arena": record("duel-pit", "active"),
+                   "pack": {"id": "example.owner-skin", "version": "1.0.0", "sha256": SHA}}),
+        ),
+        (
+            "arena_content",
+            json!({"name": "duel-pit"}),
+            json!({"arena": record("duel-pit", "active"), "map": null, "files": [],
+                   "pack": null, "settings": []}),
+        ),
     ];
     assert_eq!(cases.len(), site_link::ARENA_OPS.len());
     for (op, args, result) in cases {
@@ -1247,7 +1288,10 @@ fn event(seq: u64, arena: &str, kind: &str, reason: Option<&str>) -> Frame {
     else {
         unreachable!()
     };
-    Frame::ArenaEvent { event }
+    Frame::ArenaEvent {
+        event,
+        record: None,
+    }
 }
 
 #[tokio::test]
@@ -1337,4 +1381,275 @@ async fn the_public_arena_pages_are_limited_per_client_address() {
     }
     let (status, answer) = s.public(&format!("/api/zones/{zone_id}/arenas")).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+}
+
+#[tokio::test]
+async fn owner_writes_come_only_from_the_site_and_the_zone_s_refusals_reach_the_page() {
+    let s = site("owner-writes", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+
+    // A write without the site's Origin never reaches the zone; reading the content needs none.
+    for op in site_link::OWNER_WRITES {
+        let (status, _, body) = s
+            .post_raw(&ops, json!({"op": op, "args": {"name": "duel-pit"}}), &[])
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{op}: {body}");
+        assert!(body.contains("bad_origin"), "{body}");
+    }
+    let quiet =
+        tokio::time::timeout(std::time::Duration::from_millis(200), next_frame(&mut ws)).await;
+    assert!(quiet.is_err(), "nothing was relayed");
+    let content = json!({"name": "duel-pit"});
+    let app = s.post_raw(&ops, json!({"op": "arena_content", "args": content}), &[]);
+    let zone = answer_one(
+        &mut ws,
+        "arena_content",
+        content.clone(),
+        Ok(json!({"arena": record("duel-pit", "active")})),
+    );
+    let ((status, _, body), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Each refusal keeps its code, a fitting status and the members the spec gives it.
+    let cases = [
+        (
+            "set_arena_pack",
+            json!({"code": "has_scripts", "message": "Owner packs carry no scripts."}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            None,
+        ),
+        (
+            "set_arena_pack",
+            json!({"code": "not_cosmetic", "message": "Owner packs are art and sound only."}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            None,
+        ),
+        (
+            "set_arena_pack",
+            json!({"code": "invalid_pack", "message": "The pack is not one.",
+                   "check": {"code": "no_manifest", "where": "pack.toml", "message": "Missing."}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some((
+                "check",
+                json!({"code": "no_manifest", "where": "pack.toml",
+                                  "message": "Missing."}),
+            )),
+        ),
+        (
+            "set_arena_map",
+            json!({"code": "invalid_file", "message": "A tile is off the map."}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            None,
+        ),
+        (
+            "set_arena_settings",
+            json!({"code": "bad_value", "message": "Out of range.",
+                   "section": "Misc", "key": "TeamMaxMines"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some(("key", json!("TeamMaxMines"))),
+        ),
+        (
+            "add_arena_file",
+            json!({"code": "limit_reached", "message": "Ten files at most.", "limit": "files"}),
+            StatusCode::CONFLICT,
+            Some(("limit", json!("files"))),
+        ),
+        (
+            "set_arena_settings",
+            json!({"code": "limit_reached", "message": "Slow down.", "limit": "per_minute"}),
+            StatusCode::CONFLICT,
+            Some(("limit", json!("per_minute"))),
+        ),
+        (
+            "set_arena_pack",
+            json!({"code": "pack_conflict", "message": "The zone has that pack already."}),
+            StatusCode::CONFLICT,
+            None,
+        ),
+        (
+            "remove_arena_file",
+            json!({"code": "no_such_file", "message": "No such file."}),
+            StatusCode::NOT_FOUND,
+            None,
+        ),
+        (
+            "set_arena_map",
+            json!({"code": "source_denied", "message": "Not from there."}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            None,
+        ),
+        (
+            "set_arena_map",
+            json!({"code": "hash_mismatch", "message": "Not that file."}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            None,
+        ),
+        (
+            "set_arena_map",
+            json!({"code": "fetch_failed", "message": "It did not come."}),
+            StatusCode::BAD_GATEWAY,
+            None,
+        ),
+    ];
+    for (op, error, status, member) in cases {
+        let args = json!({"name": "duel-pit"});
+        let app = s.call(Method::POST, &ops, Some(json!({"op": op, "args": args})));
+        let zone = answer_one(&mut ws, op, args.clone(), Err(error.clone()));
+        let ((got, answer), ()) = tokio::join!(app, zone);
+        assert_eq!(got, status, "{op}: {answer}");
+        assert_eq!(answer["error"]["code"], "zone_error");
+        assert_eq!(answer["error"]["zone_code"], error["code"], "{answer}");
+        if let Some((k, v)) = member {
+            assert_eq!(answer["error"]["detail"][k], v, "{answer}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn owner_writes_are_limited_per_account_and_zone_apart_from_staff_ops() {
+    let s = site("owner-write-limit", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    let burst = Scope::OwnerWrites.default_limit().burst;
+    let args = json!({"name": "duel-pit", "file": "walls.lvz"});
+    for _ in 0..burst {
+        let app = s.call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "remove_arena_file", "args": args})),
+        );
+        let zone = answer_one(
+            &mut ws,
+            "remove_arena_file",
+            args.clone(),
+            Err(json!({"code": "no_such_file", "message": "No."})),
+        );
+        let ((status, _), ()) = tokio::join!(app, zone);
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let (status, answer) = s
+        .call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "remove_arena_file", "args": args})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+    assert_eq!(answer["error"]["code"], "rate_limited");
+    // Staff ops have their own bucket.
+    let approve = json!({"name": "duel-pit"});
+    let app = s.call(
+        Method::POST,
+        &ops,
+        Some(json!({"op": "approve_arena", "args": approve})),
+    );
+    let zone = answer_one(
+        &mut ws,
+        "approve_arena",
+        approve.clone(),
+        Ok(json!({"arena": record("duel-pit", "active")})),
+    );
+    let ((status, _), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK);
+}
+
+fn with_record(f: Frame, pitch: &str) -> Frame {
+    let Frame::ArenaEvent { event, .. } = f else {
+        unreachable!()
+    };
+    let mut r = record(event["arena"].as_str().expect("arena"), "active");
+    r["pitch"] = json!(pitch);
+    Frame::ArenaEvent {
+        event,
+        record: r.as_object().cloned(),
+    }
+}
+
+fn changed(seq: u64, change: Value) -> Frame {
+    let Value::Object(event) = json!({"seq": seq, "at": 1_800_000_000 + seq, "arena": "duel-pit",
+        "kind": "changed", "owner": "nova", "by": "nova", "reason": null, "change": change})
+    else {
+        unreachable!()
+    };
+    Frame::ArenaEvent {
+        event,
+        record: None,
+    }
+}
+
+#[tokio::test]
+async fn records_carry_the_pitch_and_changes_are_logged_as_their_summary_only() {
+    let s = site("arena-records", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    for f in [
+        event(1, "duel-pit", "requested", None),
+        with_record(event(2, "duel-pit", "approved", None), "From the record."),
+        changed(
+            3,
+            json!({"what": "settings", "settings": [
+                {"section": "Misc", "key": "TeamMaxMines", "value": "4", "extra": "dropped"}],
+                "note": "not in the spec"}),
+        ),
+        changed(
+            4,
+            json!({"what": "map", "name": "pit.lvl", "size": 1024, "sha256": SHA,
+                   "url": "https://files.example.org/u/secret.lvl"}),
+        ),
+        changed(5, json!({"what": "pack", "pack": null})),
+        changed(6, json!({"what": "file_removed", "name": "x".repeat(500)})),
+    ] {
+        send(&mut ws, f).await;
+    }
+    // A record in an answer does not overrule the zone's own once the zone sends them.
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    let args = json!({"name": "duel-pit"});
+    let app = s.call(
+        Method::POST,
+        &ops,
+        Some(json!({"op": "arena_status", "args": args})),
+    );
+    let mut old = record("duel-pit", "active");
+    old["pitch"] = json!("From an answer.");
+    let zone = answer_one(
+        &mut ws,
+        "arena_status",
+        args.clone(),
+        Ok(json!({"arena": old})),
+    );
+    let ((status, _), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, list) = s.public(&format!("/api/zones/{zone_id}/arenas")).await;
+    assert_eq!(list["arenas"][0]["pitch"], "From the record.", "{list}");
+
+    let (_, log) = s.public(&format!("/api/zones/{zone_id}/arena-log")).await;
+    let events = log["events"].as_array().expect("events");
+    assert_eq!(events.len(), 6, "{log}");
+    assert_eq!(
+        events[0].get("change"),
+        None,
+        "only changed events have one"
+    );
+    assert_eq!(
+        events[2]["change"],
+        json!({"what": "settings", "settings": [
+            {"section": "Misc", "key": "TeamMaxMines", "value": "4"}]})
+    );
+    assert_eq!(
+        events[3]["change"],
+        json!({"what": "map", "name": "pit.lvl", "size": 1024, "sha256": SHA})
+    );
+    assert_eq!(events[4]["change"], json!({"what": "pack", "pack": null}));
+    assert_eq!(
+        events[5]["change"]["name"]
+            .as_str()
+            .map(|n| n.chars().count()),
+        Some(64),
+        "cut to size"
+    );
+    let text = log.to_string();
+    for gone in ["extra", "not in the spec", "secret", "url"] {
+        assert!(!text.contains(gone), "{gone} in {text}");
+    }
 }

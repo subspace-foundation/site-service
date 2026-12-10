@@ -234,7 +234,9 @@ fn a_linked_zone_proves_its_secret_on_every_connection() {
     assert_eq!(
         out,
         vec![Frame::Ready {
-            zone_id: zone_id.clone()
+            zone_id: zone_id.clone(),
+            arena_after: Some(0),
+            arena_changes: Some(true),
         }]
     );
     assert!(!closed);
@@ -723,7 +725,10 @@ fn arena_event(seq: u64, arena: &str, kind: &str, owner: &str, reason: Option<&s
     }) else {
         unreachable!()
     };
-    Frame::ArenaEvent { event }
+    Frame::ArenaEvent {
+        event,
+        record: None,
+    }
 }
 
 #[test]
@@ -947,4 +952,79 @@ fn an_event_that_reuses_a_seq_is_not_kept() {
         .expect("linked");
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].arena, "duel-pit");
+}
+
+#[test]
+fn a_zone_that_dials_again_is_asked_for_the_events_after_the_last_one_kept_and_for_changes() {
+    let s = site("arena-catch-up");
+    let nova = s.member("Nova", "nova@example.org");
+    let (mut z, zone_id, secret) = s.linked(nova, Some("Nova"));
+    assert_eq!(s.link.last_arena_seq(&zone_id), 0);
+    assert!(!s.link.sends_records(&zone_id));
+    for f in [
+        arena_event(1, "duel-pit", "requested", "nova", None),
+        arena_event(7, "duel-pit", "approved", "nova", None),
+        arena_event(4, "racing", "requested", "orion", None),
+    ] {
+        let (out, closed) = z.say_raw(&f.to_text());
+        assert!(!closed && out.is_empty(), "{out:?}");
+    }
+    assert_eq!(
+        s.link.last_arena_seq(&zone_id),
+        7,
+        "the highest, not the last sent"
+    );
+    drop(z);
+
+    let mut z = s.zone();
+    let (out, closed) = z.prove(&zone_id, &secret);
+    assert!(!closed);
+    assert_eq!(
+        out,
+        vec![Frame::Ready {
+            zone_id: zone_id.clone(),
+            arena_after: Some(7),
+            arena_changes: Some(true),
+        }]
+    );
+
+    // A frame with the arena's record: the connection sends them, and the record is the
+    // arena as it is now, pitch and all.
+    let Frame::ArenaEvent { event, .. } = arena_event(8, "duel-pit", "created", "nova", None)
+    else {
+        unreachable!()
+    };
+    let Value::Object(record) = json!({"name": "duel-pit", "owner": "nova", "state": "active",
+        "template": "default", "pitch": "One on one.", "reason": null})
+    else {
+        unreachable!()
+    };
+    let f = Frame::ArenaEvent {
+        event,
+        record: Some(record),
+    };
+    let (out, closed) = z.say_raw(&f.to_text());
+    assert!(!closed && out.is_empty(), "{out:?}");
+    assert!(s.link.sends_records(&zone_id));
+    let list = s
+        .link
+        .public_arenas(&zone_id)
+        .expect("list")
+        .expect("linked");
+    assert_eq!(list[0].pitch.as_deref(), Some("One on one."), "{list:?}");
+    assert_eq!(s.link.last_arena_seq(&zone_id), 8);
+
+    // An answer's record is then not used: the zone's frames already say it.
+    let Value::Object(answer) = json!({"arena": {"name": "duel-pit", "owner": "nova",
+        "state": "active", "template": "default", "pitch": "Older.", "reason": null}})
+    else {
+        unreachable!()
+    };
+    s.link.note_arena_records(&zone_id, &answer);
+    let list = s
+        .link
+        .public_arenas(&zone_id)
+        .expect("list")
+        .expect("linked");
+    assert_eq!(list[0].pitch.as_deref(), Some("One on one."));
 }
