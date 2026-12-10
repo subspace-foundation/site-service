@@ -114,7 +114,7 @@ async fn serve() -> Result<(), String> {
         tracing::info!("admin pages from {}", dir.display());
     }
     if let Some((dir, url)) = &cfg.uploads {
-        let up = site_service::uploads::Uploads::new(dir.clone(), url)?;
+        let up = site_service::uploads::Uploads::new(dir.clone(), url, cfg.uploads_max)?;
         state = state.with_uploads(Arc::new(up));
         tracing::info!("owner uploads kept in {}, served at {url}", dir.display());
     }

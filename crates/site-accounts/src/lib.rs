@@ -654,6 +654,8 @@ pub struct UploadLimits {
     pub per_day: i64,
     /// Bytes all of an account's uploads may hold.
     pub bytes: i64,
+    /// Bytes all accounts' uploads may hold.
+    pub site_bytes: i64,
 }
 
 impl Accounts {
@@ -708,6 +710,7 @@ impl Accounts {
         let mut db = self.db();
         let tx = db.tx()?;
         let names = tx.prune_uploads(before)?;
+        tx.prune_upload_log(self.clock.now() - DAY)?;
         tx.commit()?;
         Ok(names)
     }
@@ -733,6 +736,9 @@ fn room(
     }
     if bytes.saturating_add(size) > l.bytes {
         return Err(Error::UploadLimit(UploadLimit::Storage));
+    }
+    if tx.uploads_total()?.saturating_add(size) > l.site_bytes {
+        return Err(Error::UploadLimit(UploadLimit::Site));
     }
     Ok(())
 }

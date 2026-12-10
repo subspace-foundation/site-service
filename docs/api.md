@@ -69,7 +69,7 @@ Times are Unix seconds.
 | `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`, or the owner writes `set_arena_settings`, `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content` (spec `zone-link` 0.4.0; see [Feature operations](#feature-operations), [Arenas](#arenas) and [Owner writes](#owner-writes)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`, `section`, `key`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
 | `GET /api/me/zones/{zone_id}/catalogue[?binding=]` | | `200 {features: [...], blocked, installed_known}`: the Foundation's feature catalogue, each entry marked for this zone (see [Feature operations](#feature-operations)) |
 | `GET /api/zones/{zone_id}/arenas` | | Public, no session. `200 {arenas: [{name, owner, pitch, created}]}`: the linked zone's active owned arenas, by name (see [Arenas](#arenas)); `404 not_found` for a zone that is not linked |
-| `POST /api/me/uploads?kind=map\|file\|pack` | the file itself as the body | `201 {name, kind, url, size, sha256, created_at, expires_at}`: kept for an owner write to name by `url` and `sha256` (see [Owner uploads](#owner-uploads)). Needs the site's `Origin`. `413 too_large`, `422 invalid_file` (not a file of that kind), `429 limit_reached` (`error.detail.limit` `"per_day"`), `409 limit_reached` (`"storage"`); `404 not_found` when the site takes no uploads |
+| `POST /api/me/uploads?kind=map\|file\|pack` | the file itself as the body | `201 {name, kind, url, size, sha256, created_at, expires_at}`: kept for an owner write to name by `url` and `sha256` (see [Owner uploads](#owner-uploads)). Needs the site's `Origin` and an arena the account owns. `403 not_an_owner`, `413 too_large`, `422 invalid_file` (not a file of that kind), `429 limit_reached` (`error.detail.limit` `"per_day"`), `409 limit_reached` (`"storage"`), `507 limit_reached` (`"site"`); `404 not_found` when the site takes no uploads |
 | `GET /api/me/uploads` | | `200 {uploads: [...], limits: {map, file, pack, per_day, storage, keep_days}}`, newest first |
 | `DELETE /api/me/uploads/{name}` | | `204`; `404 no_such_upload` if the account has none of that name. A zone that fetched it keeps its copy |
 | `GET /u/{name}` | | Public. An upload, only ever as a download (see [Owner uploads](#owner-uploads)); `404` for any other name |
@@ -141,8 +141,10 @@ read.
 Zones dial `wss://<site>/link/v1` with the WebSocket subprotocol `zone-link.1` (spec `zone-link`
 0.4.0 in subspace-extensions). The site's `ready` asks a known zone to catch it up on its arena
 log (`arena_after`: the highest `seq` the site has, 0 for none) and for `changed` events
-(`arena_changes: true`); a zone before 0.3.1 ignores both. A zone just linked by a claim gets
-`welcome`, not `ready`, and sends them from its next connection. The routes above are off (`503 link_off`) unless the service has a
+(`arena_changes: true`); a zone before 0.3.1 ignores both. The site also reads the log itself
+with `arena_log` (`with_changes`, as the zone's first binding, a page at a time until level):
+after a `welcome` (which asks for no changes), when an event comes after a gap in `seq`, and
+when a catch-up sends all 2000 frames it may, so nothing in between is skipped. The routes above are off (`503 link_off`) unless the service has a
 link key (`SITE_LINK_KEY`). Relayed requests are limited per account (120 per 10 minutes), zone
 connections per client address (30 per 10 minutes). A zone connection must be ready within 10 seconds, at most 64 may wait
 to be ready at once, and wrong bind codes are limited (5 per connection, 5 per player and 60 per zone an
@@ -230,9 +232,14 @@ An owner write names a file by URL. With `SITE_UPLOADS` the site keeps files own
 serves them for zones to fetch: a zone lists the upload host in `[Arenas] Sources` to take them.
 What owners upload is untrusted, so:
 
-- **Who.** A signed-in account, from the site's own pages (`Origin` required), 10 per 10 minutes,
-  30 a day, and at most 40 MiB kept per account. A map is at most 2 MiB, a level file 5 MiB, a pack
+- **Who.** A signed-in account, from the site's own pages (`Origin` required) that owns an arena, or has
+  asked for one, in a linked zone (by one of its bindings, as the zone's log says; anyone else
+  is `403 not_an_owner`). 10 per 10 minutes, 30 a day (removing uploads does not give any
+  back), and at most 40 MiB kept per account. A map is at most 2 MiB, a level file 5 MiB, a pack
   5 MiB; larger is refused before or while it is read.
+- **The site's room.** All uploads together hold at most `SITE_UPLOADS_MAX` (default 2 GiB),
+  and an upload that would leave less than 1 GiB free on the disk is refused (on Unix): both
+  are `507 limit_reached` with `error.detail.limit` `"site"`.
 - **What.** The site checks each file for its kind before it keeps it: a map's tileset and tiles,
   a level file's headers (sections, names, at most 16 MiB unpacked, nothing after the last), a
   pack's zip structure. The zone checks it again in full. Anything else is `422 invalid_file`, and
@@ -243,8 +250,8 @@ What owners upload is untrusted, so:
 - **How it is served.** `GET /u/{name}` serves only recorded names, as `application/octet-stream`
   with `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and
   `Content-Security-Policy: default-src 'none'; sandbox`: never as a page. `SITE_UPLOADS_URL`
-  must be on another host than the site, and `/u/` answers `404` to a request for the site's own
-  host, so nothing an owner uploads comes from the site's origin.
+  must be on another host than the site, and `/u/` answers only requests whose `Host` is that
+  URL's host (`404` otherwise), so nothing an owner uploads comes from the site's origin.
 - **How long.** 30 days; a zone keeps its own copy once it has fetched one. The hourly
   housekeeping removes older uploads, and files in the folder that no account holds (its account
   was removed, or an upload stopped half way) once they are an hour old.

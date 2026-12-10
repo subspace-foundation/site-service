@@ -44,11 +44,11 @@ pub const KEEP_DAYS: i64 = 30;
 /// The most the unpacked sections of a level file may add up to (zone-link 0.4.0).
 const LVZ_UNPACKED_MAX: u64 = 16 * 1024 * 1024;
 
-/// The limits [`Accounts`](site_accounts::Accounts) keeps for each account.
-pub const LIMITS: UploadLimits = UploadLimits {
-    per_day: PER_DAY,
-    bytes: STORAGE,
-};
+/// The most all uploads together hold unless `SITE_UPLOADS_MAX` says otherwise: 2 GiB.
+pub const SITE_MAX: i64 = 2 * 1024 * 1024 * 1024;
+/// The disk the uploads are on keeps at least this free: an upload that would leave less is
+/// refused (where the system says how much is free; on Unix).
+pub const FREE_FLOOR: u64 = 1024 * 1024 * 1024;
 
 /// Where uploads are kept and where they are served from.
 #[derive(Debug, Clone)]
@@ -56,17 +56,46 @@ pub struct Uploads {
     dir: PathBuf,
     /// The public base the names go after, like `https://files.example.org/u`.
     base: String,
+    /// The base's host (and port, if it says one), in lower case: the only `Host` `/u/` answers.
+    host: String,
+    /// The most all uploads together may hold.
+    max: i64,
 }
 
 impl Uploads {
-    /// Keeps uploads in `dir` (made if missing), served under `base`.
-    pub fn new(dir: PathBuf, base: &str) -> Result<Self, String> {
+    /// Keeps uploads in `dir` (made if missing), served under `base`, at most `max` bytes of
+    /// them in all.
+    pub fn new(dir: PathBuf, base: &str, max: i64) -> Result<Self, String> {
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("making the upload folder {}: {e}", dir.display()))?;
+        let base = base.trim_end_matches('/').to_owned();
+        let host = base
+            .split_once("://")
+            .and_then(|(_, r)| r.split('/').next())
+            .filter(|h| !h.is_empty())
+            .ok_or_else(|| format!("the upload URL {base:?} has no host"))?
+            .to_ascii_lowercase();
         Ok(Self {
             dir,
-            base: base.trim_end_matches('/').to_owned(),
+            base,
+            host,
+            max,
         })
+    }
+
+    /// The limits [`Accounts`](site_accounts::Accounts) keeps.
+    pub fn limits(&self) -> UploadLimits {
+        UploadLimits {
+            per_day: PER_DAY,
+            bytes: STORAGE,
+            site_bytes: self.max,
+        }
+    }
+
+    /// Whether the disk keeps [`FREE_FLOOR`] free after `size` more bytes. Where the system
+    /// cannot say, the site's own cap is the limit.
+    fn room_on_disk(&self, size: u64) -> bool {
+        free_space(&self.dir).is_none_or(|free| free >= FREE_FLOOR.saturating_add(size))
     }
 
     fn url(&self, name: &str) -> String {
@@ -157,6 +186,17 @@ impl Kind {
             Kind::Pack => check_zip(bytes),
         }
     }
+}
+
+#[cfg(unix)]
+fn free_space(dir: &FsPath) -> Option<u64> {
+    let s = rustix::fs::statvfs(dir).ok()?;
+    Some(s.f_bavail.saturating_mul(s.f_frsize))
+}
+
+#[cfg(not(unix))]
+fn free_space(_: &FsPath) -> Option<u64> {
+    None
 }
 
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
@@ -326,6 +366,28 @@ pub(crate) async fn upload(
             "This request did not say which site it came from.",
         ));
     }
+    // Uploads are for what owners write into their arenas: only a player who owns an arena,
+    // or has asked for one, in a linked zone may upload.
+    let owner = match st.link() {
+        Some(link) => {
+            let id = acct.id;
+            tokio::task::spawn_blocking(move || link.owns_arena(id))
+                .await
+                .map_err(|_| ApiError::internal())?
+                .map_err(|e| {
+                    tracing::error!(target: "uploads", "storage: {e}");
+                    ApiError::internal()
+                })?
+        }
+        None => false,
+    };
+    if !owner {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "not_an_owner",
+            "Uploads are for arena owners: own an arena in a linked zone, or ask for one, first.",
+        ));
+    }
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
@@ -335,13 +397,18 @@ pub(crate) async fn upload(
     }
     let id = acct.id;
     let size = declared.unwrap_or(0) as i64;
-    run(&st, move |a| a.upload_room(id, size, LIMITS)).await?;
+    let limits = up.limits();
+    run(&st, move |a| a.upload_room(id, size, limits)).await?;
     take_all(&st, &[(Scope::Uploads, &id.to_string())])?;
     let bytes = axum::body::to_bytes(body, q.kind.max())
         .await
         .map_err(|_| too_large(q.kind))?;
     if bytes.is_empty() {
         return Err(ApiError::bad_request_text("The upload is empty."));
+    }
+    if !up.room_on_disk(bytes.len() as u64) {
+        tracing::warn!(target: "uploads", "an upload was refused: the disk is nearly full");
+        return Err(site_accounts::Error::UploadLimit(site_accounts::UploadLimit::Site).into());
     }
     q.kind
         .check(&bytes)
@@ -369,7 +436,7 @@ pub(crate) async fn upload(
             ApiError::internal()
         })?;
     let r = row.clone();
-    let kept = match run(&st, move |a| a.add_upload(id, &r, LIMITS)).await {
+    let kept = match run(&st, move |a| a.add_upload(id, &r, limits)).await {
         Ok(k) => k,
         Err(e) => {
             let _ = std::fs::remove_file(&part);
@@ -441,13 +508,12 @@ pub(crate) async fn serve(
     let Ok(up) = uploads(&st) else {
         return crate::not_found().await.into_response();
     };
-    // Never from the site's own host, even if a proxy sends it there.
-    let site_host = st.0.origin.split_once("://").map_or("", |(_, h)| h);
+    // Only on the upload host: never the site's own, whatever a proxy sends here.
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    if host.eq_ignore_ascii_case(site_host) || !is_upload_name(&name) {
+    if !host.eq_ignore_ascii_case(&up.host) || !is_upload_name(&name) {
         return crate::not_found().await.into_response();
     }
     let n = name.clone();

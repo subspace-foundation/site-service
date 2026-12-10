@@ -268,6 +268,9 @@ impl From<Error> for ApiError {
             Error::InvalidToken => StatusCode::BAD_REQUEST,
             Error::UploadLimit(site_accounts::UploadLimit::PerDay) => StatusCode::TOO_MANY_REQUESTS,
             Error::UploadLimit(site_accounts::UploadLimit::Storage) => StatusCode::CONFLICT,
+            Error::UploadLimit(site_accounts::UploadLimit::Site) => {
+                StatusCode::INSUFFICIENT_STORAGE
+            }
             Error::NoSuchUpload => StatusCode::NOT_FOUND,
             Error::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };

@@ -48,6 +48,8 @@ pub enum UploadLimit {
     PerDay,
     /// The bytes all of the account's uploads hold.
     Storage,
+    /// The bytes all accounts' uploads hold, or the disk they are on.
+    Site,
 }
 
 impl UploadLimit {
@@ -56,6 +58,7 @@ impl UploadLimit {
         match self {
             UploadLimit::PerDay => "per_day",
             UploadLimit::Storage => "storage",
+            UploadLimit::Site => "site",
         }
     }
 }
@@ -113,6 +116,9 @@ impl fmt::Display for Error {
                 "Your uploads already use all the room an account has. Remove one you no longer \
                  need, or wait for old ones to expire.",
             ),
+            Error::UploadLimit(UploadLimit::Site) => {
+                f.write_str("The site has no room for more uploads just now. Try again later.")
+            }
             Error::NoSuchUpload => f.write_str("You have no upload of that name."),
             Error::Internal => f.write_str("Something went wrong on our side. Try again shortly."),
         }

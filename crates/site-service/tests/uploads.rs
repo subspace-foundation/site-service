@@ -13,6 +13,8 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use site_accounts::{Accounts, ManualClock, MemoryMailer};
+use site_link::proto::{self, Claim, Frame, Software};
+use site_link::{CodeKind, Link, LinkKey, ZoneSession};
 use site_service::ratelimit::{Limit, RateLimiter, Scope};
 use site_service::uploads::{self, Uploads};
 use site_service::{AppState, router};
@@ -21,6 +23,7 @@ use tower::ServiceExt;
 const ORIGIN: &str = "https://example.org";
 const COOKIE: &str = "__Host-fsid";
 const BASE: &str = "https://files.example.org/u";
+const UPLOAD_HOST: &str = "files.example.org";
 
 struct Site {
     dir: PathBuf,
@@ -29,6 +32,10 @@ struct Site {
     clock: Arc<ManualClock>,
     session: String,
     other: String,
+    /// An account that owns no arena.
+    stranger: String,
+    /// The zones' connections, kept open.
+    _zones: Vec<ZoneSession>,
 }
 
 impl Drop for Site {
@@ -38,20 +45,72 @@ impl Drop for Site {
 }
 
 fn site(tag: &str, with_uploads: bool, rate: Option<u32>) -> Site {
+    site_with(tag, with_uploads, rate, uploads::SITE_MAX)
+}
+
+/// Links a zone for the account by a claim typed by `name`, and has the zone say that `name`
+/// asked for an arena (`state` "requested") or had one and `kind` happened to it.
+fn own_arena(link: &Arc<Link>, account: i64, name: &str, kind: &str) -> ZoneSession {
+    let (mut z, _rx) = link.session().expect("room");
+    let code = link.new_code(account, CodeKind::Claim).expect("code");
+    let hello = Frame::Hello {
+        protocol: 1,
+        software: Software {
+            name: "test-zone".into(),
+            version: "1.0.0".into(),
+        },
+        ops: vec!["zone_info".into()],
+        scopes: vec!["read".into()],
+        zone_id: None,
+        claim: Some(Claim {
+            code: proto::normalize_code(&code.code).expect("code"),
+            name: Some(name.into()),
+        }),
+    };
+    assert!(z.on_text(&hello.to_text()));
+    let owner = name.to_lowercase();
+    for (seq, kind) in [(1, "requested"), (2, kind)] {
+        let serde_json::Value::Object(event) = serde_json::json!({"seq": seq,
+            "at": 1_800_000_000 + seq, "arena": "duel-pit", "kind": kind, "owner": owner,
+            "by": owner, "reason": if kind == "declined" { Some("No.") } else { None }})
+        else {
+            unreachable!()
+        };
+        let f = Frame::ArenaEvent {
+            event,
+            record: None,
+        };
+        assert!(z.on_text(&f.to_text()), "{kind}");
+    }
+    z
+}
+
+fn site_with(tag: &str, with_uploads: bool, rate: Option<u32>, max: i64) -> Site {
     let dir = std::env::temp_dir().join(format!("site-service-up-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("dir");
     let clock = Arc::new(ManualClock::at(1_800_000_000));
+    let path = dir.join("site.db");
     let accounts =
-        Accounts::in_memory(ORIGIN, clock.clone(), Arc::new(MemoryMailer::new())).expect("open");
-    let session = accounts
+        Accounts::open(&path, ORIGIN, clock.clone(), Arc::new(MemoryMailer::new())).expect("open");
+    let nova = accounts
         .sign_up_without_email("Nova", "correct horse")
-        .expect("sign up")
-        .token;
-    let other = accounts
+        .expect("sign up");
+    let vega = accounts
         .sign_up_without_email("Vega", "battery staple")
-        .expect("sign up")
-        .token;
+        .expect("sign up");
+    let orion = accounts
+        .sign_up_without_email("Orion", "horse battery")
+        .expect("sign up");
+    let link =
+        Arc::new(Link::open(&path, LinkKey::from_bytes([3; 32]), clock.clone()).expect("link"));
+    let zones = vec![
+        own_arena(&link, nova.account.id, "Nova", "approved"),
+        own_arena(&link, vega.account.id, "Vega", "requested"),
+        // Orion's request was declined: no arena, no uploads.
+        own_arena(&link, orion.account.id, "Orion", "declined"),
+    ];
+    let (session, other, stranger) = (nova.token, vega.token, orion.token);
     let mut limits = RateLimiter::new(clock.clone());
     if let Some(n) = rate {
         limits = limits.with_limit(
@@ -62,9 +121,10 @@ fn site(tag: &str, with_uploads: bool, rate: Option<u32>) -> Site {
             },
         );
     }
-    let mut state = AppState::new(accounts, limits, clock.clone(), ORIGIN, false, true);
+    let mut state =
+        AppState::new(accounts, limits, clock.clone(), ORIGIN, false, true).with_link(link);
     if with_uploads {
-        let up = Uploads::new(dir.join("uploads"), &format!("{BASE}/")).expect("uploads");
+        let up = Uploads::new(dir.join("uploads"), &format!("{BASE}/"), max).expect("uploads");
         state = state.with_uploads(Arc::new(up));
     }
     Site {
@@ -74,6 +134,8 @@ fn site(tag: &str, with_uploads: bool, rate: Option<u32>) -> Site {
         clock,
         session,
         other,
+        stranger,
+        _zones: zones,
     }
 }
 
@@ -105,6 +167,9 @@ impl Site {
         }
         if origin {
             b = b.header(header::ORIGIN, ORIGIN);
+        }
+        if path.starts_with("/u/") {
+            b = b.header(header::HOST, UPLOAD_HOST);
         }
         if length {
             b = b.header(header::CONTENT_LENGTH, body.len());
@@ -230,16 +295,32 @@ async fn an_upload_is_kept_under_a_random_name_and_served_only_as_a_download() {
 
     let got = s.get(&format!("/u/{name}")).await;
     assert_eq!(got.status, StatusCode::OK);
-    // Never from the site's own host.
+    // Only on the upload host: never the site's own, another, or none.
+    for host in [
+        Some("EXAMPLE.org"),
+        Some("other.example.org"),
+        Some("files.example.org.example"),
+        None,
+    ] {
+        let mut b = Request::builder().uri(format!("/u/{name}"));
+        if let Some(h) = host {
+            b = b.header(header::HOST, h);
+        }
+        let mut req = b.body(Body::empty()).expect("request");
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 9], 40000))));
+        let res = s.app.clone().oneshot(req).await.expect("response");
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{host:?}");
+    }
     let mut req = Request::builder()
         .uri(format!("/u/{name}"))
-        .header(header::HOST, "EXAMPLE.org")
+        .header(header::HOST, "FILES.example.org")
         .body(Body::empty())
         .expect("request");
     req.extensions_mut()
         .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 9], 40000))));
     let res = s.app.clone().oneshot(req).await.expect("response");
-    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(res.status(), StatusCode::OK, "the host in any case");
     assert_eq!(got.bytes, body);
     let h = |k: &str| {
         got.headers
@@ -514,4 +595,93 @@ async fn old_uploads_and_files_no_account_holds_are_removed() {
         StatusCode::NOT_FOUND
     );
     assert!(!s.state.accounts().upload_exists(&name).expect("db"));
+}
+
+#[tokio::test]
+async fn only_an_arena_owner_uploads() {
+    let s = site("owner", true, None);
+    let a = s
+        .send(
+            Method::POST,
+            "/api/me/uploads?kind=map",
+            Some(&s.stranger),
+            true,
+            map(1),
+            true,
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::FORBIDDEN, "{}", a.json());
+    assert_eq!(a.json()["error"]["code"], "not_an_owner");
+    // A requested arena counts, as an active one does.
+    let a = s
+        .send(
+            Method::POST,
+            "/api/me/uploads?kind=map",
+            Some(&s.other),
+            true,
+            map(1),
+            true,
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::CREATED);
+    assert_eq!(s.upload("map", map(1)).await.status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn the_site_holds_at_most_its_cap_of_uploads_in_all() {
+    let s = site_with("cap", true, Some(100), 3 * 4);
+    for _ in 0..3 {
+        assert_eq!(s.upload("map", map(1)).await.status, StatusCode::CREATED);
+    }
+    let a = s
+        .send(
+            Method::POST,
+            "/api/me/uploads?kind=map",
+            Some(&s.other),
+            true,
+            map(1),
+            true,
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::INSUFFICIENT_STORAGE, "{}", a.json());
+    assert_eq!(a.json()["error"]["detail"]["limit"], "site");
+    assert!(
+        a.json()["error"]["message"]
+            .as_str()
+            .expect("msg")
+            .contains("no room")
+    );
+}
+
+#[tokio::test]
+async fn removing_uploads_does_not_give_back_the_day_s_count() {
+    let s = site("count", true, Some(1000));
+    for _ in 0..uploads::PER_DAY {
+        let name = s.upload("map", map(1)).await.json()["name"]
+            .as_str()
+            .expect("name")
+            .to_owned();
+        let a = s
+            .send(
+                Method::DELETE,
+                &format!("/api/me/uploads/{name}"),
+                Some(&s.session),
+                true,
+                Vec::new(),
+                false,
+            )
+            .await;
+        assert_eq!(a.status, StatusCode::NO_CONTENT);
+    }
+    let a = s.upload("map", map(1)).await;
+    assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS, "{}", a.json());
+    assert_eq!(a.json()["error"]["detail"]["limit"], "per_day");
+    s.clock.advance(86_400);
+    // A day on, and after housekeeping, the count starts again.
+    s.state
+        .uploads()
+        .expect("uploads")
+        .tidy(s.state.accounts())
+        .expect("tidy");
+    assert_eq!(s.upload("map", map(1)).await.status, StatusCode::CREATED);
 }

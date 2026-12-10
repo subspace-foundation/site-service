@@ -218,6 +218,13 @@ CREATE TABLE uploads (
 );
 CREATE INDEX uploads_account ON uploads(account_id, created_at);
 CREATE INDEX uploads_created ON uploads(created_at);
+
+-- Every upload made, kept a day whether or not the upload is removed, for the daily limit.
+CREATE TABLE upload_log (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX upload_log_account ON upload_log(account_id, created_at);
 ";
 
 /// Schema 4 rebuilds `accounts` (SQLite cannot drop a NOT NULL), keeping every row and id. It
@@ -820,14 +827,29 @@ impl Tx<'_> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// How many uploads the account made after `since`, and the bytes all its uploads hold.
+    /// How many uploads the account made after `since` (removed ones too), and the bytes all
+    /// its uploads hold.
     pub fn upload_use(&self, account_id: i64, since: i64) -> Result<(i64, i64), Error> {
-        Ok(self.0.query_row(
-            "SELECT coalesce(sum(created_at > ?2), 0), coalesce(sum(size), 0)
-             FROM uploads WHERE account_id = ?1",
+        let made: i64 = self.0.query_row(
+            "SELECT count(*) FROM upload_log WHERE account_id = ?1 AND created_at > ?2",
             params![account_id, since],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?)
+            |r| r.get(0),
+        )?;
+        let bytes: i64 = self.0.query_row(
+            "SELECT coalesce(sum(size), 0) FROM uploads WHERE account_id = ?1",
+            params![account_id],
+            |r| r.get(0),
+        )?;
+        Ok((made, bytes))
+    }
+
+    /// The bytes every account's uploads hold.
+    pub fn uploads_total(&self) -> Result<i64, Error> {
+        Ok(self
+            .0
+            .query_row("SELECT coalesce(sum(size), 0) FROM uploads", [], |r| {
+                r.get(0)
+            })?)
     }
 
     /// Records an upload.
@@ -836,6 +858,10 @@ impl Tx<'_> {
             "INSERT INTO uploads (name, account_id, kind, size, sha256, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![u.name, account_id, u.kind, u.size, u.sha256, u.created_at],
+        )?;
+        self.0.execute(
+            "INSERT INTO upload_log (account_id, created_at) VALUES (?1, ?2)",
+            params![account_id, u.created_at],
         )?;
         Ok(())
     }
@@ -846,6 +872,15 @@ impl Tx<'_> {
             "DELETE FROM uploads WHERE account_id = ?1 AND name = ?2",
             params![account_id, name],
         )? > 0)
+    }
+
+    /// Forgets the upload log before `before`.
+    pub fn prune_upload_log(&self, before: i64) -> Result<(), Error> {
+        self.0.execute(
+            "DELETE FROM upload_log WHERE created_at < ?1",
+            params![before],
+        )?;
+        Ok(())
     }
 
     /// Forgets every upload made before `before`; returns their names.
@@ -953,6 +988,7 @@ mod tests {
             let c = Connection::open(&path).expect("open");
             c.execute_batch(
                 "DROP TABLE uploads;
+                 DROP TABLE upload_log;
                  ALTER TABLE link_arena_events DROP COLUMN change;
                  PRAGMA user_version = 5;
                  INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)

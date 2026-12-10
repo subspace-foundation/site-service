@@ -19,7 +19,7 @@
 pub mod proto;
 mod seal;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -125,6 +125,14 @@ pub const ARENA_EVENTS_KEPT: i64 = 2000;
 pub const ARENAS_KEPT: i64 = 1000;
 /// The most events one read of the public arena log gives (the zone's own `arena_log` limit).
 pub const ARENA_LOG_PAGE: i64 = 200;
+/// The most `arena_event` frames a zone sends when it catches the site up (zone-link 0.3.1). A
+/// catch-up that sends this many may have stopped short: the site reads the rest.
+pub const CATCH_UP_MAX: usize = 2000;
+/// A zone's `arena_log` gives at most this many events a page.
+pub const ZONE_LOG_PAGE: usize = 200;
+/// The most pages the site reads to fill one gap in a zone's log (it keeps
+/// [`ARENA_EVENTS_KEPT`] events anyway).
+pub const FILL_PAGES: usize = 50;
 /// The most arena records the site reads from one relayed answer.
 const RECORDS_NOTED: usize = 64;
 
@@ -321,6 +329,8 @@ pub struct Link {
     unready: AtomicUsize,
     /// Per zone: the start of its bind window and its failed binds in it.
     bind_misses: Mutex<HashMap<String, (i64, u32)>>,
+    /// Zones whose arena log the site is reading with `arena_log` now, one read at a time.
+    filling: Mutex<HashSet<String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -381,6 +391,7 @@ impl Link {
             next_conn: AtomicU64::new(1),
             unready: AtomicUsize::new(0),
             bind_misses: Mutex::new(HashMap::new()),
+            filling: Mutex::new(HashSet::new()),
         })
     }
 
@@ -532,6 +543,17 @@ impl Link {
                 LinkError::NotFound
             });
         };
+        self.send_on(zone_id, binding, op, args)
+    }
+
+    /// Sends a request to a zone as `binding`.
+    fn send_on(
+        &self,
+        zone_id: &str,
+        binding: String,
+        op: &str,
+        args: Map<String, Value>,
+    ) -> Result<Call, LinkError> {
         let mut live = lock(&self.live);
         let l = live.get_mut(zone_id).ok_or(LinkError::Offline)?;
         if l.pending.len() >= MAX_IN_FLIGHT {
@@ -666,6 +688,7 @@ impl Link {
                 state: State::Hello,
                 unready: true,
                 bind_misses: 0,
+                catch_up: None,
             },
             rx,
         ))
@@ -824,6 +847,114 @@ impl Link {
                 tracing::warn!(target: "link", "storage: {e}");
             }
         }
+    }
+
+    /// Reads the zone's arena log after `after` with `arena_log` (`changed` events included), a
+    /// page at a time until it is level, and keeps what it reads: for a gap the frames left
+    /// (`changed` events the connection was not sent, a catch-up that stopped at
+    /// [`CATCH_UP_MAX`]). It asks as the zone's first binding, since `arena_log` needs one; a
+    /// zone with none is not read. One read at a time per zone; it runs on its own, and needs
+    /// the Tokio runtime the connections run on (without one it does nothing).
+    pub fn fill_arena_log(self: &Arc<Self>, zone_id: &str, after: u64) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let offers = lock(&self.live)
+            .get(zone_id)
+            .is_some_and(|l| l.ops.iter().any(|o| o == "arena_log"));
+        if !offers || !lock(&self.filling).insert(zone_id.to_owned()) {
+            return;
+        }
+        let (link, zone) = (self.clone(), zone_id.to_owned());
+        runtime.spawn(async move {
+            let read = link.read_arena_log(&zone, after).await;
+            tracing::debug!(target: "link", zone = %zone, read, "arena log filled");
+            lock(&link.filling).remove(&zone);
+        });
+    }
+
+    /// Whether the site is reading the zone's arena log now (for tests).
+    pub fn filling(&self, zone_id: &str) -> bool {
+        lock(&self.filling).contains(zone_id)
+    }
+
+    async fn read_arena_log(&self, zone_id: &str, mut after: u64) -> usize {
+        let mut with_changes = true;
+        let mut read = 0;
+        let mut pages = 0;
+        while pages < FILL_PAGES {
+            let binding: Option<String> = lock(&self.db)
+                .query_row(
+                    "SELECT binding_id FROM link_bindings WHERE zone_id = ?1
+                     ORDER BY bound_at, binding_id LIMIT 1",
+                    params![zone_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap_or(None);
+            let Some(binding) = binding else {
+                return read;
+            };
+            let mut args = Map::new();
+            args.insert("after".into(), after.into());
+            if with_changes {
+                args.insert("with_changes".into(), true.into());
+            }
+            let answer = match self.send_on(zone_id, binding, "arena_log", args) {
+                Ok(call) => self.answer(call).await,
+                Err(e) => Err(e),
+            };
+            let ok = match answer {
+                Ok(ok) => ok,
+                // A zone before 0.4.0 may not take `with_changes`; it has no changes to give.
+                Err(LinkError::Zone(z)) if with_changes && z.code == "bad_request" => {
+                    with_changes = false;
+                    continue;
+                }
+                Err(e) => {
+                    tracing::debug!(target: "link", zone = zone_id, "reading the arena log: {e:?}");
+                    return read;
+                }
+            };
+            pages += 1;
+            let events = ok.get("events").and_then(Value::as_array);
+            let events = events.map_or(&[][..], Vec::as_slice);
+            for v in events {
+                let Some(e) = v.as_object().and_then(proto::arena_event) else {
+                    tracing::warn!(target: "link", zone = zone_id, "arena_log gave an event that is not one; stopping");
+                    return read;
+                };
+                if e.seq <= after {
+                    tracing::warn!(target: "link", zone = zone_id, "arena_log went backwards; stopping");
+                    return read;
+                }
+                after = e.seq;
+                if let Err(err) = self.record_arena_event(zone_id, &e, None) {
+                    tracing::warn!(target: "link", "storage: {err}");
+                    return read;
+                }
+                read += 1;
+            }
+            if events.len() < ZONE_LOG_PAGE {
+                return read;
+            }
+        }
+        read
+    }
+
+    /// Whether the account owns an arena that is `requested` or `active` in a linked zone, by
+    /// one of its bindings there, as the zone's arena log says.
+    pub fn owns_arena(&self, account_id: i64) -> rusqlite::Result<bool> {
+        Ok(lock(&self.db)
+            .query_row(
+                "SELECT 1 FROM link_bindings b
+                 JOIN link_arenas a ON a.zone_id = b.zone_id AND a.owner = b.name_key
+                 WHERE b.account_id = ?1 AND a.state IN ('requested', 'active') LIMIT 1",
+                params![account_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
     }
 
     /// Whether the zone's connection now sends records with its arena events (zone-link 0.3.1),
@@ -1081,6 +1212,9 @@ pub struct ZoneSession {
     unready: bool,
     /// Failed bind codes on this connection.
     bind_misses: u32,
+    /// The `arena_after` this connection's `ready` sent, and how many caught-up frames (`seq`
+    /// above it) have come since; `None` once [`CATCH_UP_MAX`] came, or with no `ready`.
+    catch_up: Option<(u64, usize)>,
 }
 
 impl ZoneSession {
@@ -1217,6 +1351,10 @@ impl ZoneSession {
             binding,
         });
         self.link.go_live(&zone_id, self.conn, &self.out, &hello);
+        // A `welcome` asks for nothing, so this connection is sent no `changed` events: read
+        // the log, changes and all, once the zone is live (and again at each gap, below).
+        let after = self.link.last_arena_seq(&zone_id);
+        self.link.fill_arena_log(&zone_id, after);
         self.state = State::Ready { zone_id };
         self.release_unready();
         true
@@ -1270,6 +1408,7 @@ impl ZoneSession {
             arena_changes: Some(true),
         });
         self.link.go_live(&zone_id, self.conn, &self.out, &hello);
+        self.catch_up = Some((arena_after, 0));
         self.state = State::Ready { zone_id };
         self.release_unready();
         true
@@ -1389,8 +1528,24 @@ impl ZoneSession {
                 {
                     l.sends_records = true;
                 }
+                let before = self.link.last_arena_seq(zone_id);
                 if let Err(err) = self.link.record_arena_event(zone_id, &e, record.as_ref()) {
                     tracing::warn!(target: "link", "storage: {err}");
+                }
+                // A gap before this event (events this connection was not sent), or a catch-up
+                // that sent all it may and so may have stopped short: read the log to be level.
+                let mut fill = (e.seq > before + 1).then_some(before);
+                if let Some((after, n)) = &mut self.catch_up
+                    && e.seq > *after
+                {
+                    *n += 1;
+                    if *n >= CATCH_UP_MAX {
+                        self.catch_up = None;
+                        fill = fill.or(Some(self.link.last_arena_seq(zone_id)));
+                    }
+                }
+                if let Some(after) = fill {
+                    self.link.fill_arena_log(zone_id, after);
                 }
                 true
             }

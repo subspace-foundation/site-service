@@ -74,9 +74,12 @@ both copies later.
   state, pitch and creation time they imply, for the public arena list and log. The site keeps
   no account data with them. Since 0.3.1 a frame's `record` sets the owner, state and pitch, and
   `ready` carries `arena_after` so a zone catches the site up; since 0.4.0 the site asks for
-  `changed` events (`arena_changes`) and keeps only their summary (`change`, schema 6).
+  `changed` events (`arena_changes`) and keeps only their summary (`change`, schema 6). Where
+  the frames leave a gap (a `welcome` connection, a `seq` skipped, a catch-up of the full 2000),
+  the site reads the rest with `arena_log` as the zone's first binding.
 - Owner uploads (`SITE_UPLOADS`) are files on disk under random names, with a row each in
-  `uploads` (schema 6) saying whose they are, for the limits and housekeeping. The site never
+  `uploads` (schema 6) saying whose they are, and one in `upload_log` per upload made, for the
+  limits and housekeeping. Only an account owning an arena in a linked zone uploads. The site never
   serves them as pages, and from another host than its own.
 - A feature op that fetches names its bundle by id and version; the site fills in the address,
   hash and signature from the Hub's catalogue (`SITE_FEATURES`), and relays nothing else. The
