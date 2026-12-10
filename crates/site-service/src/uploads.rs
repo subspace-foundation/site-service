@@ -10,6 +10,10 @@
 //! - it is served only as a download: `application/octet-stream`, `attachment`, `nosniff` and a
 //!   sandbox policy, from a host other than the site's (`SITE_UPLOADS_URL`), never as a page;
 //! - uploads older than [`KEEP_DAYS`] are removed, and so are files no account holds.
+//!
+//! Armory files (maps, tilesets, graphics and banners an account keeps, [`crate::sheets`]) live
+//! in the folder's own `armory/`, are served the same way under `/a/`, and are kept while an
+//! item or a shared snapshot names them: the 30-day tidy leaves them alone.
 
 use std::io::Write;
 use std::path::{Path as FsPath, PathBuf};
@@ -58,6 +62,8 @@ pub struct Uploads {
     base: String,
     /// The base's host (and port, if it says one), in lower case: the only `Host` `/u/` answers.
     host: String,
+    /// The public base Armory files go after: the base with `/a` for its last part.
+    armory_base: String,
     /// The most all uploads together may hold.
     max: i64,
 }
@@ -66,7 +72,7 @@ impl Uploads {
     /// Keeps uploads in `dir` (made if missing), served under `base`, at most `max` bytes of
     /// them in all.
     pub fn new(dir: PathBuf, base: &str, max: i64) -> Result<Self, String> {
-        std::fs::create_dir_all(&dir)
+        std::fs::create_dir_all(dir.join(ARMORY_DIR))
             .map_err(|e| format!("making the upload folder {}: {e}", dir.display()))?;
         let base = base.trim_end_matches('/').to_owned();
         let host = base
@@ -75,10 +81,17 @@ impl Uploads {
             .filter(|h| !h.is_empty())
             .ok_or_else(|| format!("the upload URL {base:?} has no host"))?
             .to_ascii_lowercase();
+        let armory_base = match base.rsplit_once('/') {
+            Some((parent, _)) if parent.len() > "https://".len() && parent.contains("://") => {
+                format!("{parent}/a")
+            }
+            _ => format!("{base}/a"),
+        };
         Ok(Self {
             dir,
             base,
             host,
+            armory_base,
             max,
         })
     }
@@ -100,6 +113,26 @@ impl Uploads {
 
     fn url(&self, name: &str) -> String {
         format!("{}/{name}", self.base)
+    }
+
+    /// Where an Armory file is served.
+    pub fn armory_url(&self, name: &str) -> String {
+        format!("{}/{name}", self.armory_base)
+    }
+
+    /// The folder Armory files are kept in.
+    pub(crate) fn armory_dir(&self) -> PathBuf {
+        self.dir.join(ARMORY_DIR)
+    }
+
+    /// The most all uploads and Armory files together may hold.
+    pub(crate) fn max(&self) -> i64 {
+        self.max
+    }
+
+    /// Whether the disk keeps [`FREE_FLOOR`] free after `size` more bytes.
+    pub(crate) fn has_room(&self, size: u64) -> bool {
+        self.room_on_disk(size)
     }
 
     /// Housekeeping: removes uploads older than [`KEEP_DAYS`], and files in the folder that no
@@ -129,6 +162,31 @@ impl Uploads {
             if ours
                 && old
                 && !(is_upload_name(name) && accounts.upload_exists(name).unwrap_or(true))
+                && std::fs::remove_file(entry.path()).is_ok()
+            {
+                removed += 1;
+            }
+        }
+        // Armory files: those nothing names any more, then strays no record knows.
+        for name in accounts.prune_armory_files().map_err(|e| e.to_string())? {
+            if std::fs::remove_file(self.armory_dir().join(&name)).is_ok() {
+                removed += 1;
+            }
+        }
+        let entries = std::fs::read_dir(self.armory_dir()).map_err(|e| e.to_string())?;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let ours = is_armory_name(name) || name.starts_with(".part-");
+            let old = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age.as_secs() > 3600);
+            if ours
+                && old
+                && !(is_armory_name(name) && accounts.armory_file_known(name).unwrap_or(true))
                 && std::fs::remove_file(entry.path()).is_ok()
             {
                 removed += 1;
@@ -205,7 +263,7 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
 }
 
 /// zone-link 0.4.0 "Files": an optional `BM` tileset, then whole 4-byte tiles, each on the map.
-fn check_map(b: &[u8]) -> Result<(), &'static str> {
+pub(crate) fn check_map(b: &[u8]) -> Result<(), &'static str> {
     let start = if b.starts_with(b"BM") {
         let len = u32_at(b, 2).ok_or("The map's tileset is cut short.")? as usize;
         if len < 14 || len > b.len() {
@@ -292,8 +350,10 @@ fn check_zip(b: &[u8]) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// `<32 hex digits>.lvl|lvz|zip`: the only names the site serves.
-pub fn is_upload_name(name: &str) -> bool {
+/// The sub-folder of the uploads folder Armory files are kept in.
+pub const ARMORY_DIR: &str = "armory";
+
+fn is_random_name(name: &str, extensions: &[&str]) -> bool {
     let Some((stem, ext)) = name.split_once('.') else {
         return false;
     };
@@ -301,10 +361,27 @@ pub fn is_upload_name(name: &str) -> bool {
         && stem
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        && matches!(ext, "lvl" | "lvz" | "zip")
+        && extensions.contains(&ext)
 }
 
-fn uploads(st: &AppState) -> ApiResult<std::sync::Arc<Uploads>> {
+/// `<32 hex digits>.lvl|lvz|zip`: the only names the site serves under `/u/`.
+pub fn is_upload_name(name: &str) -> bool {
+    is_random_name(name, &["lvl", "lvz", "zip"])
+}
+
+/// `<32 hex digits>.lvl|bmp|png`: the only names the site serves under `/a/`.
+pub fn is_armory_name(name: &str) -> bool {
+    is_random_name(name, &["lvl", "bmp", "png"])
+}
+
+/// A new random file name with this extension.
+pub(crate) fn random_name(extension: &str) -> Option<String> {
+    let mut rnd = [0u8; 16];
+    getrandom::fill(&mut rnd).ok()?;
+    Some(format!("{}.{extension}", site_link::proto::hex(&rnd)))
+}
+
+pub(crate) fn uploads(st: &AppState) -> ApiResult<std::sync::Arc<Uploads>> {
     st.0.uploads.clone().ok_or_else(|| {
         ApiError::new(
             StatusCode::NOT_FOUND,
@@ -454,7 +531,7 @@ pub(crate) async fn upload(
     Ok((StatusCode::CREATED, Json(shown(&up, &kept))).into_response())
 }
 
-fn write_new(path: &FsPath, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_new(path: &FsPath, bytes: &[u8]) -> std::io::Result<()> {
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -531,6 +608,45 @@ pub(crate) async fn serve(
     let Some(bytes) = bytes else {
         return crate::not_found().await.into_response();
     };
+    download(&name, bytes)
+}
+
+/// `GET /a/{name}`: an Armory file something still names, only ever as a download.
+pub(crate) async fn serve_armory(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    let Ok(up) = uploads(&st) else {
+        return crate::not_found().await.into_response();
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !host.eq_ignore_ascii_case(&up.host) || !is_armory_name(&name) {
+        return crate::not_found().await.into_response();
+    }
+    let n = name.clone();
+    let live = run(&st, move |a| a.armory_file_live(&n))
+        .await
+        .unwrap_or(false);
+    let path = up.armory_dir().join(&name);
+    let bytes = match live {
+        true => tokio::task::spawn_blocking(move || std::fs::read(path))
+            .await
+            .ok()
+            .and_then(Result::ok),
+        false => None,
+    };
+    let Some(bytes) = bytes else {
+        return crate::not_found().await.into_response();
+    };
+    download(&name, bytes)
+}
+
+/// A file as a download that no browser shows as a page.
+fn download(name: &str, bytes: Vec<u8>) -> Response {
     let mut res = bytes.into_response();
     let h = res.headers_mut();
     h.insert(

@@ -99,13 +99,12 @@ pub(crate) async fn list(
             "The listing takes ?kind=mode, ?feature=<feature id> and ?page=<n>.",
         )
     })?;
-    let kind =
-        match q.kind.as_deref() {
-            None | Some("") => None,
-            Some(k) => Some(Kind::parse(k).ok_or_else(|| {
-                ApiError::bad_request_text("The only kind shared so far is mode.")
-            })?),
-        };
+    let kind = match q.kind.as_deref() {
+        None | Some("") => None,
+        Some(k) => Some(Kind::parse(k).ok_or_else(|| {
+            ApiError::bad_request_text("A kind is mode, map, tileset, graphic or banner.")
+        })?),
+    };
     let feature = q.feature.filter(|f| !f.is_empty());
     if feature.as_deref().is_some_and(|f| {
         f.len() > 64
@@ -124,9 +123,10 @@ pub(crate) async fn list(
         a.foundry_listing(kind, feature.as_deref(), page, me)
     })
     .await?;
-    Ok(Json(
+    Ok(Json(crate::armory::with_urls(
+        &st,
         json!({"items": items, "page": page, "next": next, "per_page": PAGE}),
-    ))
+    )))
 }
 
 /// `GET /api/foundry/{fid}`: one shared item, with what it holds.
@@ -142,7 +142,7 @@ pub(crate) async fn view(
     }
     let me = viewer(&st, &headers).await.map(|a| a.id);
     let item = run(&st, move |a| a.foundry_view(&fid, me)).await?;
-    Ok(Json(json!(item)))
+    Ok(Json(crate::armory::with_urls(&st, json!(item))))
 }
 
 // --- signed in ---------------------------------------------------------------------------------
@@ -158,7 +158,11 @@ pub(crate) async fn keep(
         return Err(Error::NotShared.into());
     }
     let copy = run(&st, move |a| a.keep(id, &fid)).await?;
-    Ok((StatusCode::CREATED, Json(copy)).into_response())
+    Ok((
+        StatusCode::CREATED,
+        Json(crate::armory::with_urls(&st, json!(copy))),
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]
@@ -201,10 +205,10 @@ pub(crate) async fn reports(State(st): State<AppState>, headers: HeaderMap) -> R
         return no;
     }
     match run(&st, |a| a.open_reports()).await {
-        Ok(items) => Json(json!({
-            "items": items,
-            "reasons": REASONS,
-        }))
+        Ok(items) => Json(crate::armory::with_urls(
+            &st,
+            json!({"items": items, "reasons": REASONS}),
+        ))
         .into_response(),
         Err(e) => e.into_response(),
     }

@@ -28,7 +28,9 @@ use crate::error::Error;
 /// - 11: the Foundry, what accounts share from their Armory (`foundry_items`), reports on shared
 ///   items (`foundry_reports`), the shares made (`foundry_share_log`, for the daily limit) and
 ///   staff takedowns (`foundry_takedowns`).
-pub const SCHEMA_VERSION: i64 = 11;
+/// - 12: Armory files (`armory_files`: maps, tilesets, graphics and banners, one per SHA-256),
+///   and the `file` and `sheet` an Armory item or shared snapshot of a file kind names.
+pub const SCHEMA_VERSION: i64 = 12;
 
 const SCHEMA_1: &str = "
 CREATE TABLE accounts (
@@ -282,6 +284,24 @@ CREATE TABLE armory_items (
     updated_at INTEGER NOT NULL
 );
 CREATE INDEX armory_items_account ON armory_items(account_id, kind, updated_at);
+";
+
+/// Schema 12: Armory files. A file is kept once, by its SHA-256, under a random name in the
+/// uploads folder's `armory/`; every item and shared snapshot of those bytes names it in `file`.
+/// A file nothing names any more is removed by the tidy.
+const SCHEMA_12: &str = "
+CREATE TABLE armory_files (
+    name       TEXT PRIMARY KEY,
+    sha256     TEXT NOT NULL UNIQUE,
+    size       INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
+ALTER TABLE armory_items ADD COLUMN file TEXT;
+ALTER TABLE armory_items ADD COLUMN sheet TEXT;
+ALTER TABLE foundry_items ADD COLUMN file TEXT;
+ALTER TABLE foundry_items ADD COLUMN sheet TEXT;
+CREATE INDEX armory_items_file ON armory_items(file);
+CREATE INDEX foundry_items_file ON foundry_items(file);
 ";
 
 /// Schema 11: the Foundry (`crate::foundry`). A shared item is a snapshot of an Armory item: its
@@ -589,6 +609,12 @@ impl Store {
             tx.execute_batch("PRAGMA user_version = 11")?;
             tx.commit()?;
         }
+        if version < 12 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_12)?;
+            tx.execute_batch("PRAGMA user_version = 12")?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -638,6 +664,10 @@ pub struct ArmoryRow {
     pub created_at: i64,
     /// When it last changed.
     pub updated_at: i64,
+    /// For a file kind, the name of its file in `armory_files`.
+    pub file: Option<String>,
+    /// For a graphic, the stock sheet it replaces.
+    pub sheet: Option<String>,
 }
 
 /// A shared item in the Foundry (schema 11), as stored.
@@ -671,10 +701,15 @@ pub struct FoundryRow {
     pub taken_down_at: Option<i64>,
     /// Why, as staff said.
     pub takedown_reason: Option<String>,
+    /// For a file kind, the name of its file in `armory_files`.
+    pub file: Option<String>,
+    /// For a graphic, the stock sheet it replaces.
+    pub sheet: Option<String>,
 }
 
 const FOUNDRY_COLS: &str = "fid, account_id, armory_id, kind, name, made_by, feature_id, body, \
-                            size, sha256, shared_at, updated_at, taken_down_at, takedown_reason";
+                            size, sha256, shared_at, updated_at, taken_down_at, takedown_reason, \
+                            file, sheet";
 
 fn foundry_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FoundryRow> {
     Ok(FoundryRow {
@@ -692,6 +727,8 @@ fn foundry_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FoundryRow> {
         updated_at: r.get(11)?,
         taken_down_at: r.get(12)?,
         takedown_reason: r.get(13)?,
+        file: r.get(14)?,
+        sheet: r.get(15)?,
     })
 }
 
@@ -716,7 +753,7 @@ pub struct ReportRow {
 pub const REPORTS_TO_HIDE: i64 = 3;
 
 const ARMORY_COLS: &str = "id, kind, name, made_by, feature_id, body, size, sha256, kept_from, \
-                           created_at, updated_at";
+                           created_at, updated_at, file, sheet";
 
 fn armory_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ArmoryRow> {
     Ok(ArmoryRow {
@@ -731,6 +768,8 @@ fn armory_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ArmoryRow> {
         kept_from: r.get(8)?,
         created_at: r.get(9)?,
         updated_at: r.get(10)?,
+        file: r.get(11)?,
+        sheet: r.get(12)?,
     })
 }
 
@@ -1110,11 +1149,12 @@ impl Tx<'_> {
 
     /// The bytes every account's uploads hold.
     pub fn uploads_total(&self) -> Result<i64, Error> {
-        Ok(self
-            .0
-            .query_row("SELECT coalesce(sum(size), 0) FROM uploads", [], |r| {
-                r.get(0)
-            })?)
+        Ok(self.0.query_row(
+            "SELECT (SELECT coalesce(sum(size), 0) FROM uploads)
+                      + (SELECT coalesce(sum(size), 0) FROM armory_files)",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     /// Records an upload.
@@ -1182,7 +1222,7 @@ impl Tx<'_> {
         self.0.execute(
             &format!(
                 "INSERT INTO armory_items (account_id, {ARMORY_COLS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
             ),
             params![
                 account_id,
@@ -1196,7 +1236,9 @@ impl Tx<'_> {
                 row.sha256,
                 row.kept_from,
                 row.created_at,
-                row.updated_at
+                row.updated_at,
+                row.file,
+                row.sheet
             ],
         )?;
         Ok(())
@@ -1264,7 +1306,7 @@ impl Tx<'_> {
                      WHERE r.fid = foundry_items.fid AND r.state = 'open')
              FROM foundry_items WHERE account_id = ?1"
         ))?;
-        let rows = st.query_map(params![account_id], |r| Ok((foundry_row(r)?, r.get(14)?)))?;
+        let rows = st.query_map(params![account_id], |r| Ok((foundry_row(r)?, r.get(16)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -1316,12 +1358,13 @@ impl Tx<'_> {
         self.0.execute(
             &format!(
                 "INSERT INTO foundry_items ({FOUNDRY_COLS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                  ON CONFLICT(fid) DO UPDATE SET
                     name = excluded.name, made_by = excluded.made_by,
                     feature_id = excluded.feature_id, body = excluded.body,
                     size = excluded.size, sha256 = excluded.sha256,
-                    updated_at = excluded.updated_at"
+                    updated_at = excluded.updated_at, file = excluded.file,
+                    sheet = excluded.sheet"
             ),
             params![
                 row.fid,
@@ -1337,7 +1380,9 @@ impl Tx<'_> {
                 row.shared_at,
                 row.updated_at,
                 row.taken_down_at,
-                row.takedown_reason
+                row.takedown_reason,
+                row.file,
+                row.sheet
             ],
         )?;
         Ok(())
@@ -1486,6 +1531,87 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// The name of the Armory file holding these bytes, if one does.
+    pub fn armory_file_by_sha(&self, sha256: &str) -> Result<Option<String>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT name FROM armory_files WHERE sha256 = ?1",
+                params![sha256],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Records an Armory file, unless one with the same bytes is recorded already. Returns the
+    /// name the bytes are kept under: `name`, or the one recorded before.
+    pub fn insert_armory_file(
+        &self,
+        name: &str,
+        sha256: &str,
+        size: i64,
+        at: i64,
+    ) -> Result<String, Error> {
+        self.0.execute(
+            "INSERT INTO armory_files (name, sha256, size, created_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(sha256) DO NOTHING",
+            params![name, sha256, size, at],
+        )?;
+        self.armory_file_by_sha(sha256)?.ok_or(Error::Internal)
+    }
+
+    /// Whether an Armory file is recorded and something still names it.
+    pub fn armory_file_live(&self, name: &str) -> Result<bool, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT 1 FROM armory_files f WHERE f.name = ?1
+                   AND (EXISTS (SELECT 1 FROM armory_items WHERE file = f.name)
+                        OR EXISTS (SELECT 1 FROM foundry_items WHERE file = f.name))",
+                params![name],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Whether an Armory file is recorded, named or not.
+    pub fn armory_file_known(&self, name: &str) -> Result<bool, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT 1 FROM armory_files WHERE name = ?1",
+                params![name],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Forgets the Armory files no item or snapshot names, recorded before `before`, and returns
+    /// their names.
+    pub fn prune_armory_files(&self, before: i64) -> Result<Vec<String>, Error> {
+        let mut st = self.0.prepare(
+            "DELETE FROM armory_files
+             WHERE created_at < ?1
+               AND NOT EXISTS (SELECT 1 FROM armory_items WHERE file = armory_files.name)
+               AND NOT EXISTS (SELECT 1 FROM foundry_items WHERE file = armory_files.name)
+             RETURNING name",
+        )?;
+        let rows = st.query_map(params![before], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// How many file items the account keeps, and their bytes together.
+    pub fn armory_file_use(&self, account_id: i64) -> Result<(i64, i64), Error> {
+        Ok(self.0.query_row(
+            "SELECT COUNT(*), coalesce(sum(size), 0) FROM armory_items
+             WHERE account_id = ?1 AND file IS NOT NULL",
+            params![account_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
     /// Forgets the upload log before `before`.
     pub fn prune_upload_log(&self, before: i64) -> Result<(), Error> {
         self.0.execute(
@@ -1580,6 +1706,49 @@ mod tests {
     }
 
     #[test]
+    fn schema_12_keeps_the_foundry_and_adds_armory_files() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v11-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v11.db");
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).expect("new"));
+        {
+            // Back to a schema 11 database with an account and a kept mode.
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(
+                "DROP INDEX armory_items_file;
+                 DROP INDEX foundry_items_file;
+                 ALTER TABLE armory_items DROP COLUMN file;
+                 ALTER TABLE armory_items DROP COLUMN sheet;
+                 ALTER TABLE foundry_items DROP COLUMN file;
+                 ALTER TABLE foundry_items DROP COLUMN sheet;
+                 DROP TABLE armory_files;
+                 PRAGMA user_version = 11;
+                 INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
+                 VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
+                 INSERT INTO armory_items (id, account_id, kind, name, made_by, size, sha256,
+                                           created_at, updated_at)
+                 VALUES ('x', 1, 'mode', 'Fast duel', 'Nova', 2, '00', 1, 1);",
+            )
+            .expect("v11 rows");
+        }
+        let mut s = Store::open(&path).expect("migrate");
+        let version: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("version");
+        assert_eq!(version, SCHEMA_VERSION);
+        let tx = s.tx().expect("tx");
+        let items = tx.armory_items(1, None).expect("armory");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].file, None);
+        assert_eq!(tx.armory_file_use(1).expect("use"), (0, 0));
+        assert_eq!(tx.uploads_total().expect("total"), 0);
+        drop(tx);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn schema_11_keeps_the_armory_and_adds_the_foundry() {
         let dir = std::env::temp_dir().join(format!("site-accounts-v10-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
@@ -1590,7 +1759,14 @@ mod tests {
             // Back to a schema 10 database with an account and a kept mode.
             let c = Connection::open(&path).expect("open");
             c.execute_batch(
-                "DROP TABLE foundry_takedowns;
+                "DROP INDEX armory_items_file;
+                 DROP INDEX foundry_items_file;
+                 ALTER TABLE armory_items DROP COLUMN file;
+                 ALTER TABLE armory_items DROP COLUMN sheet;
+                 ALTER TABLE foundry_items DROP COLUMN file;
+                 ALTER TABLE foundry_items DROP COLUMN sheet;
+                 DROP TABLE armory_files;
+                 DROP TABLE foundry_takedowns;
                  DROP TABLE foundry_share_log;
                  DROP TABLE foundry_reports;
                  DROP TABLE foundry_items;
@@ -1608,7 +1784,7 @@ mod tests {
         let version: i64 =
             s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
                 .expect("version");
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
         let tx = s.tx().expect("tx");
         assert_eq!(tx.armory_items(1, None).expect("armory").len(), 1);
         assert!(tx.foundry_for_armory("x").expect("foundry").is_none());
@@ -1630,6 +1806,7 @@ mod tests {
             let c = Connection::open(&path).expect("open");
             c.execute_batch(
                 "DROP TABLE armory_items;
+                 DROP TABLE armory_files;
                  DROP TABLE foundry_takedowns;
                  DROP TABLE foundry_share_log;
                  DROP TABLE foundry_reports;
@@ -1659,6 +1836,8 @@ mod tests {
             kept_from: None,
             created_at: 1,
             updated_at: 1,
+            file: None,
+            sheet: None,
         };
         tx.insert_armory_item(1, &row).expect("insert");
         assert_eq!(tx.armory_item(1, "x").expect("read"), Some(row));
@@ -1680,6 +1859,7 @@ mod tests {
             c.execute_batch(
                 "ALTER TABLE link_arenas DROP COLUMN comods;
                  DROP TABLE armory_items;
+                 DROP TABLE armory_files;
                  DROP TABLE foundry_takedowns;
                  DROP TABLE foundry_share_log;
                  DROP TABLE foundry_reports;
@@ -1720,6 +1900,7 @@ mod tests {
                 "ALTER TABLE link_arenas DROP COLUMN comods;
                  ALTER TABLE link_zones DROP COLUMN play_url;
                  DROP TABLE armory_items;
+                 DROP TABLE armory_files;
                  DROP TABLE foundry_takedowns;
                  DROP TABLE foundry_share_log;
                  DROP TABLE foundry_reports;
@@ -1760,6 +1941,7 @@ mod tests {
                  ALTER TABLE link_zones DROP COLUMN play_url;
                  ALTER TABLE link_zones DROP COLUMN zone_name;
                  DROP TABLE armory_items;
+                 DROP TABLE armory_files;
                  DROP TABLE foundry_takedowns;
                  DROP TABLE foundry_share_log;
                  DROP TABLE foundry_reports;
@@ -1821,6 +2003,7 @@ mod tests {
                  DROP TABLE upload_log;
                  ALTER TABLE link_arena_events DROP COLUMN change;
                  DROP TABLE armory_items;
+                 DROP TABLE armory_files;
                  DROP TABLE foundry_takedowns;
                  DROP TABLE foundry_share_log;
                  DROP TABLE foundry_reports;

@@ -214,7 +214,7 @@ async fn an_owner_shares_anyone_browses_and_stopping_hides_it() {
         .await;
     assert_eq!(filtered.body["items"], json!([]));
     for bad in [
-        "?kind=map",
+        "?kind=sound",
         "?page=0",
         "?feature=Not%20An%20Id",
         "?sort=new",

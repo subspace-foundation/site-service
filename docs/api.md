@@ -73,7 +73,8 @@ Times are Unix seconds.
 | `POST /api/me/uploads?kind=map\|file\|pack` | the file itself as the body | `201 {name, kind, url, size, sha256, created_at, expires_at}`: kept for an owner write to name by `url` and `sha256` (see [Owner uploads](#owner-uploads)). Needs the site's `Origin` and an arena the account owns. `403 not_an_owner`, `413 too_large`, `422 invalid_file` (not a file of that kind), `429 limit_reached` (`error.detail.limit` `"per_day"`), `409 limit_reached` (`"storage"`), `507 limit_reached` (`"site"`); `404 not_found` when the site takes no uploads |
 | `GET /api/me/uploads` | | `200 {uploads: [...], limits: {map, file, pack, per_day, storage, keep_days}}`, newest first |
 | `DELETE /api/me/uploads/{name}` | | `204`; `404 no_such_upload` if the account has none of that name. A zone that fetched it keeps its copy |
-| `GET /api/me/armory[?kind=mode]` | | `200 {items: [{id, kind, name, made_by, feature, size, created_at, updated_at, kept_from?, shared?}], limits: {modes, mode_bytes, name_chars, format}}`: the account's [Armory](#armory), last changed first, without bodies. `400 bad_request` for another `kind` |
+| `GET /api/me/armory[?kind=]` | | `200 {items: [{id, kind, name, made_by, feature?, file?, url?, sha256?, sheet?, size, created_at, updated_at, kept_from?, shared?}], limits: {modes, mode_bytes, name_chars, format, files, file_bytes, file_max}}`: the account's [Armory](#armory), last changed first, without bodies. `kind` is `mode`, `map`, `tileset`, `graphic` or `banner`; `400 bad_request` for another |
+| `POST /api/me/armory/files?kind=&name=&made_by=[&sheet=]` | the file itself as the body | `201` the item, with `file`, `url` and `sha256`: a map, tileset, graphic or banner kept in the Armory (see [Armory files](#armory-files)). Needs the site's `Origin`. `422 wrong_kind` (a good file of another kind: the message says what it is), `422 which_sheet` (a graphic whose size fits several stock sheets, without `sheet`), `422 invalid_file`, `422 invalid_item` (name or credit), `413 too_large`, `409 armory_full`, `507 limit_reached` (`"site"`); `404 not_found` when the site takes no uploads |
 | `POST /api/me/armory` | a `foundation.mode/1` game mode | `201` the item with its `mode`. `422 invalid_item` (the message says what is wrong), `409 armory_full`, `413 too_large` |
 | `GET /api/me/armory/{id}` | | `200` the item with its `mode`; `404 no_such_item` for an item that is not the account's, as for one that does not exist |
 | `PUT /api/me/armory/{id}` | a `foundation.mode/1` game mode | `200` the item: it now holds this mode (a rename is a replace with a new `name`); its `id` and `created_at` stay. Errors as for `POST`, and `404 no_such_item` |
@@ -88,6 +89,7 @@ Times are Unix seconds.
 | `POST /api/admin/foundry/reports/{rid}/dismiss` | | Admins only. `204`; `404 no_such_report` |
 | `POST /api/admin/foundry/{fid}/takedown` | `{reason, remove_copies?}` | Admins only. `200 {removed_copies}`. `422 invalid_report` (no reason), `404 not_shared`, `409 taken_down` |
 | `GET /u/{name}` | | Public. An upload, only ever as a download (see [Owner uploads](#owner-uploads)); `404` for any other name |
+| `GET /a/{name}` | | Public. An Armory file something still names, only ever as a download, on the upload host only (see [Armory files](#armory-files)); `404` for any other name |
 | `GET /api/zones/{zone_id}/arena-log[?after=&arena=]` | | Public, no session. `200 {events: [{seq, at, arena, kind, owner, by, reason, change?}]}`: the linked zone's arena log as the site has it, events with `seq` above `after` (default 0), of `arena` only if given, oldest first, at most 200. `400 bad_request` for an unknown query member or a name that is not an arena name |
 | `POST /api/me/game-pass` | `{name}`, a pilot name the account holds | `200 {name, pass, expires_at}`: a 22-character single-use password for that name, valid 60 seconds, for logging in to a zone on the central biller |
 | `POST /api/password/forgot` | `{login}`: a pilot name, or an email address if it holds an `@` (older pages may send `{email}`; never both) | `202 {"status": "check_email"}`, whether or not an account holds the name or address. The link goes to the account's own address. A name is only checked for length (3 to 19 characters, `invalid_name`) |
@@ -516,6 +518,51 @@ its Armory.
 An item kept from the Foundry has `kept_from`, the Foundry id it came from. A shared item has
 `shared`: its Foundry id (`fid`), `state` (`shared`, `under_review` or `taken_down`), staff's
 `reason` when taken down, `shared_at` and `updated_at`.
+
+## Armory files
+
+The Armory also keeps files, uploaded raw to `POST /api/me/armory/files` with the item's `kind`,
+`name` and `made_by` (one of the account's own pilot names) in the query. Each is checked from
+its bytes first, then by kind; a good file of another kind is refused with what it is ("This is
+a tileset, not a map.").
+
+| Kind | What it is | Largest |
+|---|---|---|
+| `map` | A `.lvl`, checked as for [owner uploads](#owner-uploads): an optional tileset, then whole tiles on the map. | 2 MiB |
+| `tileset` | A 304×160, 8-bit BMP. | 64 KiB |
+| `graphic` | A BMP or PNG exactly the size of a stock sheet, below. The item's `sheet` names which. | 2 MiB |
+| `banner` | A 12×8, 8-bit BMP. A full 256-colour palette makes one 1,174 bytes. | 2 KiB |
+
+The stock sheets a graphic can stand in for (pixel size, frame size): `ships` 360×1152 (36×36),
+`ship1` to `ship8` 360×144 (36×36), `bullets` 20×50 (5×5), `bombs` 160×208 (16×16), `mines`
+160×128 (16×16), `shrapnel` 80×48 (8×8), `prizes` 160×16 (16×16), `explode0` 112×16 (16×16),
+`explode1` 288×288 (48×48), `explode2` 320×880 (80×80), `empburst` 400×160 (80×80), `warp`
+288×144 (48×48), `exhaust` 304×32 (16×16), `trail` 160×80 (16×16), `rocket` 312×48 (24×24),
+`repel` 480×192 (96×96), `shield` 160×16 (16×16), `super` 160×16 (16×16), `powerb` 160×48
+(16×16), `goal` 144×32 (16×16), `flag` 160×32 (16×16), `warppnt` 160×16 (16×16), `wall` 160×32
+(16×16), `over1` 240×32 (16×16), `over2` 320×96 (32×32), `over3` 240×32 (16×16), `over4`
+480×192 (96×96), `over5` 320×480 (80×80), `gradient` 14×8. Where sheets share a size
+(`ship1`–`ship8`; `prizes`, `shield`, `super`, `warppnt`; `flag`, `wall`; `over1`, `over3`;
+`repel`, `over4`), the upload names one with `sheet`, or is refused with `which_sheet` and the
+names that fit. Only the headers are read: previews are the browser's own work, and a zone or
+client that uses a file checks it again.
+
+- **Storage.** Files are kept in the uploads folder's `armory/`, under random names, once per
+  content: an item, a shared snapshot and every kept copy of the same bytes name the same file
+  (`file`, served at `url`). A file is served while something names it. The tidy removes files
+  nothing names (an hour after they were kept, so an upload under way is safe); the 30-day
+  upload tidy does not touch them.
+- **Limits.** An account keeps at most 300 file items of at most 200 MiB together; a kept copy
+  counts too. Armory files count with owner uploads against the site's total (`SITE_UPLOADS_MAX`)
+  and the free-space floor; bytes the site already keeps take no more room. Uploads are Armory
+  changes for the rate limit.
+- **Serving.** `GET /a/{name}` answers only on the upload host (`SITE_UPLOADS_URL`'s; the path
+  is that URL's with `/a` for its last part), with the same download headers as `/u/`.
+- **Add to my arena.** A map's `url` and `sha256` are what an owner's map write names, so a map
+  in the Armory needs no fresh upload; the zone fetches and checks it as for any owner write.
+- A file is not replaced: `PUT /api/me/armory/{id}` is for game modes, and answers
+  `422 invalid_item` for a file. The Foundry routes work for every kind; a shared file's listing
+  has its `file`, `url`, `sha256` and `sheet`.
 
 ## Foundry
 

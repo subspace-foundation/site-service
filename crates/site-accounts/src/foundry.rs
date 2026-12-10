@@ -99,6 +99,15 @@ pub struct Listed {
     /// For a signed-in viewer: the id of the copy they kept, if they kept one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept: Option<Option<String>>,
+    /// For a file kind, the name its file is served under.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// For a graphic, the stock sheet it replaces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
+    /// For a file kind, its SHA-256.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     /// With [`Accounts::foundry_view`]: for a game mode, its `foundation.mode/1` object.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<Value>,
@@ -131,6 +140,9 @@ fn listed(row: &FoundryRow, viewer: Option<&Viewer>, with_body: bool) -> Listed 
         updated_at: row.updated_at,
         mine: viewer.map(|v| v.account_id == row.account_id),
         kept: viewer.map(|v| v.kept.get(&row.fid).cloned()),
+        file: row.file.clone(),
+        sheet: row.sheet.clone(),
+        sha256: row.file.as_ref().map(|_| row.sha256.clone()),
         mode: if with_body {
             row.body
                 .as_deref()
@@ -242,6 +254,8 @@ impl Accounts {
             updated_at: now,
             taken_down_at: None,
             takedown_reason: None,
+            file: item.file.clone(),
+            sheet: item.sheet.clone(),
         };
         tx.put_foundry_item(&row)?;
         tx.log_share(account_id, now)?;
@@ -331,7 +345,9 @@ impl Accounts {
         if tx.kept_copy(account_id, fid)?.is_some() {
             return Err(Error::AlreadyKept);
         }
-        if tx.armory_count(account_id, &row.kind)? >= MODES_PER_ACCOUNT {
+        if row.file.is_some() {
+            crate::armory::file_room(&tx, account_id, row.size)?;
+        } else if tx.armory_count(account_id, &row.kind)? >= MODES_PER_ACCOUNT {
             return Err(Error::ArmoryFull);
         }
         let copy = ArmoryRow {
@@ -346,6 +362,8 @@ impl Accounts {
             kept_from: Some(row.fid.clone()),
             created_at: now,
             updated_at: now,
+            file: row.file.clone(),
+            sheet: row.sheet.clone(),
         };
         tx.insert_armory_item(account_id, &copy)?;
         tx.commit()?;
@@ -821,5 +839,104 @@ mod tests {
         );
         f.a.unshare(f.nova, &items[1].id).expect("unshare");
         assert!(f.a.share(f.nova, "zzzzzzzzzzzzzzzz").is_ok(), "room again");
+    }
+
+    fn file(kind: Kind, sha: &str, size: i64, name: &str) -> crate::armory::NewFile {
+        crate::armory::NewFile {
+            kind,
+            name: "Big map".into(),
+            made_by: "nova".into(),
+            sheet: None,
+            size,
+            sha256: sha.into(),
+            file: name.into(),
+        }
+    }
+
+    #[test]
+    fn file_bytes_are_kept_once_and_pruned_when_nothing_names_them() {
+        let f = f();
+        let site = i64::MAX;
+        let (item, kept) =
+            f.a.save_file(f.nova, &file(Kind::Map, "aa", 10, "one.lvl"), site)
+                .expect("save");
+        assert_eq!(kept, "one.lvl");
+        assert_eq!(item.item.kind, "map");
+        assert_eq!(item.item.made_by, "Nova", "as the account spells it");
+        assert_eq!(item.item.file.as_deref(), Some("one.lvl"));
+        // The same bytes again, even under a new name, are the same file.
+        let (again, kept) =
+            f.a.save_file(f.nova, &file(Kind::Map, "aa", 10, "two.lvl"), site)
+                .expect("again");
+        assert_eq!(kept, "one.lvl");
+        let fid = f.a.share(f.nova, &item.item.id).expect("share").fid;
+        let copy = f.a.keep(f.vega, &fid).expect("keep");
+        assert_eq!(copy.item.file.as_deref(), Some("one.lvl"));
+        assert_eq!(copy.item.kind, "map");
+        let seen = f.a.foundry_view(&fid, None).expect("view");
+        assert_eq!(seen.file.as_deref(), Some("one.lvl"));
+        assert!(seen.mode.is_none());
+
+        f.clock.advance(7200);
+        for (who, id) in [(f.nova, &item.item.id), (f.nova, &again.item.id)] {
+            f.a.remove_armory_item(who, id).expect("remove");
+            assert!(
+                f.a.prune_armory_files().expect("prune").is_empty(),
+                "the copy still names it"
+            );
+            assert!(f.a.armory_file_live("one.lvl").expect("live"));
+        }
+        f.a.remove_armory_item(f.vega, &copy.item.id)
+            .expect("remove the copy");
+        assert!(!f.a.armory_file_live("one.lvl").expect("live"));
+        assert_eq!(
+            f.a.prune_armory_files().expect("prune"),
+            vec!["one.lvl".to_string()]
+        );
+        assert!(!f.a.armory_file_known("one.lvl").expect("known"));
+    }
+
+    #[test]
+    fn files_have_their_own_limits_and_count_against_the_site() {
+        let f = f();
+        assert!(matches!(
+            f.a.save_file(
+                f.nova,
+                &crate::armory::NewFile {
+                    made_by: "Vega".into(),
+                    ..file(Kind::Banner, "bb", 10, "b.bmp")
+                },
+                i64::MAX
+            ),
+            Err(Error::InvalidItem(_))
+        ));
+        assert_eq!(
+            f.a.save_file(f.nova, &file(Kind::Map, "cc", 10, "c.lvl"), 9)
+                .map(|_| ()),
+            Err(Error::UploadLimit(crate::UploadLimit::Site))
+        );
+        let big = crate::armory::FILE_BYTES_PER_ACCOUNT - 5;
+        f.a.save_file(f.nova, &file(Kind::Map, "dd", big, "d.lvl"), i64::MAX)
+            .expect("nearly full");
+        assert_eq!(f.a.file_room(f.nova, 6), Err(Error::ArmoryFull));
+        assert_eq!(f.a.file_room(f.nova, 5), Ok(()));
+        // A copy counts against the keeper's file limit too.
+        let mine = f.a.armory(f.nova, Some(Kind::Map)).expect("list")[0]
+            .id
+            .clone();
+        let fid = f.a.share(f.nova, &mine).expect("share").fid;
+        f.a.save_file(
+            f.vega,
+            &crate::armory::NewFile {
+                made_by: "Vega".into(),
+                ..file(Kind::Map, "ee", 10, "e.lvl")
+            },
+            i64::MAX,
+        )
+        .expect("vega's");
+        assert_eq!(f.a.keep(f.vega, &fid).map(|_| ()), Err(Error::ArmoryFull));
+        // Modes keep their own limit.
+        f.a.save_mode(f.nova, &mode("Still fine", "Nova"))
+            .expect("a mode");
     }
 }

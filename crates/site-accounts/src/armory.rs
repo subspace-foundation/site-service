@@ -27,6 +27,12 @@
 //!
 //! Anything else in the object, or a body over [`MODE_MAX_BYTES`], is refused. An account keeps
 //! at most [`MODES_PER_ACCOUNT`] modes; replacing one is not keeping a new one.
+//!
+//! It also keeps **files**: maps, tilesets, graphics and banners ([`Kind::is_file`]). The site
+//! service checks a file's bytes and writes it; this keeps the item and the file's record
+//! ([`Accounts::save_file`]). Bytes are kept once: every item and shared snapshot of the same
+//! bytes names the same file. An account keeps at most [`FILES_PER_ACCOUNT`] file items of at
+//! most [`FILE_BYTES_PER_ACCOUNT`] bytes together.
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -41,6 +47,10 @@ pub const MODE_FORMAT: &str = "foundation.mode/1";
 pub const MODE_MAX_BYTES: usize = 16 * 1024;
 /// The most game modes one account keeps.
 pub const MODES_PER_ACCOUNT: i64 = 100;
+/// The most file items (maps, tilesets, graphics, banners) one account keeps.
+pub const FILES_PER_ACCOUNT: i64 = 300;
+/// The most bytes one account's file items may hold together.
+pub const FILE_BYTES_PER_ACCOUNT: i64 = 200 * 1024 * 1024;
 /// The longest name an Armory item may have, in characters.
 pub const ITEM_NAME_MAX: usize = 48;
 /// The most settings a mode may hold (in `settings` and in `placed` each).
@@ -53,23 +63,65 @@ const LIST_MAX: usize = 512;
 pub enum Kind {
     /// A game mode (`foundation.mode/1`).
     Mode,
+    /// A map (`.lvl`).
+    Map,
+    /// A tileset: a 304×160, 8-bit BMP.
+    Tileset,
+    /// A graphic the size of one of the stock sheets.
+    Graphic,
+    /// A banner: a 12×8 BMP.
+    Banner,
 }
 
 impl Kind {
+    /// Every kind.
+    pub const ALL: [Kind; 5] = [
+        Kind::Mode,
+        Kind::Map,
+        Kind::Tileset,
+        Kind::Graphic,
+        Kind::Banner,
+    ];
+
     /// The kind's name, in the API and the database.
     pub fn name(self) -> &'static str {
         match self {
             Kind::Mode => "mode",
+            Kind::Map => "map",
+            Kind::Tileset => "tileset",
+            Kind::Graphic => "graphic",
+            Kind::Banner => "banner",
         }
     }
 
     /// The kind with this name.
     pub fn parse(s: &str) -> Option<Kind> {
-        match s {
-            "mode" => Some(Kind::Mode),
-            _ => None,
-        }
+        Kind::ALL.into_iter().find(|k| k.name() == s)
     }
+
+    /// Whether items of this kind are files.
+    pub fn is_file(self) -> bool {
+        self != Kind::Mode
+    }
+}
+
+/// A file the site service checked and wrote, to keep as an Armory item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewFile {
+    /// What it is (a file kind).
+    pub kind: Kind,
+    /// Its name, as the owner gave it.
+    pub name: String,
+    /// The pilot name to credit, one of the account's own.
+    pub made_by: String,
+    /// For a graphic, the stock sheet it replaces.
+    pub sheet: Option<String>,
+    /// Its length in bytes.
+    pub size: i64,
+    /// Its SHA-256, in lower-case hex.
+    pub sha256: String,
+    /// The random name the service wrote it under, if these bytes are not kept already.
+    pub file: String,
 }
 
 /// The feature a game mode configures.
@@ -107,6 +159,15 @@ pub struct Item {
     /// Where it stands in the Foundry, if it is shared.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shared: Option<crate::foundry::Shared>,
+    /// For a file kind, the name its file is served under.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// For a graphic, the stock sheet it replaces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
+    /// For a file kind, its SHA-256 (what an owner write names beside the file's URL).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 /// An Armory item with what it holds.
@@ -360,7 +421,23 @@ fn item(row: &ArmoryRow) -> Item {
         updated_at: row.updated_at,
         kept_from: row.kept_from.clone(),
         shared: None,
+        file: row.file.clone(),
+        sheet: row.sheet.clone(),
+        sha256: row.file.as_ref().map(|_| row.sha256.clone()),
     }
+}
+
+/// Whether the account has room for one more file item of `size` bytes.
+pub(crate) fn file_room(
+    tx: &crate::store::Tx<'_>,
+    account_id: i64,
+    size: i64,
+) -> Result<(), Error> {
+    let (count, bytes) = tx.armory_file_use(account_id)?;
+    if count >= FILES_PER_ACCOUNT || bytes.saturating_add(size) > FILE_BYTES_PER_ACCOUNT {
+        return Err(Error::ArmoryFull);
+    }
+    Ok(())
 }
 
 /// Where each of the account's shared items stands, by Armory id.
@@ -399,6 +476,8 @@ fn mode_row(id: String, m: &Mode, now: i64) -> Result<ArmoryRow, Error> {
         kept_from: None,
         created_at: now,
         updated_at: now,
+        file: None,
+        sheet: None,
     })
 }
 
@@ -445,6 +524,91 @@ impl Accounts {
         Ok(with_body(&row))
     }
 
+    /// Keeps a file the site service checked, as a new item. Returns the item and the name the
+    /// bytes are kept under: `file.file` if they are new, or the name of the file that already
+    /// holds them (the service then drops what it wrote).
+    pub fn save_file(
+        &self,
+        account_id: i64,
+        file: &NewFile,
+        site_bytes: i64,
+    ) -> Result<(ItemWithBody, String), Error> {
+        if !file.kind.is_file() {
+            return Err(Error::Internal);
+        }
+        let name = item_name(&file.name)?;
+        let id = secret::random_text(16)?;
+        let now = self.clock.now();
+        let mut db = self.db();
+        let tx = db.tx()?;
+        let made_by = credit(
+            Some(&Value::String(file.made_by.clone())),
+            &tx.names(account_id)?,
+        )?;
+        file_room(&tx, account_id, file.size)?;
+        if tx.armory_file_by_sha(&file.sha256)?.is_none()
+            && tx.uploads_total()?.saturating_add(file.size) > site_bytes
+        {
+            return Err(Error::UploadLimit(crate::UploadLimit::Site));
+        }
+        let kept = tx.insert_armory_file(&file.file, &file.sha256, file.size, now)?;
+        let row = ArmoryRow {
+            id,
+            kind: file.kind.name().into(),
+            name,
+            made_by,
+            feature_id: None,
+            body: None,
+            size: file.size,
+            sha256: file.sha256.clone(),
+            kept_from: None,
+            created_at: now,
+            updated_at: now,
+            file: Some(kept.clone()),
+            sheet: file.sheet.clone(),
+        };
+        tx.insert_armory_item(account_id, &row)?;
+        tx.commit()?;
+        Ok((with_body(&row), kept))
+    }
+
+    /// Whether the account has room for one more file item of `size` bytes, and the site for
+    /// `size` more bytes if they are new: checked before the service reads a large body.
+    pub fn file_room(&self, account_id: i64, size: i64) -> Result<(), Error> {
+        let mut db = self.db();
+        let tx = db.tx()?;
+        file_room(&tx, account_id, size)
+    }
+
+    /// The name of the Armory file holding these bytes, if one does.
+    pub fn armory_file_by_sha(&self, sha256: &str) -> Result<Option<String>, Error> {
+        let mut db = self.db();
+        db.tx()?.armory_file_by_sha(sha256)
+    }
+
+    /// Whether an Armory file may be served: it is recorded and some item or snapshot names it.
+    pub fn armory_file_live(&self, name: &str) -> Result<bool, Error> {
+        let mut db = self.db();
+        db.tx()?.armory_file_live(name)
+    }
+
+    /// Whether an Armory file is recorded at all (the tidy keeps recorded files).
+    pub fn armory_file_known(&self, name: &str) -> Result<bool, Error> {
+        let mut db = self.db();
+        db.tx()?.armory_file_known(name)
+    }
+
+    /// Forgets the Armory files nothing names, recorded over an hour ago, and returns their names
+    /// for the service to remove.
+    pub fn prune_armory_files(&self) -> Result<Vec<String>, Error> {
+        let before = self.clock.now() - 3600;
+        let mut db = self.db();
+        let tx = db.tx()?;
+        let gone = tx.prune_armory_files(before)?;
+        tx.commit()?;
+        Ok(gone)
+    }
+
     /// Replaces one of the account's game modes with new JSON (a rename is a replace with a new
     /// `name`). Its id and when it was first kept stay.
     pub fn replace_mode(
@@ -458,7 +622,9 @@ impl Accounts {
         let tx = db.tx()?;
         let old = tx.armory_item(account_id, id)?.ok_or(Error::NoSuchItem)?;
         if old.kind != Kind::Mode.name() {
-            return Err(Error::NoSuchItem);
+            return Err(bad(
+                "A file is not replaced: upload it again as a new item.",
+            ));
         }
         // A kept copy may keep its maker's credit; anything else is credited to the account.
         let mut names = tx.names(account_id)?;
