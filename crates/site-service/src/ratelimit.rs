@@ -60,8 +60,12 @@ pub enum Scope {
     OwnerWrites,
     /// Files uploaded by one account (besides its daily and storage limits).
     Uploads,
-    /// Armory changes (save, replace, remove) by one signed-in account.
+    /// Armory changes (save, replace, remove, share, keep) by one signed-in account.
     Armory,
+    /// Reads of the public Foundry listing from one client address.
+    PublicFoundry,
+    /// Foundry reports by one signed-in account.
+    Report,
 }
 
 /// A limit: `burst` actions at once, refilled evenly over `per_secs`.
@@ -95,6 +99,8 @@ impl Scope {
             Scope::OwnerWrites => l(60, 3600),
             Scope::Uploads => l(10, 600),
             Scope::Armory => l(60, 3600),
+            Scope::PublicFoundry => l(60, 60),
+            Scope::Report => l(10, 3600),
         }
     }
 }

@@ -8,6 +8,7 @@ pub mod admin;
 mod armory;
 pub mod config;
 pub mod features;
+mod foundry;
 mod link;
 pub mod mailers;
 pub mod names;
@@ -207,6 +208,20 @@ pub fn router(state: AppState) -> Router {
                 .put(armory::replace)
                 .delete(armory::remove),
         )
+        .route(
+            "/api/me/armory/{id}/share",
+            post(foundry::share).delete(foundry::unshare),
+        )
+        .route("/api/foundry", get(foundry::list))
+        .route("/api/foundry/{fid}", get(foundry::view))
+        .route("/api/foundry/{fid}/keep", post(foundry::keep))
+        .route("/api/foundry/{fid}/report", post(foundry::report))
+        .route("/api/admin/foundry/reports", get(foundry::reports))
+        .route(
+            "/api/admin/foundry/reports/{rid}/dismiss",
+            post(foundry::dismiss),
+        )
+        .route("/api/admin/foundry/{fid}/takedown", post(foundry::takedown))
         .route("/u/{name}", get(uploads::serve))
         .route("/link/v1", get(link::zone_socket))
         .route("/api/password/forgot", post(forgot))
@@ -280,9 +295,17 @@ impl From<Error> for ApiError {
             Error::UploadLimit(site_accounts::UploadLimit::Site) => {
                 StatusCode::INSUFFICIENT_STORAGE
             }
-            Error::NoSuchUpload | Error::NoSuchItem => StatusCode::NOT_FOUND,
-            Error::InvalidItem(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            Error::ArmoryFull => StatusCode::CONFLICT,
+            Error::NoSuchUpload | Error::NoSuchItem | Error::NotShared | Error::NoSuchReport => {
+                StatusCode::NOT_FOUND
+            }
+            Error::InvalidItem(_) | Error::InvalidReport(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Error::ArmoryFull
+            | Error::OwnItem
+            | Error::AlreadyKept
+            | Error::TakenDown
+            | Error::SharedFull
+            | Error::AlreadyReported => StatusCode::CONFLICT,
+            Error::ShareDaily => StatusCode::TOO_MANY_REQUESTS,
             Error::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
         let mut out = Self::new(status, e.code(), e.to_string());
