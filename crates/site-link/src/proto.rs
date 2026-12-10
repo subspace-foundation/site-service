@@ -298,14 +298,161 @@ const FORMAT: &[(u32, u32)] = &[
 
 /// Whether `c` is a format character (category Cf).
 pub fn is_format(c: char) -> bool {
-    let c = u32::from(c);
-    FORMAT.iter().any(|&(lo, hi)| (lo..=hi).contains(&c))
+    in_table(FORMAT, c)
 }
 
-/// Whether text may be shown on a public page as it is: no control character (Cc) and no format
-/// character (Cf).
+/// Extended_Pictographic (Unicode emoji-data, 15.1): what may stand on either side of a zero width
+/// joiner in an emoji sequence.
+const PICTOGRAPHIC: &[(u32, u32)] = &[
+    (0x00A9, 0x00A9),
+    (0x00AE, 0x00AE),
+    (0x203C, 0x203C),
+    (0x2049, 0x2049),
+    (0x2122, 0x2122),
+    (0x2139, 0x2139),
+    (0x2194, 0x2199),
+    (0x21A9, 0x21AA),
+    (0x231A, 0x231B),
+    (0x2328, 0x2328),
+    (0x2388, 0x2388),
+    (0x23CF, 0x23CF),
+    (0x23E9, 0x23F3),
+    (0x23F8, 0x23FA),
+    (0x24C2, 0x24C2),
+    (0x25AA, 0x25AB),
+    (0x25B6, 0x25B6),
+    (0x25C0, 0x25C0),
+    (0x25FB, 0x25FE),
+    (0x2600, 0x2605),
+    (0x2607, 0x2612),
+    (0x2614, 0x2685),
+    (0x2690, 0x2705),
+    (0x2708, 0x2712),
+    (0x2714, 0x2714),
+    (0x2716, 0x2716),
+    (0x271D, 0x271D),
+    (0x2721, 0x2721),
+    (0x2728, 0x2728),
+    (0x2733, 0x2734),
+    (0x2744, 0x2744),
+    (0x2747, 0x2747),
+    (0x274C, 0x274C),
+    (0x274E, 0x274E),
+    (0x2753, 0x2755),
+    (0x2757, 0x2757),
+    (0x2763, 0x2767),
+    (0x2795, 0x2797),
+    (0x27A1, 0x27A1),
+    (0x27B0, 0x27B0),
+    (0x27BF, 0x27BF),
+    (0x2934, 0x2935),
+    (0x2B05, 0x2B07),
+    (0x2B1B, 0x2B1C),
+    (0x2B50, 0x2B50),
+    (0x2B55, 0x2B55),
+    (0x3030, 0x3030),
+    (0x303D, 0x303D),
+    (0x3297, 0x3297),
+    (0x3299, 0x3299),
+    (0x1F000, 0x1F0FF),
+    (0x1F10D, 0x1F10F),
+    (0x1F12F, 0x1F12F),
+    (0x1F16C, 0x1F171),
+    (0x1F17E, 0x1F17F),
+    (0x1F18E, 0x1F18E),
+    (0x1F191, 0x1F19A),
+    (0x1F1AD, 0x1F1E5),
+    (0x1F201, 0x1F20F),
+    (0x1F21A, 0x1F21A),
+    (0x1F22F, 0x1F22F),
+    (0x1F232, 0x1F23A),
+    (0x1F23C, 0x1F23F),
+    (0x1F249, 0x1F3FA),
+    (0x1F400, 0x1F53D),
+    (0x1F546, 0x1F64F),
+    (0x1F680, 0x1F6FF),
+    (0x1F774, 0x1F77F),
+    (0x1F7D5, 0x1F7FF),
+    (0x1F80C, 0x1F80F),
+    (0x1F848, 0x1F84F),
+    (0x1F85A, 0x1F85F),
+    (0x1F888, 0x1F88F),
+    (0x1F8AE, 0x1F8FF),
+    (0x1F90C, 0x1F93A),
+    (0x1F93C, 0x1F945),
+    (0x1F947, 0x1FAFF),
+    (0x1FC00, 0x1FFFD),
+];
+
+const ZWJ: char = '\u{200D}';
+/// The black flag, which begins a flag tag sequence.
+const BLACK_FLAG: char = '\u{1F3F4}';
+const CANCEL_TAG: char = '\u{E007F}';
+
+fn in_table(table: &[(u32, u32)], c: char) -> bool {
+    let c = u32::from(c);
+    table.iter().any(|&(lo, hi)| (lo..=hi).contains(&c))
+}
+
+/// Whether `c` is pictographic (Extended_Pictographic).
+pub fn is_pictographic(c: char) -> bool {
+    in_table(PICTOGRAPHIC, c)
+}
+
+/// What may end the emoji before a zero width joiner: a pictograph, a skin-tone modifier or the
+/// emoji presentation selector.
+fn ends_emoji(c: char) -> bool {
+    is_pictographic(c) || ('\u{1F3FB}'..='\u{1F3FF}').contains(&c) || c == '\u{FE0F}'
+}
+
+/// A tag character (U+E0020–E007F).
+fn is_tag(c: char) -> bool {
+    ('\u{E0020}'..='\u{E007F}').contains(&c)
+}
+
+/// A tag digit or a tag small letter: what a flag tag sequence spells its region with.
+fn is_tag_spec(c: char) -> bool {
+    ('\u{E0030}'..='\u{E0039}').contains(&c) || ('\u{E0061}'..='\u{E007A}').contains(&c)
+}
+
+/// Whether text may be shown on a public page as it is: no control character (Cc), and no format
+/// character (Cf) except in an emoji: a zero width joiner between two emoji (a family, a
+/// rainbow flag), and tags in a flag tag sequence (black flag, tag digits or small letters, then
+/// cancel tag: the flag of England). Every other Cf, a lone or misplaced joiner or tag included,
+/// is refused: bidi overrides and isolates, zero-width spaces, the byte order mark.
 pub fn is_shown(s: &str) -> bool {
-    !s.chars().any(|c| c.is_control() || is_format(c))
+    let c: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        if ch.is_control() {
+            return false;
+        }
+        if ch == BLACK_FLAG && c.get(i + 1).copied().is_some_and(is_tag) {
+            // The tags after it must be a whole flag tag sequence.
+            let mut j = i + 1;
+            while c.get(j).copied().is_some_and(is_tag_spec) {
+                j += 1;
+            }
+            if j == i + 1 || c.get(j) != Some(&CANCEL_TAG) {
+                return false;
+            }
+            i = j + 1;
+            continue;
+        }
+        if ch == ZWJ {
+            let before = i.checked_sub(1).map(|b| c[b]);
+            if !(before.is_some_and(ends_emoji)
+                && c.get(i + 1).copied().is_some_and(is_pictographic))
+            {
+                return false;
+            }
+        } else if is_format(ch) {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// A pitch or reason: 1–120 characters, none of them a control character.

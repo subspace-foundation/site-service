@@ -798,13 +798,15 @@ impl Link {
         let mut db = lock(&self.db);
         let tx = db.transaction()?;
         let change = e.change.as_ref().map(Value::to_string);
+        // A reason with invisible characters is not shown: the event is kept without it.
+        let reason = e.reason.as_deref().filter(|r| proto::is_shown(r));
         let added = tx.execute(
             "INSERT OR IGNORE INTO link_arena_events
                 (zone_id, seq, at, arena, kind, owner, by_name, reason, received_at, change)
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
              WHERE EXISTS (SELECT 1 FROM link_zones WHERE zone_id = ?1)",
             params![
-                zone_id, seq, at, e.arena, e.kind, e.owner, e.by, e.reason, now, change
+                zone_id, seq, at, e.arena, e.kind, e.owner, e.by, reason, now, change
             ],
         )?;
         if added == 0 {
@@ -815,7 +817,7 @@ impl Link {
                     "SELECT at = ?3 AND arena = ?4 AND kind = ?5 AND owner = ?6
                             AND by_name IS ?7 AND reason IS ?8
                      FROM link_arena_events WHERE zone_id = ?1 AND seq = ?2",
-                    params![zone_id, seq, at, e.arena, e.kind, e.owner, e.by, e.reason],
+                    params![zone_id, seq, at, e.arena, e.kind, e.owner, e.by, reason],
                     |r| r.get(0),
                 )
                 .optional()?;
@@ -1274,7 +1276,10 @@ impl Link {
                     kind: r.get(3)?,
                     owner: r.get(4)?,
                     by: r.get(5)?,
-                    reason: r.get(6)?,
+                    // Also for events kept before reasons were checked when stored.
+                    reason: r
+                        .get::<_, Option<String>>(6)?
+                        .filter(|t| proto::is_shown(t)),
                     change: r
                         .get::<_, Option<String>>(7)?
                         .and_then(|c| serde_json::from_str(&c).ok()),
