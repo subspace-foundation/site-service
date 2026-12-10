@@ -1,4 +1,4 @@
-//! Zone-link frames, codes and the proof (spec `zone-link` 0.1.0): pure
+//! Zone-link frames, codes and the proof (spec `zone-link` 0.2.1): pure
 //! functions, run by the conformance vectors.
 //!
 //! The same as oss-server's `zonelink::proto` (the zone end), so the two ends read the spec alike.
@@ -38,7 +38,8 @@ impl FrameError {
     }
 }
 
-/// `{"code", "message"}`.
+/// `{"code", "message"}`, and for a feature op's error the members that op adds (`stage`,
+/// `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`), kept as the zone sent them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorObj {
     /// What went wrong, from the spec's lists.
@@ -46,6 +47,9 @@ pub struct ErrorObj {
     /// For a person to read.
     #[serde(default)]
     pub message: String,
+    /// Any other members.
+    #[serde(flatten)]
+    pub detail: Map<String, Value>,
 }
 
 impl ErrorObj {
@@ -54,6 +58,7 @@ impl ErrorObj {
         Self {
             code: code.to_owned(),
             message: message.into(),
+            detail: Map::new(),
         }
     }
 }
@@ -76,7 +81,10 @@ pub struct Claim {
     pub name: Option<String>,
 }
 
-/// Every frame of zone-link 0.1.0.
+/// The stages of `install_feature` and `update_feature`, in order, as `progress` names them.
+pub const STAGES: &[&str] = &["fetching", "checking", "installing", "starting"];
+
+/// Every frame of zone-link 0.2.0.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[allow(missing_docs)]
@@ -139,6 +147,10 @@ pub enum Frame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<ErrorObj>,
     },
+    Progress {
+        id: String,
+        stage: String,
+    },
     Revoked,
     Error {
         error: ErrorObj,
@@ -158,6 +170,7 @@ const TYPES: &[&str] = &[
     "unlink",
     "req",
     "res",
+    "progress",
     "revoked",
     "error",
 ];
@@ -248,6 +261,7 @@ impl Frame {
                         _ => false,
                     }
             }
+            Frame::Progress { id, stage } => is_identifier(id) && STAGES.contains(&stage.as_str()),
             Frame::Error { error } => is_error(error),
             Frame::Unlink | Frame::Revoked => true,
         }
@@ -327,4 +341,84 @@ pub fn unhex32(s: &str) -> Option<[u8; 32]> {
         *o = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
     }
     Some(out)
+}
+
+/// What a zone reports in `zone_info`, with the scope `features`, for resolving feature bundles
+/// against it (spec 0.2.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ZoneFacts {
+    /// The Lua server module API version it implements.
+    pub server_api: String,
+    /// Native capability name → version.
+    pub capabilities: std::collections::BTreeMap<String, u64>,
+    /// Every module it runs → the installed feature whose module it is, or `None`.
+    pub modules: std::collections::BTreeMap<String, Option<String>>,
+}
+
+fn is_part(p: &str) -> bool {
+    !p.is_empty()
+        && p.len() <= 5
+        && p.bytes().all(|b| b.is_ascii_digit())
+        && !(p.len() > 1 && p.starts_with('0'))
+        && p.parse::<u32>().is_ok_and(|n| n <= 65535)
+}
+
+/// A version, `major.minor.patch`.
+pub fn is_version(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() == 3 && parts.iter().all(|p| is_part(p))
+}
+
+fn is_lower_name(s: &str, max: usize, dot: bool) -> bool {
+    (1..=max).contains(&s.len())
+        && s.bytes().all(|b| {
+            b.is_ascii_lowercase()
+                || b.is_ascii_digit()
+                || b == b'_'
+                || b == b'-'
+                || (dot && b == b'.')
+        })
+}
+
+/// The spec's `zone_facts`: the three members of a `zone_info` result, `Ok(None)` when the zone
+/// sends none of them, and `Malformed` when it sends some, or any is invalid. A site treats
+/// `Malformed` as not reported.
+pub fn zone_facts(info: &Map<String, Value>) -> Result<Option<ZoneFacts>, FrameError> {
+    let members = ["server_api", "capabilities", "modules"].map(|k| info.get(k));
+    if members.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let [Some(api), Some(caps), Some(mods)] = members else {
+        return Err(FrameError::Malformed);
+    };
+    let server_api = api
+        .as_str()
+        .filter(|s| is_version(s))
+        .ok_or(FrameError::Malformed)?
+        .to_owned();
+    let mut capabilities = std::collections::BTreeMap::new();
+    for (k, v) in caps.as_object().ok_or(FrameError::Malformed)? {
+        let n = v.as_u64().filter(|n| (1..=65535).contains(n));
+        match n {
+            Some(n) if is_lower_name(k, 32, false) => capabilities.insert(k.clone(), n),
+            _ => return Err(FrameError::Malformed),
+        };
+    }
+    let mut modules = std::collections::BTreeMap::new();
+    for (k, v) in mods.as_object().ok_or(FrameError::Malformed)? {
+        let owner = match v {
+            Value::Null => None,
+            Value::String(f) if is_lower_name(f, 64, true) => Some(f.clone()),
+            _ => return Err(FrameError::Malformed),
+        };
+        if !is_lower_name(k, 32, false) {
+            return Err(FrameError::Malformed);
+        }
+        modules.insert(k.clone(), owner);
+    }
+    Ok(Some(ZoneFacts {
+        server_api,
+        capabilities,
+        modules,
+    }))
 }

@@ -66,7 +66,8 @@ Times are Unix seconds.
 | `GET /api/me/zones` | | `200 {zones: [{zone_id, owner, online, software, ops, scopes, linked_at, seen_at, bindings: [{binding, name, bound_at}]}]}`: zones the account linked or has a player bound in |
 | `DELETE /api/me/zones/{zone_id}` | | `204`; the owner revokes the zone (it hears `revoked` and is refused after) |
 | `DELETE /api/me/bindings/{binding}` | | `204`; the site stops using this binding |
-| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files` (spec `zone-link` 0.1.0) | `200 {ok: <the zone's result>}`. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code`; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` (10 s) are the site's |
+| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log` (spec `zone-link` 0.2.1; see [Feature operations](#feature-operations)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
+| `GET /api/me/zones/{zone_id}/catalogue[?binding=]` | | `200 {features: [...], blocked, installed_known}`: the Foundation's feature catalogue, each entry marked for this zone (see [Feature operations](#feature-operations)) |
 | `POST /api/me/game-pass` | `{name}`, a pilot name the account holds | `200 {name, pass, expires_at}`: a 22-character single-use password for that name, valid 60 seconds, for logging in to a zone on the central biller |
 | `POST /api/password/forgot` | `{login}`: a pilot name, or an email address if it holds an `@` (older pages may send `{email}`; never both) | `202 {"status": "check_email"}`, whether or not an account holds the name or address. The link goes to the account's own address. A name is only checked for length (3 to 19 characters, `invalid_name`) |
 | `POST /api/password/reset` | `{token, password}` | `200 {account, expires_at}`; every other session ends, signs in |
@@ -109,8 +110,98 @@ guesses stop only the stranger's address, and nobody can lock a pilot out by fai
 ## The zone link
 
 Zones dial `wss://<site>/link/v1` with the WebSocket subprotocol `zone-link.1` (spec `zone-link`
-0.1.0 in subspace-extensions). The routes above are off (`503 link_off`) unless the service has a
+0.2.1 in subspace-extensions). The routes above are off (`503 link_off`) unless the service has a
 link key (`SITE_LINK_KEY`). Relayed requests are limited per account (120 per 10 minutes), zone
 connections per client address (30 per 10 minutes). A zone connection must be ready within 10 seconds, at most 64 may wait
 to be ready at once, and wrong bind codes are limited (5 per connection, 5 per player and 60 per zone an
 hour, each followed by a 1-second pause before the zone's next frame is read).
+
+## Feature operations
+
+The site relays the zone link's feature ops (spec `zone-link` 0.2.1) as the account's binding,
+like any op; the zone checks that binding against its own staff groups and decides. These rules
+are the site's:
+
+- **Only the Foundation's bundles.** The site reads its catalogue from `SITE_FEATURES`, the Hub's
+  `features.json`. For `check_feature`, `install_feature` and `update_feature` the page names the
+  bundle by `id` and `version` only; the site fills in `url`, `sha256` and `signature` from that
+  entry. A request that sends any of the three is `400 bad_request`; a bundle not in the
+  catalogue is `404 not_official`. Without `SITE_FEATURES` those ops are `503 catalogue_off`.
+  Zones still fetch only from their own sources and install only bundles signed by a key they
+  trust, so the site cannot make a zone run anything else.
+- **From the site's own pages.** Those three, `remove_feature` and `configure_feature` without
+  `preview` need an `Origin` header that is the site's (`403 bad_origin` without one, unlike other
+  requests), on top of the session cookie.
+- **Waits.** The site waits 180 seconds for `check_feature`, `install_feature` and
+  `update_feature` (the zone may take 60 seconds to fetch, then checks and starts the module), 60
+  for `configure_feature` and `remove_feature`, 10 for the rest, then answers `504 zone_timeout`.
+  The zone may still finish; `list_features` shows what it did.
+- Feature ops count against the account's relayed requests and, those that fetch or change, also
+  against 20 an hour per account and zone (see [Rate limits](#rate-limits)).
+
+### Progress as events
+
+`install_feature` and `update_feature` posted with `Accept: text/event-stream` are answered `200`
+with server-sent events once the request is on its way to the zone. Refusals before that (no
+session, no binding, offline, rate limited, not in the catalogue) are ordinary JSON errors.
+
+```text
+event: progress
+data: {"stage":"fetching"}
+
+event: progress
+data: {"stage":"checking"}
+
+event: done
+data: {"ok":{"feature":{...}}}
+```
+
+Stages are `fetching`, `checking`, `installing` and `starting`, in that order, each at most once
+(a stage may be missing): the site drops a stage the zone repeats or sends out of order. The stream ends with one `done` (`{ok}`, the zone's result) or one
+`failed` (`{error}`, as in a JSON answer, with `error.detail.stage` saying where it stopped) and
+then closes. A page that goes away does not stop the op.
+
+### The catalogue
+
+`GET /api/me/zones/{zone_id}/catalogue` asks the zone for `zone_info` and, if the zone has the
+`features` scope, `list_features`, then answers every catalogue entry as the list has it, plus:
+
+| Member | Meaning |
+|---|---|
+| `installed` | The version installed in this zone, or `null`. |
+| `runnable` | `true` if it can run here in some scope it allows, `false` if not, `null` if the zone does not report what it can run. |
+| `unmet` | With `runnable` `false` from resolving: every reason, `{kind, name, need, have}`, as the spec `feature-bundle` resolves a bundle against a zone (`server_api`, `module_api`, `module_taken`, `module_changed`, `capability`, `feature`, `scope`). |
+| `reason` | A sentence for the page when `runnable` is not `true`, or `null`. |
+
+`blocked` is `list_features`'s (the zone must be recovered before any change). A zone without the
+`features` scope has every entry `runnable` `false`. When the zone refuses `list_features` to the
+account's binding (it has no feature rights there), the catalogue still comes, with
+`installed_known` `false`, `blocked` `null`, and every entry `installed` and `runnable` `null`.
+
+The site resolves from `zone_info`'s `server_api`, `capabilities` (`{name: version}`) and
+`modules` (`{module_id: feature_id or null}`), which a zone sends with the `features` scope from
+zone-link 0.2.1, and `list_features`'s installed versions. A zone that does not send those three
+members, or sends them partly or malformed (the spec's `zone_facts`), gets `runnable` `null`.
+
+### `features.json`
+
+The Hub builds the catalogue; the site reads only this much of it:
+
+```json
+{"format": 1, "features": [
+  {"id": "example.round-mode", "version": "0.2.0",
+   "url": "https://example.org/features/files/example.round-mode-0.2.0.feature.zip",
+   "sha256": "<64 lower-case hex digits>",
+   "signature": "<the text of the bundle's signature file>",
+   "module": {"id": "round_mode", "api": "0.4.0"},
+   "requires": {"server_api": ">=0.4, <1", "server": ["ledger>=1"], "features": []},
+   "uses": {"scope": ["zone", "arena"]}}
+]}
+```
+
+`id`, `version`, `url` (`https://`), `sha256` and `signature` (at most 512 characters) are
+required; `module`, `requires` and `uses.scope` (default both scopes) are as in the bundle's
+`feature.toml`. Any other member (a name, a summary, the publisher's key, `[uses]`) is passed to
+the page as it is. An entry that breaks these rules, or repeats an `id` and `version`, is left
+out and logged. The file is read again when it changes; one that cannot be read keeps the last
+good list.

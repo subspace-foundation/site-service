@@ -102,6 +102,10 @@ async fn serve() -> Result<(), String> {
         state = state.with_link(Arc::new(link));
         tracing::info!("zone link on at /link/v1");
     }
+    if let Some(path) = &cfg.features {
+        state = state.with_catalogue(Arc::new(site_service::features::Catalogue::new(path)));
+        tracing::info!("feature catalogue from {}", path.display());
+    }
 
     // Hourly housekeeping: unconfirmed accounts, held names, expired links and sessions.
     let tidy = state.clone();

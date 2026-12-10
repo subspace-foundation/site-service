@@ -5,6 +5,7 @@
 //! the same origin, so the API needs no CORS and the session cookie can be `__Host-` prefixed.
 
 pub mod config;
+pub mod features;
 mod link;
 pub mod mailers;
 pub mod names;
@@ -43,6 +44,7 @@ struct Inner {
     trust_proxy: bool,
     cookie_secure: bool,
     link: Option<Arc<site_link::Link>>,
+    catalogue: Option<Arc<features::Catalogue>>,
 }
 
 impl AppState {
@@ -63,6 +65,7 @@ impl AppState {
             trust_proxy,
             cookie_secure,
             link: None,
+            catalogue: None,
         }))
     }
 
@@ -74,6 +77,21 @@ impl AppState {
         };
         inner.link = Some(link);
         Self(Arc::new(inner))
+    }
+
+    /// Uses the Hub's feature catalogue: the only bundles the site relays feature ops for. Call
+    /// before the state is shared.
+    pub fn with_catalogue(self, catalogue: Arc<features::Catalogue>) -> Self {
+        let Ok(mut inner) = Arc::try_unwrap(self.0) else {
+            panic!("AppState::with_catalogue is called before the state is cloned");
+        };
+        inner.catalogue = Some(catalogue);
+        Self(Arc::new(inner))
+    }
+
+    /// The feature catalogue, if the site has one.
+    pub fn catalogue(&self) -> Option<Arc<features::Catalogue>> {
+        self.0.catalogue.clone()
     }
 
     /// The zone link, if it is on.
@@ -114,6 +132,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/zones", get(link::zones))
         .route("/api/me/zones/{zone_id}", delete(link::revoke))
         .route("/api/me/zones/{zone_id}/ops", post(link::op))
+        .route(
+            "/api/me/zones/{zone_id}/catalogue",
+            get(link::catalogue_for_zone),
+        )
         .route("/api/me/bindings/{binding}", delete(link::unbind))
         .route("/link/v1", get(link::zone_socket))
         .route("/api/password/forgot", post(forgot))
@@ -135,6 +157,9 @@ pub struct ApiError {
     retry_after: Option<u64>,
     /// For `zone_error`: the code the zone answered with.
     zone_code: Option<String>,
+    /// For `zone_error` from a feature op: the other members of the zone's error (`stage`,
+    /// `rolled_back`, `unmet`, ...).
+    zone_detail: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 impl ApiError {
@@ -145,6 +170,7 @@ impl ApiError {
             message: message.into(),
             retry_after: None,
             zone_code: None,
+            zone_detail: None,
         }
     }
 
@@ -200,12 +226,25 @@ impl From<RetryAfter> for ApiError {
     }
 }
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
+impl ApiError {
+    /// The `error` object of the answer.
+    fn body(&self) -> serde_json::Value {
         let mut error = json!({"code": self.code, "message": self.message});
-        if let Some(z) = self.zone_code {
+        if let Some(z) = &self.zone_code {
             error["zone_code"] = json!(z);
         }
+        if let Some(d) = &self.zone_detail
+            && !d.is_empty()
+        {
+            error["detail"] = json!(d);
+        }
+        error
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let error = self.body();
         let mut res = (self.status, Json(json!({ "error": error }))).into_response();
         if let Some(s) = self.retry_after {
             res.headers_mut()

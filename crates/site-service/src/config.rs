@@ -40,6 +40,9 @@ pub struct Config {
     /// The key zone secrets are sealed with (`SITE_LINK_KEY`, 64 hex digits), or `None` (the
     /// default) to run no zone link. Needs a database file.
     pub link_key: Option<site_link::LinkKey>,
+    /// The Hub's feature catalogue, `features.json` (`SITE_FEATURES`), or `None` (the default):
+    /// the only bundles the site relays feature ops for, and what `/catalogue` lists.
+    pub features: Option<PathBuf>,
 }
 
 impl Config {
@@ -127,6 +130,9 @@ impl Config {
             cookie_secure: flag("SITE_COOKIE_SECURE", true)?,
             biller_listen,
             link_key,
+            features: get("SITE_FEATURES")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
         })
     }
 }
@@ -157,6 +163,20 @@ mod tests {
         assert!(c.cookie_secure && !c.trust_proxy && c.database.is_none());
         assert_eq!(c.biller_listen, None, "no biller unless asked for");
         assert!(c.link_key.is_none(), "no zone link unless asked for");
+        assert!(
+            c.features.is_none(),
+            "no feature catalogue unless asked for"
+        );
+        let c = cfg(&[
+            ("SITE_DATABASE", ":memory:"),
+            ("SITE_PUBLIC_ORIGIN", "https://example.org"),
+            ("SITE_FEATURES", "/srv/hub/features/features.json"),
+        ])
+        .expect("ok");
+        assert_eq!(
+            c.features.as_deref(),
+            Some(std::path::Path::new("/srv/hub/features/features.json"))
+        );
     }
 
     #[test]
