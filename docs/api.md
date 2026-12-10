@@ -73,11 +73,20 @@ Times are Unix seconds.
 | `POST /api/me/uploads?kind=map\|file\|pack` | the file itself as the body | `201 {name, kind, url, size, sha256, created_at, expires_at}`: kept for an owner write to name by `url` and `sha256` (see [Owner uploads](#owner-uploads)). Needs the site's `Origin` and an arena the account owns. `403 not_an_owner`, `413 too_large`, `422 invalid_file` (not a file of that kind), `429 limit_reached` (`error.detail.limit` `"per_day"`), `409 limit_reached` (`"storage"`), `507 limit_reached` (`"site"`); `404 not_found` when the site takes no uploads |
 | `GET /api/me/uploads` | | `200 {uploads: [...], limits: {map, file, pack, per_day, storage, keep_days}}`, newest first |
 | `DELETE /api/me/uploads/{name}` | | `204`; `404 no_such_upload` if the account has none of that name. A zone that fetched it keeps its copy |
-| `GET /api/me/armory[?kind=mode]` | | `200 {items: [{id, kind, name, made_by, feature, size, created_at, updated_at}], limits: {modes, mode_bytes, name_chars, format}}`: the account's [Armory](#armory), last changed first, without bodies. `400 bad_request` for another `kind` |
+| `GET /api/me/armory[?kind=mode]` | | `200 {items: [{id, kind, name, made_by, feature, size, created_at, updated_at, kept_from?, shared?}], limits: {modes, mode_bytes, name_chars, format}}`: the account's [Armory](#armory), last changed first, without bodies. `400 bad_request` for another `kind` |
 | `POST /api/me/armory` | a `foundation.mode/1` game mode | `201` the item with its `mode`. `422 invalid_item` (the message says what is wrong), `409 armory_full`, `413 too_large` |
 | `GET /api/me/armory/{id}` | | `200` the item with its `mode`; `404 no_such_item` for an item that is not the account's, as for one that does not exist |
 | `PUT /api/me/armory/{id}` | a `foundation.mode/1` game mode | `200` the item: it now holds this mode (a rename is a replace with a new `name`); its `id` and `created_at` stay. Errors as for `POST`, and `404 no_such_item` |
-| `DELETE /api/me/armory/{id}` | | `204`; `404 no_such_item` |
+| `DELETE /api/me/armory/{id}` | | `204`; `404 no_such_item`. It also stops sharing the item |
+| `POST /api/me/armory/{id}/share` | | `200 {fid, state, reason?, shared_at, updated_at}`: shares the item in the [Foundry](#foundry), or shares it again. `404 no_such_item`, `422 invalid_item` (not credited to one of the account's own names), `409 taken_down`, `409 shared_full`, `429 share_limit` |
+| `DELETE /api/me/armory/{id}/share` | | `204`: stops sharing it. `404 no_such_item`, `404 not_shared` |
+| `GET /api/foundry[?kind=mode&feature=&page=]` | | Public. `200 {items: [{fid, kind, name, made_by, feature, size, shared_at, updated_at, mine?, kept?}], page, next, per_page}`: newest share first. `400 bad_request` for another kind, a feature that is not a feature id, or a page below 1 |
+| `GET /api/foundry/{fid}` | | Public. `200` the item with its `mode`; `404 not_shared` |
+| `POST /api/foundry/{fid}/keep` | | `201` the copy, now in the account's Armory. `404 not_shared`, `409 own_item`, `409 already_kept`, `409 armory_full` |
+| `POST /api/foundry/{fid}/report` | `{reason, note?}` | `202 {status: "reported"}`. `422 invalid_report`, `404 not_shared`, `409 own_item`, `409 already_reported` |
+| `GET /api/admin/foundry/reports` | | Admins only. `200 {items: [{item, owner_id, reports: [{rid, fid, account_id, reason, note, created_at}]}], reasons}` |
+| `POST /api/admin/foundry/reports/{rid}/dismiss` | | Admins only. `204`; `404 no_such_report` |
+| `POST /api/admin/foundry/{fid}/takedown` | `{reason, remove_copies?}` | Admins only. `200 {removed_copies}`. `422 invalid_report` (no reason), `404 not_shared`, `409 taken_down` |
 | `GET /u/{name}` | | Public. An upload, only ever as a download (see [Owner uploads](#owner-uploads)); `404` for any other name |
 | `GET /api/zones/{zone_id}/arena-log[?after=&arena=]` | | Public, no session. `200 {events: [{seq, at, arena, kind, owner, by, reason, change?}]}`: the linked zone's arena log as the site has it, events with `seq` above `after` (default 0), of `arena` only if given, oldest first, at most 200. `400 bad_request` for an unknown query member or a name that is not an arena name |
 | `POST /api/me/game-pass` | `{name}`, a pilot name the account holds | `200 {name, pass, expires_at}`: a 22-character single-use password for that name, valid 60 seconds, for logging in to a zone on the central biller |
@@ -119,7 +128,9 @@ Token buckets, per client address (IPv6: per /64) and per target:
 | Arena staff ops relayed | account and zone | 60 an hour |
 | Owner writes relayed | account and zone | 60 an hour |
 | Uploads | account | 10 per 10 minutes (and 30 a day, 40 MiB kept) |
-| Armory changes (save, replace, remove) | account | 60 an hour (reads are not limited) |
+| Armory changes (save, replace, remove, share, stop sharing, keep a copy) | account | 60 an hour (reads are not limited) |
+| Foundry listing and item reads | client address | 60 a minute |
+| Foundry reports | account | 10 an hour |
 | Public arena directory, list and log reads | client address | 60 a minute, shared |
 
 Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not count against the
@@ -489,7 +500,7 @@ version keeps **game modes**, as the game mode wizard saves them:
 |---|---|
 | `format` | `"foundation.mode/1"`. |
 | `name` | 1 to 48 characters, no control characters; kept trimmed. |
-| `made_by` | One of the account's own pilot names, in any case; kept as the account spells it. |
+| `made_by` | One of the account's own pilot names, in any case; kept as the account spells it. Replacing a copy kept from the [Foundry](#foundry) may also keep its maker's name. |
 | `feature` | `{id, version}`: the feature the mode configures, by the `feature-bundle` id (1 to 64 of `a`-`z`, `0`-`9`, `.`, `_`, `-`) and version (`major.minor.patch`) rules. It need not be in the Hub's catalogue: zones also offer their operator's own modules. |
 | `settings` | The owner settings that differ from the feature's defaults, at most 200. A key is 1 to 64 printable characters with no space; a value is a string, a number, `true` or `false`, or a list of numbers or of lists of numbers (a region, a path), at most 512 numbers. |
 | `placed` | Optional. Map-bound settings (`settings`, as above) and the SHA-256 of the map they were placed on (`map_sha256`, lower-case hex), so a page can tell whether they fit another arena's map. |
@@ -499,3 +510,36 @@ zone checks every setting again when the mode is installed, as for any owner ins
 account keeps at most 100 modes; replacing one does not count as keeping another. Item ids are
 16 random base64url characters and say nothing about the account. Removing an account removes
 its Armory.
+
+An item kept from the Foundry has `kept_from`, the Foundry id it came from. A shared item has
+`shared`: its Foundry id (`fid`), `state` (`shared`, `under_review` or `taken_down`), staff's
+`reason` when taken down, `shared_at` and `updated_at`.
+
+## Foundry
+
+The Foundry is what accounts share from their Armory for everyone to browse.
+
+- **Sharing** makes a snapshot of an Armory item under a new random Foundry id. Edits in the
+  Armory change nothing others see until the owner shares it again, which replaces the snapshot
+  under the same id. Stopping sharing, or removing the Armory item, removes the snapshot. Only an
+  item credited to one of the account's own pilot names can be shared: a copy kept from someone
+  else is credited again first. An account shares at most 20 times in any 24 hours, and at most
+  100 items at once (`429 share_limit`, `409 shared_full`).
+- **Browsing** is public: newest share first, 24 a page, by `kind` and by `feature` id. For a
+  signed-in caller each item also says whether it is theirs (`mine`) and the id of the copy they
+  kept (`kept`, `null` if none). Pages go up to 500.
+- **Keeping a copy** puts the snapshot in the caller's Armory, still credited to its maker, with
+  `kept_from`. It counts against the Armory's limit, once per shared item.
+- **Reports** have a `reason` of `spam`, `offensive`, `not_theirs`, `broken` or `other`, and an
+  optional `note` of up to 280 characters. An account has one open report per item. An item with
+  3 open reports from different accounts leaves the listing until staff look; its owner sees
+  `under_review`.
+- **Staff** are the site's admins (the admin file). Their routes answer everyone else with the
+  plain 404 of a path that does not exist. Dismissing a report closes it; an item it had hidden
+  comes back once fewer than 3 reports are open. A takedown needs a `reason` of up to 280
+  characters: the item is hidden from everyone, its owner's Armory shows `taken_down` with the
+  reason, it cannot be shared again, and its open reports close. With `remove_copies`, every copy
+  others kept from it is removed; the owner's own item stays. Every takedown is logged, and kept
+  after the item or its owner is gone.
+
+Removing an account removes what it shares and its reports.

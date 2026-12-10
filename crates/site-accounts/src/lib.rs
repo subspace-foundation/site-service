@@ -21,6 +21,8 @@
 //!
 //! - **Armory**: the game modes an account keeps for itself on the site ([`armory`]). Nothing in
 //!   it is public.
+//! - **Foundry**: what accounts share from their Armory for everyone, with copies, reports and
+//!   staff takedowns ([`foundry`]).
 //!
 //! Nothing here says whether an email address has an account: sign-up, "resend the link" and
 //! "forgot password" answer the same way either way, and send the address's owner an email
@@ -36,6 +38,7 @@
 
 pub mod armory;
 pub mod error;
+pub mod foundry;
 pub mod guest_names;
 pub mod mail;
 pub mod rules;

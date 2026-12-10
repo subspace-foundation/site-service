@@ -25,7 +25,10 @@ use crate::error::Error;
 /// - 6: what an owner write changed (`link_arena_events.change`, zone-link 0.4.0), and the files
 ///   owners upload for their arenas (`uploads`).
 /// - 10: each account's Armory (`armory_items`): the game modes it keeps.
-pub const SCHEMA_VERSION: i64 = 10;
+/// - 11: the Foundry, what accounts share from their Armory (`foundry_items`), reports on shared
+///   items (`foundry_reports`), the shares made (`foundry_share_log`, for the daily limit) and
+///   staff takedowns (`foundry_takedowns`).
+pub const SCHEMA_VERSION: i64 = 11;
 
 const SCHEMA_1: &str = "
 CREATE TABLE accounts (
@@ -281,6 +284,65 @@ CREATE TABLE armory_items (
 CREATE INDEX armory_items_account ON armory_items(account_id, kind, updated_at);
 ";
 
+/// Schema 11: the Foundry (`crate::foundry`). A shared item is a snapshot of an Armory item: its
+/// own copy of the name, credit and body, so later edits in the Armory change nothing others see
+/// until it is shared again. Removing the Armory item stops sharing it. A takedown keeps the row,
+/// hidden, so its owner sees why; the takedown log outlives it. Reports and the share log go with
+/// their account.
+const SCHEMA_11: &str = "
+CREATE TABLE foundry_items (
+    fid             TEXT PRIMARY KEY,
+    account_id      INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    armory_id       TEXT NOT NULL UNIQUE REFERENCES armory_items(id) ON DELETE CASCADE,
+    kind            TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    made_by         TEXT NOT NULL,
+    feature_id      TEXT,
+    body            TEXT,
+    size            INTEGER NOT NULL,
+    sha256          TEXT NOT NULL,
+    shared_at       INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL,
+    taken_down_at   INTEGER,
+    takedown_reason TEXT
+);
+CREATE INDEX foundry_items_listing ON foundry_items(kind, updated_at);
+CREATE INDEX foundry_items_feature ON foundry_items(feature_id, updated_at);
+CREATE INDEX foundry_items_account ON foundry_items(account_id);
+CREATE INDEX armory_items_kept_from ON armory_items(kept_from);
+
+CREATE TABLE foundry_reports (
+    rid        TEXT PRIMARY KEY,
+    fid        TEXT NOT NULL REFERENCES foundry_items(fid) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    reason     TEXT NOT NULL,
+    note       TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    -- 'open', 'dismissed' or 'actioned'
+    state      TEXT NOT NULL DEFAULT 'open',
+    closed_by  INTEGER,
+    closed_at  INTEGER
+);
+CREATE UNIQUE INDEX foundry_reports_one_open ON foundry_reports(fid, account_id) WHERE state = 'open';
+CREATE INDEX foundry_reports_state ON foundry_reports(state, created_at);
+
+CREATE TABLE foundry_share_log (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX foundry_share_log_account ON foundry_share_log(account_id, created_at);
+
+-- Every takedown: kept after the item, its owner or the staff account is gone.
+CREATE TABLE foundry_takedowns (
+    fid            TEXT NOT NULL,
+    owner_id       INTEGER NOT NULL,
+    by_id          INTEGER NOT NULL,
+    reason         TEXT NOT NULL,
+    removed_copies INTEGER NOT NULL,
+    at             INTEGER NOT NULL
+);
+";
+
 const SCHEMA_4: &str = "
 CREATE TABLE accounts_new (
     id                  INTEGER PRIMARY KEY,
@@ -521,6 +583,12 @@ impl Store {
             tx.execute_batch("PRAGMA user_version = 10")?;
             tx.commit()?;
         }
+        if version < 11 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_11)?;
+            tx.execute_batch("PRAGMA user_version = 11")?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -571,6 +639,81 @@ pub struct ArmoryRow {
     /// When it last changed.
     pub updated_at: i64,
 }
+
+/// A shared item in the Foundry (schema 11), as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundryRow {
+    /// Its random Foundry id.
+    pub fid: String,
+    /// The account that shared it.
+    pub account_id: i64,
+    /// The Armory item it is a snapshot of.
+    pub armory_id: String,
+    /// What it is: `mode`.
+    pub kind: String,
+    /// Its name.
+    pub name: String,
+    /// The pilot name it is credited to.
+    pub made_by: String,
+    /// For a game mode, the feature it configures.
+    pub feature_id: Option<String>,
+    /// For a game mode, its `foundation.mode/1` JSON.
+    pub body: Option<String>,
+    /// The body's (or file's) length in bytes.
+    pub size: i64,
+    /// Its SHA-256, in lower-case hex.
+    pub sha256: String,
+    /// When it was first shared.
+    pub shared_at: i64,
+    /// When it was last shared again.
+    pub updated_at: i64,
+    /// When staff took it down, if they did.
+    pub taken_down_at: Option<i64>,
+    /// Why, as staff said.
+    pub takedown_reason: Option<String>,
+}
+
+const FOUNDRY_COLS: &str = "fid, account_id, armory_id, kind, name, made_by, feature_id, body, \
+                            size, sha256, shared_at, updated_at, taken_down_at, takedown_reason";
+
+fn foundry_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FoundryRow> {
+    Ok(FoundryRow {
+        fid: r.get(0)?,
+        account_id: r.get(1)?,
+        armory_id: r.get(2)?,
+        kind: r.get(3)?,
+        name: r.get(4)?,
+        made_by: r.get(5)?,
+        feature_id: r.get(6)?,
+        body: r.get(7)?,
+        size: r.get(8)?,
+        sha256: r.get(9)?,
+        shared_at: r.get(10)?,
+        updated_at: r.get(11)?,
+        taken_down_at: r.get(12)?,
+        takedown_reason: r.get(13)?,
+    })
+}
+
+/// An open report on a shared item, for staff.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReportRow {
+    /// Its random id.
+    pub rid: String,
+    /// The item reported.
+    pub fid: String,
+    /// The account that reported it.
+    pub account_id: i64,
+    /// One of the fixed reasons.
+    pub reason: String,
+    /// The reporter's note, possibly empty.
+    pub note: String,
+    /// When it was made.
+    pub created_at: i64,
+}
+
+/// How many open reports, from different accounts, hide a shared item until staff look.
+pub const REPORTS_TO_HIDE: i64 = 3;
 
 const ARMORY_COLS: &str = "id, kind, name, made_by, feature_id, body, size, sha256, kept_from, \
                            created_at, updated_at";
@@ -1089,6 +1232,260 @@ impl Tx<'_> {
         )? > 0)
     }
 
+    /// The shared item with this Foundry id, whatever its state.
+    pub fn foundry_item(&self, fid: &str) -> Result<Option<FoundryRow>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                &format!("SELECT {FOUNDRY_COLS} FROM foundry_items WHERE fid = ?1"),
+                params![fid],
+                foundry_row,
+            )
+            .optional()?)
+    }
+
+    /// The shared snapshot of an Armory item, if it is shared.
+    pub fn foundry_for_armory(&self, armory_id: &str) -> Result<Option<FoundryRow>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                &format!("SELECT {FOUNDRY_COLS} FROM foundry_items WHERE armory_id = ?1"),
+                params![armory_id],
+                foundry_row,
+            )
+            .optional()?)
+    }
+
+    /// The account's shared items, each with how many open reports it has.
+    pub fn foundry_of_account(&self, account_id: i64) -> Result<Vec<(FoundryRow, i64)>, Error> {
+        let mut st = self.0.prepare(&format!(
+            "SELECT {FOUNDRY_COLS},
+                    (SELECT COUNT(*) FROM foundry_reports r
+                     WHERE r.fid = foundry_items.fid AND r.state = 'open')
+             FROM foundry_items WHERE account_id = ?1"
+        ))?;
+        let rows = st.query_map(params![account_id], |r| Ok((foundry_row(r)?, r.get(14)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Whether a shared item is in the public listing: not taken down, and with fewer than
+    /// [`REPORTS_TO_HIDE`] open reports.
+    pub fn foundry_visible(&self, fid: &str) -> Result<bool, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT 1 FROM foundry_items f
+                 WHERE f.fid = ?1 AND f.taken_down_at IS NULL
+                   AND (SELECT COUNT(*) FROM foundry_reports r
+                        WHERE r.fid = f.fid AND r.state = 'open') < ?2",
+                params![fid, REPORTS_TO_HIDE],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// A page of the public listing, newest share first: `limit` items after skipping `offset`,
+    /// of `kind` and `feature_id` when given.
+    pub fn foundry_listing(
+        &self,
+        kind: Option<&str>,
+        feature_id: Option<&str>,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<FoundryRow>, Error> {
+        let mut st = self.0.prepare(&format!(
+            "SELECT {FOUNDRY_COLS} FROM foundry_items f
+             WHERE f.taken_down_at IS NULL
+               AND (?1 IS NULL OR f.kind = ?1)
+               AND (?2 IS NULL OR f.feature_id = ?2)
+               AND (SELECT COUNT(*) FROM foundry_reports r
+                    WHERE r.fid = f.fid AND r.state = 'open') < ?3
+             ORDER BY f.updated_at DESC, f.fid
+             LIMIT ?4 OFFSET ?5"
+        ))?;
+        let rows = st.query_map(
+            params![kind, feature_id, REPORTS_TO_HIDE, limit, offset],
+            foundry_row,
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Shares a snapshot (a new row), or replaces the snapshot under the same Foundry id.
+    pub fn put_foundry_item(&self, row: &FoundryRow) -> Result<(), Error> {
+        self.0.execute(
+            &format!(
+                "INSERT INTO foundry_items ({FOUNDRY_COLS})
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 ON CONFLICT(fid) DO UPDATE SET
+                    name = excluded.name, made_by = excluded.made_by,
+                    feature_id = excluded.feature_id, body = excluded.body,
+                    size = excluded.size, sha256 = excluded.sha256,
+                    updated_at = excluded.updated_at"
+            ),
+            params![
+                row.fid,
+                row.account_id,
+                row.armory_id,
+                row.kind,
+                row.name,
+                row.made_by,
+                row.feature_id,
+                row.body,
+                row.size,
+                row.sha256,
+                row.shared_at,
+                row.updated_at,
+                row.taken_down_at,
+                row.takedown_reason
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Stops sharing: removes the snapshot and its reports. False if there was none.
+    pub fn delete_foundry_item(&self, fid: &str) -> Result<bool, Error> {
+        Ok(self
+            .0
+            .execute("DELETE FROM foundry_items WHERE fid = ?1", params![fid])?
+            > 0)
+    }
+
+    /// Notes a share, for the daily limit.
+    pub fn log_share(&self, account_id: i64, at: i64) -> Result<(), Error> {
+        self.0.execute(
+            "INSERT INTO foundry_share_log (account_id, created_at) VALUES (?1, ?2)",
+            params![account_id, at],
+        )?;
+        Ok(())
+    }
+
+    /// Shares the account made after `since`, and the items it shares now.
+    pub fn share_use(&self, account_id: i64, since: i64) -> Result<(i64, i64), Error> {
+        let today = self.0.query_row(
+            "SELECT COUNT(*) FROM foundry_share_log WHERE account_id = ?1 AND created_at > ?2",
+            params![account_id, since],
+            |r| r.get(0),
+        )?;
+        let shared = self.0.query_row(
+            "SELECT COUNT(*) FROM foundry_items WHERE account_id = ?1",
+            params![account_id],
+            |r| r.get(0),
+        )?;
+        Ok((today, shared))
+    }
+
+    /// Forgets the share log before `before`.
+    pub fn prune_share_log(&self, before: i64) -> Result<(), Error> {
+        self.0.execute(
+            "DELETE FROM foundry_share_log WHERE created_at < ?1",
+            params![before],
+        )?;
+        Ok(())
+    }
+
+    /// The account's Armory item kept from this shared item, if it kept one.
+    pub fn kept_copy(&self, account_id: i64, fid: &str) -> Result<Option<String>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT id FROM armory_items WHERE account_id = ?1 AND kept_from = ?2",
+                params![account_id, fid],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The Foundry ids, of those given, the account has kept a copy of.
+    pub fn kept_of(&self, account_id: i64) -> Result<Vec<String>, Error> {
+        let mut st = self.0.prepare(
+            "SELECT kept_from FROM armory_items WHERE account_id = ?1 AND kept_from IS NOT NULL",
+        )?;
+        let rows = st.query_map(params![account_id], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Removes every Armory copy kept from a shared item, but not the sharer's own item. Returns
+    /// how many went.
+    pub fn delete_kept_copies(&self, fid: &str) -> Result<usize, Error> {
+        Ok(self.0.execute(
+            "DELETE FROM armory_items WHERE kept_from = ?1",
+            params![fid],
+        )?)
+    }
+
+    /// Records a report. False if the account already has an open report on the item.
+    pub fn insert_report(&self, r: &ReportRow) -> Result<bool, Error> {
+        Ok(self.0.execute(
+            "INSERT INTO foundry_reports (rid, fid, account_id, reason, note, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT DO NOTHING",
+            params![r.rid, r.fid, r.account_id, r.reason, r.note, r.created_at],
+        )? > 0)
+    }
+
+    /// Every open report, oldest first.
+    pub fn open_reports(&self) -> Result<Vec<ReportRow>, Error> {
+        let mut st = self.0.prepare(
+            "SELECT rid, fid, account_id, reason, note, created_at FROM foundry_reports
+             WHERE state = 'open' ORDER BY created_at, rid",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(ReportRow {
+                rid: r.get(0)?,
+                fid: r.get(1)?,
+                account_id: r.get(2)?,
+                reason: r.get(3)?,
+                note: r.get(4)?,
+                created_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Closes one open report as `state` (`dismissed`). False if there is no open report with
+    /// that id.
+    pub fn close_report(&self, rid: &str, by: i64, at: i64) -> Result<bool, Error> {
+        Ok(self.0.execute(
+            "UPDATE foundry_reports SET state = 'dismissed', closed_by = ?2, closed_at = ?3
+             WHERE rid = ?1 AND state = 'open'",
+            params![rid, by, at],
+        )? > 0)
+    }
+
+    /// Takes a shared item down: hides it, closes its open reports as actioned and logs it.
+    pub fn take_down(
+        &self,
+        item: &FoundryRow,
+        by: i64,
+        reason: &str,
+        removed_copies: usize,
+        at: i64,
+    ) -> Result<(), Error> {
+        self.0.execute(
+            "UPDATE foundry_items SET taken_down_at = ?2, takedown_reason = ?3 WHERE fid = ?1",
+            params![item.fid, at, reason],
+        )?;
+        self.0.execute(
+            "UPDATE foundry_reports SET state = 'actioned', closed_by = ?2, closed_at = ?3
+             WHERE fid = ?1 AND state = 'open'",
+            params![item.fid, by, at],
+        )?;
+        self.0.execute(
+            "INSERT INTO foundry_takedowns (fid, owner_id, by_id, reason, removed_copies, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                item.fid,
+                item.account_id,
+                by,
+                reason,
+                removed_copies as i64,
+                at
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Forgets the upload log before `before`.
     pub fn prune_upload_log(&self, before: i64) -> Result<(), Error> {
         self.0.execute(
@@ -1183,6 +1580,45 @@ mod tests {
     }
 
     #[test]
+    fn schema_11_keeps_the_armory_and_adds_the_foundry() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v10-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v10.db");
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).expect("new"));
+        {
+            // Back to a schema 10 database with an account and a kept mode.
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(
+                "DROP TABLE foundry_takedowns;
+                 DROP TABLE foundry_share_log;
+                 DROP TABLE foundry_reports;
+                 DROP TABLE foundry_items;
+                 DROP INDEX armory_items_kept_from;
+                 PRAGMA user_version = 10;
+                 INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
+                 VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
+                 INSERT INTO armory_items (id, account_id, kind, name, made_by, size, sha256,
+                                           created_at, updated_at)
+                 VALUES ('x', 1, 'mode', 'Fast duel', 'Nova', 2, '00', 1, 1);",
+            )
+            .expect("v10 rows");
+        }
+        let mut s = Store::open(&path).expect("migrate");
+        let version: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("version");
+        assert_eq!(version, 11);
+        let tx = s.tx().expect("tx");
+        assert_eq!(tx.armory_items(1, None).expect("armory").len(), 1);
+        assert!(tx.foundry_for_armory("x").expect("foundry").is_none());
+        assert!(tx.open_reports().expect("reports").is_empty());
+        drop(tx);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn schema_10_keeps_accounts_and_adds_the_armory() {
         let dir = std::env::temp_dir().join(format!("site-accounts-v9-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
@@ -1194,6 +1630,10 @@ mod tests {
             let c = Connection::open(&path).expect("open");
             c.execute_batch(
                 "DROP TABLE armory_items;
+                 DROP TABLE foundry_takedowns;
+                 DROP TABLE foundry_share_log;
+                 DROP TABLE foundry_reports;
+                 DROP TABLE foundry_items;
                  PRAGMA user_version = 9;
                  INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
                  VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);",
@@ -1204,7 +1644,7 @@ mod tests {
         let version: i64 =
             s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
                 .expect("version");
-        assert_eq!(version, 10);
+        assert_eq!(version, SCHEMA_VERSION);
         let tx = s.tx().expect("tx");
         assert!(tx.armory_items(1, None).expect("armory").is_empty());
         let row = ArmoryRow {
@@ -1240,6 +1680,10 @@ mod tests {
             c.execute_batch(
                 "ALTER TABLE link_arenas DROP COLUMN comods;
                  DROP TABLE armory_items;
+                 DROP TABLE foundry_takedowns;
+                 DROP TABLE foundry_share_log;
+                 DROP TABLE foundry_reports;
+                 DROP TABLE foundry_items;
                  PRAGMA user_version = 8;
                  INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
                  VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
@@ -1276,6 +1720,10 @@ mod tests {
                 "ALTER TABLE link_arenas DROP COLUMN comods;
                  ALTER TABLE link_zones DROP COLUMN play_url;
                  DROP TABLE armory_items;
+                 DROP TABLE foundry_takedowns;
+                 DROP TABLE foundry_share_log;
+                 DROP TABLE foundry_reports;
+                 DROP TABLE foundry_items;
                  PRAGMA user_version = 7;
                  INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
                  VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
@@ -1312,6 +1760,10 @@ mod tests {
                  ALTER TABLE link_zones DROP COLUMN play_url;
                  ALTER TABLE link_zones DROP COLUMN zone_name;
                  DROP TABLE armory_items;
+                 DROP TABLE foundry_takedowns;
+                 DROP TABLE foundry_share_log;
+                 DROP TABLE foundry_reports;
+                 DROP TABLE foundry_items;
                  PRAGMA user_version = 6;
                  INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
                  VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
@@ -1369,6 +1821,10 @@ mod tests {
                  DROP TABLE upload_log;
                  ALTER TABLE link_arena_events DROP COLUMN change;
                  DROP TABLE armory_items;
+                 DROP TABLE foundry_takedowns;
+                 DROP TABLE foundry_share_log;
+                 DROP TABLE foundry_reports;
+                 DROP TABLE foundry_items;
                  PRAGMA user_version = 5;
                  INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
                  VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);

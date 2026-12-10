@@ -101,6 +101,12 @@ pub struct Item {
     pub created_at: i64,
     /// When it last changed.
     pub updated_at: i64,
+    /// The shared item a kept copy came from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_from: Option<String>,
+    /// Where it stands in the Foundry, if it is shared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared: Option<crate::foundry::Shared>,
 }
 
 /// An Armory item with what it holds.
@@ -352,7 +358,21 @@ fn item(row: &ArmoryRow) -> Item {
         size: row.size,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        kept_from: row.kept_from.clone(),
+        shared: None,
     }
+}
+
+/// Where each of the account's shared items stands, by Armory id.
+fn shared_by_armory(
+    tx: &crate::store::Tx<'_>,
+    account_id: i64,
+) -> Result<std::collections::BTreeMap<String, crate::foundry::Shared>, Error> {
+    Ok(tx
+        .foundry_of_account(account_id)?
+        .iter()
+        .map(|(r, n)| (r.armory_id.clone(), crate::foundry::shared(r, *n)))
+        .collect())
 }
 
 fn with_body(row: &ArmoryRow) -> ItemWithBody {
@@ -387,10 +407,14 @@ impl Accounts {
     pub fn armory(&self, account_id: i64, kind: Option<Kind>) -> Result<Vec<Item>, Error> {
         let mut db = self.db();
         let tx = db.tx()?;
+        let shared = shared_by_armory(&tx, account_id)?;
         Ok(tx
             .armory_items(account_id, kind.map(Kind::name))?
             .iter()
-            .map(item)
+            .map(|r| Item {
+                shared: shared.get(&r.id).cloned(),
+                ..item(r)
+            })
             .collect())
     }
 
@@ -400,7 +424,9 @@ impl Accounts {
         let mut db = self.db();
         let tx = db.tx()?;
         let row = tx.armory_item(account_id, id)?.ok_or(Error::NoSuchItem)?;
-        Ok(with_body(&row))
+        let mut out = with_body(&row);
+        out.item.shared = shared_by_armory(&tx, account_id)?.remove(&row.id);
+        Ok(out)
     }
 
     /// Keeps a new game mode from its JSON.
@@ -434,7 +460,13 @@ impl Accounts {
         if old.kind != Kind::Mode.name() {
             return Err(Error::NoSuchItem);
         }
-        let mode = check_mode(bytes, &tx.names(account_id)?)?;
+        // A kept copy may keep its maker's credit; anything else is credited to the account.
+        let mut names = tx.names(account_id)?;
+        names.push(PilotName {
+            name: old.made_by.clone(),
+            created_at: 0,
+        });
+        let mode = check_mode(bytes, &names)?;
         let row = ArmoryRow {
             created_at: old.created_at,
             kept_from: old.kept_from,
@@ -443,8 +475,11 @@ impl Accounts {
         if !tx.replace_armory_item(account_id, &row)? {
             return Err(Error::NoSuchItem);
         }
+        let shared = shared_by_armory(&tx, account_id)?.remove(&row.id);
         tx.commit()?;
-        Ok(with_body(&row))
+        let mut out = with_body(&row);
+        out.item.shared = shared;
+        Ok(out)
     }
 
     /// Removes one of the account's Armory items.

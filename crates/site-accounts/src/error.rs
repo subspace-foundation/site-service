@@ -43,6 +43,24 @@ pub enum Error {
     ArmoryFull,
     /// The account keeps no item with that id.
     NoSuchItem,
+    /// No shared item has that id, or it is not in the listing (taken down, or under review).
+    NotShared,
+    /// The account shared that item itself.
+    OwnItem,
+    /// The account already keeps a copy of that shared item.
+    AlreadyKept,
+    /// Staff took that shared item down.
+    TakenDown,
+    /// The account has shared as often today as an account may.
+    ShareDaily,
+    /// The account shares as many items as an account may.
+    SharedFull,
+    /// The account already has an open report on that item.
+    AlreadyReported,
+    /// A report or takedown reason breaks a rule; the text says which.
+    InvalidReport(String),
+    /// No open report has that id.
+    NoSuchReport,
     /// Storage or hashing failed; details are in the log, not here.
     Internal,
 }
@@ -90,6 +108,15 @@ impl Error {
             Error::InvalidItem(_) => "invalid_item",
             Error::ArmoryFull => "armory_full",
             Error::NoSuchItem => "no_such_item",
+            Error::NotShared => "not_shared",
+            Error::OwnItem => "own_item",
+            Error::AlreadyKept => "already_kept",
+            Error::TakenDown => "taken_down",
+            Error::ShareDaily => "share_limit",
+            Error::SharedFull => "shared_full",
+            Error::AlreadyReported => "already_reported",
+            Error::InvalidReport(_) => "invalid_report",
+            Error::NoSuchReport => "no_such_report",
             Error::Internal => "internal",
         }
     }
@@ -98,9 +125,10 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::InvalidName(why) | Error::InvalidPassword(why) | Error::InvalidItem(why) => {
-                f.write_str(why)
-            }
+            Error::InvalidName(why)
+            | Error::InvalidPassword(why)
+            | Error::InvalidItem(why)
+            | Error::InvalidReport(why) => f.write_str(why),
             Error::InvalidEmail => f.write_str("That does not look like an email address."),
             Error::NameTaken => f.write_str("That pilot name is taken."),
             Error::NameLimit => write!(
@@ -138,6 +166,26 @@ impl fmt::Display for Error {
                 crate::armory::MODES_PER_ACCOUNT
             ),
             Error::NoSuchItem => f.write_str("Your Armory has nothing with that id."),
+            Error::NotShared => f.write_str("Nothing with that id is shared in the Foundry."),
+            Error::OwnItem => f.write_str("That is one you shared yourself."),
+            Error::AlreadyKept => f.write_str("You already keep a copy of that in your Armory."),
+            Error::TakenDown => {
+                f.write_str("Staff took that down from the Foundry, so it cannot be shared again.")
+            }
+            Error::ShareDaily => write!(
+                f,
+                "You have shared {} times today, as often as an account may. Try again tomorrow.",
+                crate::foundry::SHARES_PER_DAY
+            ),
+            Error::SharedFull => write!(
+                f,
+                "You share {} items, as many as an account may. Stop sharing one first.",
+                crate::foundry::SHARED_PER_ACCOUNT
+            ),
+            Error::AlreadyReported => {
+                f.write_str("You have reported that already. Staff will look at it.")
+            }
+            Error::NoSuchReport => f.write_str("No open report has that id."),
             Error::Internal => f.write_str("Something went wrong on our side. Try again shortly."),
         }
     }
