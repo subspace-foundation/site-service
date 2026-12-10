@@ -59,6 +59,8 @@ SITE_TRUST_PROXY=1                 # the proxy below is on the same host and set
 | `SITE_COOKIE_SECURE` | `1` | `0` only for plain-HTTP local development. |
 | `SITE_LINK_KEY` | (off) | 64 hex digits (`openssl rand -hex 32`) sealing zone-link secrets in the database. Turns on `/link/v1` and the zone routes. Needs `SITE_DATABASE` to be a file. Keep it out of backups of the database; losing it unlinks every zone (each must be linked again). |
 | `SITE_FEATURES` | (off) | Path to the Hub's built `features.json`, the feature catalogue. The only bundles the site relays feature installs and updates for, and what `/api/me/zones/{zone_id}/catalogue` lists. Read again when the file changes. |
+| `SITE_ADMINS` | (off: no admins) | Path to the admin file: one account id or pilot name per line (names match regardless of case), blank lines and `#` comments skipped. Read at start, where a file that can't be read or has a bad line stops the service, and on `systemctl kill -s HUP site-service`, where a bad file is logged and the old list kept. The only way to make or remove an admin. |
+| `SITE_ADMIN_PAGES` | (off) | Folder of admin pages, `<page>.html`, served by `/api/admin/pages/{page}` to admins only. Read on each request. Keep it outside the public site's folder: these pages are never part of the static build. |
 | `SITE_BILLER_LISTEN` | (off) | UDP `address:port` for the central biller, for example `0.0.0.0:1850`. Needs `SITE_DATABASE` to be a file. See "The central biller". |
 | `RUST_LOG` | `info` | Log filter. |
 
@@ -205,4 +207,5 @@ The biller keeps its rows (play time, banners, squads, scores, zone passwords) i
 
 ## Logs
 
-`journalctl -u site-service`. Logs never contain passwords, tokens or email bodies.
+`journalctl -u site-service`. Logs never contain passwords, tokens or email bodies. The `admin`
+target logs the admin list each time it is read and every admin page request.

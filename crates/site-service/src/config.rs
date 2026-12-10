@@ -43,6 +43,11 @@ pub struct Config {
     /// The Hub's feature catalogue, `features.json` (`SITE_FEATURES`), or `None` (the default):
     /// the only bundles the site relays feature ops for, and what `/catalogue` lists.
     pub features: Option<PathBuf>,
+    /// The admin file (`SITE_ADMINS`): account ids or pilot names, one per line, read at start
+    /// and on `SIGHUP`. `None` (the default): no admins.
+    pub admins: Option<PathBuf>,
+    /// The folder of admin pages (`SITE_ADMIN_PAGES`), `<page>.html`, served to admins only.
+    pub admin_pages: Option<PathBuf>,
 }
 
 impl Config {
@@ -133,6 +138,12 @@ impl Config {
             features: get("SITE_FEATURES")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
+            admins: get("SITE_ADMINS")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            admin_pages: get("SITE_ADMIN_PAGES")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
         })
     }
 }
@@ -166,6 +177,10 @@ mod tests {
         assert!(
             c.features.is_none(),
             "no feature catalogue unless asked for"
+        );
+        assert!(
+            c.admins.is_none() && c.admin_pages.is_none(),
+            "no admins unless asked for"
         );
         let c = cfg(&[
             ("SITE_DATABASE", ":memory:"),
