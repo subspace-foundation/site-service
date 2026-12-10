@@ -282,14 +282,14 @@ async fn an_upload_is_kept_under_a_random_name_and_served_only_as_a_download() {
     assert_eq!(up["size"], body.len());
     assert_eq!(up["sha256"], site_link::proto::hex(&Sha256::digest(&body)));
     assert_eq!(up["kind"], "map");
-    // The URL says nothing about who uploaded it.
-    for private in ["nova", "Nova", "1"] {
-        assert!(
-            !up["url"].as_str().expect("url")[BASE.len()..]
-                .trim_start_matches('/')
-                .starts_with(private),
-            "{up}"
-        );
+    // The URL says nothing about who uploaded it: one segment, the random name, with no pilot
+    // name in it and no account id before it. (A bare "1" is no test: a random hex name starts
+    // with it one time in 16.)
+    let path = up["url"].as_str().expect("url")[BASE.len()..].trim_start_matches('/');
+    assert_eq!(path, name, "{up}");
+    assert!(!path.to_ascii_lowercase().contains("nova"), "{up}");
+    for prefix in ["1/", "1-", "1_", "1."] {
+        assert!(!path.starts_with(prefix), "{up}");
     }
     assert_eq!(s.files(), vec![name.clone()], "nothing left aside");
 

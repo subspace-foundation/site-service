@@ -1273,3 +1273,327 @@ async fn a_catch_up_that_sends_all_it_may_is_read_on_until_level() {
     settle(&s, &zone_id).await;
     assert_eq!(s.link.last_arena_seq(&zone_id), max + 210);
 }
+
+fn directory(
+    s: &Site,
+    zone: Option<&str>,
+    q: Option<&str>,
+    after: Option<&str>,
+    limit: usize,
+) -> (Vec<String>, Option<String>) {
+    let dq = site_link::DirectoryQuery {
+        zone: zone.map(str::to_owned),
+        q: q.map(str::to_owned),
+        after: after.map(|a| site_link::DirectoryCursor::parse(a).expect("cursor")),
+        limit,
+    };
+    let (list, next) = s.link.directory(&dq).expect("directory");
+    (
+        list.into_iter()
+            .map(|e| format!("{}/{}", e.zone.id, e.arena))
+            .collect(),
+        next,
+    )
+}
+
+/// Two zones: zone 1 has duel-pit (active, at T0+3), racing (only requested), flagwar
+/// (suspended) and ctf (active, at T0+12); zone 2 has maze (active, at T0+8).
+fn directory_site(tag: &str) -> (Site, Zone, String, Zone, String) {
+    let s = site(tag);
+    // Every event is in the site's past: a later one would count as now.
+    s.clock.advance(100);
+    let nova = s.member("Nova", "nova@example.org");
+    let (mut z1, zone1, _) = s.linked(nova, Some("Nova"));
+    let (mut z2, zone2, _) = s.linked(nova, Some("Nova"));
+    for f in [
+        arena_event(1, "duel-pit", "requested", "nova", None),
+        arena_event(2, "duel-pit", "approved", "nova", None),
+        arena_event(3, "duel-pit", "created", "nova", None),
+        arena_event(4, "racing", "requested", "orion", None),
+        arena_event(5, "flagwar", "requested", "lyra", None),
+        arena_event(6, "flagwar", "created", "lyra", None),
+        arena_event(7, "flagwar", "suspended", "lyra", Some("Offensive map.")),
+        arena_event(10, "ctf", "requested", "vega", None),
+        arena_event(12, "ctf", "created", "vega", None),
+    ] {
+        assert!(z1.session.on_text(&f.to_text()));
+    }
+    for f in [
+        arena_event(7, "maze", "requested", "rhea", None),
+        arena_event(8, "maze", "created", "rhea", None),
+    ] {
+        assert!(z2.session.on_text(&f.to_text()));
+    }
+    (s, z1, zone1, z2, zone2)
+}
+
+#[test]
+fn the_directory_lists_only_active_owned_arenas_most_recently_changed_first() {
+    let (s, _z1, zone1, _z2, zone2) = directory_site("directory");
+    let (all, next) = directory(&s, None, None, None, 50);
+    assert_eq!(
+        all,
+        vec![
+            format!("{zone1}/ctf"),
+            format!("{zone2}/maze"),
+            format!("{zone1}/duel-pit")
+        ],
+        "requested and suspended arenas are not listed"
+    );
+    assert_eq!(next, None);
+    assert_eq!(
+        directory(&s, Some(&zone2), None, None, 50).0,
+        vec![format!("{zone2}/maze")]
+    );
+    assert!(
+        directory(&s, Some("no-such-zone"), None, None, 50)
+            .0
+            .is_empty()
+    );
+    let (list, _) = s
+        .link
+        .directory(&site_link::DirectoryQuery {
+            limit: 50,
+            ..Default::default()
+        })
+        .expect("dir");
+    let duel = list
+        .iter()
+        .find(|e| e.arena == "duel-pit")
+        .expect("duel-pit");
+    assert_eq!(
+        (duel.owner.as_str(), duel.created_at, duel.changed_at),
+        ("nova", Some(T0 + 3), T0 + 3)
+    );
+    assert_eq!(
+        (duel.zone.name.clone(), duel.players, duel.join.clone()),
+        (None, None, None),
+        "unknown until a zone says"
+    );
+}
+
+#[test]
+fn the_directory_searches_names_and_pitches_without_regard_to_case() {
+    let (s, _z1, zone1, _z2, zone2) = directory_site("directory-search");
+    // A pitch, as a relayed answer's record gives it.
+    s.link.note_arena_records(
+        &zone2,
+        json!({"arena": {"name": "maze", "owner": "rhea", "state": "active",
+        "template": "default", "pitch": "A Twisty LABYRINTH.", "reason": null}})
+        .as_object()
+        .expect("ok"),
+    );
+    assert_eq!(
+        directory(&s, None, Some("labyrinth"), None, 50).0,
+        vec![format!("{zone2}/maze")]
+    );
+    assert_eq!(
+        directory(&s, None, Some("DUEL"), None, 50).0,
+        vec![format!("{zone1}/duel-pit")]
+    );
+    assert_eq!(
+        directory(&s, None, Some("t"), None, 50).0.len(),
+        3,
+        "ctf, maze's pitch, duel-pit"
+    );
+    assert!(
+        directory(&s, None, Some("flagwar"), None, 50).0.is_empty(),
+        "suspended: never found"
+    );
+    assert!(
+        directory(&s, None, Some("%"), None, 50).0.is_empty(),
+        "no pattern characters"
+    );
+}
+
+#[test]
+fn the_directory_pages_by_cursor_with_no_entry_twice_or_missed() {
+    let (s, _z1, zone1, _z2, zone2) = directory_site("directory-pages");
+    let (p1, next) = directory(&s, None, None, None, 2);
+    assert_eq!(p1, vec![format!("{zone1}/ctf"), format!("{zone2}/maze")]);
+    let next = next.expect("more");
+    assert_eq!(next, format!("{}:{zone2}:maze", T0 + 8));
+    let (p2, end) = directory(&s, None, None, Some(&next), 2);
+    assert_eq!(p2, vec![format!("{zone1}/duel-pit")]);
+    assert_eq!(end, None);
+    let (_, next) = directory(&s, None, None, None, 1);
+    assert!(next.is_some());
+    for bad in ["", "x:z:a", "12:z", "12:bad zone:a", "-1:z:a", "12:z:a:b c"] {
+        assert!(site_link::DirectoryCursor::parse(bad).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn zone_names_and_player_counts_come_from_relayed_answers_and_go_stale() {
+    let (s, _z1, zone1, _z2, _zone2) = directory_site("directory-cache");
+    let info = json!({"name": "  Nova's Zone  ", "players": 9, "scopes": []});
+    s.link
+        .note_zone_answer(&zone1, "zone_info", info.as_object().expect("ok"));
+    let arenas = json!({"arenas": [
+        {"name": "duel-pit", "live": true, "players": 3, "may_edit": false, "map": null},
+        {"name": "public", "live": true, "players": 20, "may_edit": false, "map": null},
+        {"name": "ctf", "live": true, "players": "lots", "may_edit": false, "map": null}
+    ]});
+    s.link
+        .note_zone_answer(&zone1, "list_arenas", arenas.as_object().expect("ok"));
+    let get = |name: &str| {
+        let (list, _) = s
+            .link
+            .directory(&site_link::DirectoryQuery {
+                limit: 50,
+                ..Default::default()
+            })
+            .expect("dir");
+        list.into_iter().find(|e| e.arena == name).expect(name)
+    };
+    let duel = get("duel-pit");
+    assert_eq!(duel.zone.name.as_deref(), Some("Nova's Zone"));
+    assert_eq!(duel.players, Some(3));
+    assert_eq!(get("ctf").players, None, "a malformed count is left out");
+    s.clock.advance(site_link::PLAYERS_FRESH + 1);
+    assert_eq!(get("duel-pit").players, None, "an old count is not shown");
+    // A name that breaks the rules takes the old one away rather than show it.
+    let bad = json!({"name": "x\u{7}y"});
+    s.link
+        .note_zone_answer(&zone1, "zone_info", bad.as_object().expect("ok"));
+    assert_eq!(get("duel-pit").zone.name, None);
+    // Other ops say nothing of the zone.
+    s.link
+        .note_zone_answer(&zone1, "get_settings", info.as_object().expect("ok"));
+    assert_eq!(get("duel-pit").zone.name, None);
+}
+
+#[test]
+fn an_arena_event_from_the_future_does_not_pin_its_arena_to_the_top() {
+    let (s, mut z1, zone1, _z2, zone2) = directory_site("directory-future");
+    let now = T0 + 100;
+    // A zone whose events say they come a year from now.
+    for f in [
+        arena_event(20, "pinned", "requested", "orion", None),
+        arena_event(21, "pinned", "created", "orion", None),
+    ] {
+        let Frame::ArenaEvent { mut event, record } = f else {
+            unreachable!()
+        };
+        event.insert("at".into(), json!(T0 + 31_536_000));
+        assert!(
+            z1.session
+                .on_text(&Frame::ArenaEvent { event, record }.to_text())
+        );
+    }
+    s.clock.advance(5);
+    // A later real change still comes first.
+    let Frame::ArenaEvent { mut event, record } =
+        arena_event(9, "maze", "transferred", "lyra", None)
+    else {
+        unreachable!()
+    };
+    event.insert("at".into(), json!(now + 5));
+    let mut z2 = _z2;
+    assert!(
+        z2.session
+            .on_text(&Frame::ArenaEvent { event, record }.to_text())
+    );
+    let (list, _) = s
+        .link
+        .directory(&site_link::DirectoryQuery {
+            limit: 50,
+            ..Default::default()
+        })
+        .expect("dir");
+    let order: Vec<String> = list
+        .iter()
+        .map(|e| format!("{}/{}", e.zone.id, e.arena))
+        .collect();
+    assert_eq!(
+        &order[..2],
+        [format!("{zone2}/maze"), format!("{zone1}/pinned")]
+    );
+    let pinned = list.iter().find(|e| e.arena == "pinned").expect("pinned");
+    assert_eq!(
+        pinned.changed_at, now,
+        "the site's time, not the zone's future"
+    );
+    // The public log keeps the zone's own times.
+    let log = s
+        .link
+        .public_arena_log(&zone1, Some("pinned"), 0)
+        .expect("log")
+        .expect("linked");
+    assert_eq!(log[0].at, (T0 + 31_536_000) as u64);
+}
+
+#[test]
+fn invisible_and_bidi_characters_never_reach_the_public_name_or_pitch() {
+    assert!(site_link::proto::is_shown("Vega Station ✈ ünïcode"));
+    for c in [
+        '\u{202E}',
+        '\u{2066}',
+        '\u{2069}',
+        '\u{200B}',
+        '\u{200D}',
+        '\u{FEFF}',
+        '\u{AD}',
+        '\u{E0041}',
+    ] {
+        assert!(site_link::proto::is_format(c), "{:04X}", u32::from(c));
+        assert!(
+            !site_link::proto::is_shown(&format!("a{c}b")),
+            "{:04X}",
+            u32::from(c)
+        );
+    }
+    assert!(!site_link::proto::is_shown("a\u{7}b"));
+
+    let (s, mut z1, zone1, _z2, zone2) = directory_site("directory-format");
+    let get = |name: &str| {
+        let (list, _) = s
+            .link
+            .directory(&site_link::DirectoryQuery {
+                limit: 50,
+                ..Default::default()
+            })
+            .expect("dir");
+        list.into_iter().find(|e| e.arena == name).expect(name)
+    };
+    // A zone name with a right-to-left override is not kept.
+    let info = json!({"name": "Vega Station"});
+    s.link
+        .note_zone_answer(&zone1, "zone_info", info.as_object().expect("ok"));
+    assert_eq!(get("duel-pit").zone.name.as_deref(), Some("Vega Station"));
+    let info = json!({"name": "Vega \u{202E}noitatS"});
+    s.link
+        .note_zone_answer(&zone1, "zone_info", info.as_object().expect("ok"));
+    assert_eq!(get("duel-pit").zone.name, None);
+
+    // A relayed record's pitch with a zero-width space: the arena stays listed, the pitch is not.
+    s.link.note_arena_records(
+        &zone2,
+        json!({"arena": {"name": "maze", "owner": "rhea", "state": "active",
+        "template": "default", "pitch": "A\u{200B}maze.", "reason": null}})
+        .as_object()
+        .expect("ok"),
+    );
+    let maze = get("maze");
+    assert_eq!(maze.pitch, None);
+
+    // A record frame's pitch with an isolate: the same.
+    let Frame::ArenaEvent { event, .. } = arena_event(30, "duel-pit", "revived", "nova", None)
+    else {
+        unreachable!()
+    };
+    let Value::Object(record) = json!({"name": "duel-pit", "owner": "nova", "state": "active",
+        "template": "default", "pitch": "One \u{2066}on\u{2069} one.", "reason": null})
+    else {
+        unreachable!()
+    };
+    let (out, closed) = z1.say_raw(
+        &Frame::ArenaEvent {
+            event,
+            record: Some(record),
+        }
+        .to_text(),
+    );
+    assert!(!closed && out.is_empty(), "{out:?}");
+    assert_eq!(get("duel-pit").pitch, None);
+}

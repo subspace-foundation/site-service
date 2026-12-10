@@ -178,6 +178,92 @@ pub struct PublicArena {
     pub created: Option<i64>,
 }
 
+/// How long a zone's count of an arena's players is shown, in seconds: older counts are `null`.
+pub const PLAYERS_FRESH: i64 = 600;
+/// Entries one page of the arena directory holds unless asked for fewer.
+pub const DIRECTORY_PAGE: usize = 50;
+/// The most entries one page of the arena directory holds.
+pub const DIRECTORY_PAGE_MAX: usize = 100;
+/// The longest search, in characters.
+pub const SEARCH_MAX: usize = 64;
+/// The longest zone name kept, in characters.
+pub const ZONE_NAME_MAX: usize = 64;
+/// The most arenas of one `list_arenas` answer whose players are kept.
+const PLAYERS_KEPT: usize = 512;
+
+/// A zone in the arena directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DirectoryZone {
+    /// The zone's id.
+    pub id: String,
+    /// Its name, as its last relayed `zone_info` gave it; `null` when the site has none.
+    pub name: Option<String>,
+}
+
+/// An active owned arena in the public arena directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DirectoryEntry {
+    /// The arena's zone.
+    pub zone: DirectoryZone,
+    /// The arena's name.
+    pub arena: String,
+    /// Its owner's player name, as the zone's log writes it.
+    pub owner: String,
+    /// The owner's one-line description, when the site has seen it.
+    pub pitch: Option<String>,
+    /// When it was created, in seconds since 1970-01-01 UTC, when the site has its event.
+    pub created_at: Option<i64>,
+    /// When its record last changed.
+    pub changed_at: i64,
+    /// Players in it, from an answer the site relayed in the last [`PLAYERS_FRESH`] seconds.
+    pub players: Option<i64>,
+    /// A link to play there; `null` until zones report a play address.
+    pub join: Option<String>,
+}
+
+/// Where a page of the directory starts: after this entry, in the directory's order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryCursor {
+    changed_at: i64,
+    zone_id: String,
+    name: String,
+}
+
+impl DirectoryCursor {
+    /// From its text, `<changed_at>:<zone id>:<arena>` as a page's `next` gives it.
+    pub fn parse(s: &str) -> Option<Self> {
+        let mut it = s.splitn(3, ':');
+        let changed_at = it.next()?;
+        if changed_at.is_empty() || !changed_at.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let (zone_id, name) = (it.next()?, it.next()?);
+        let changed_at = changed_at.parse().ok()?;
+        (proto::is_identifier(zone_id) && proto::is_identifier(name)).then(|| Self {
+            changed_at,
+            zone_id: zone_id.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+
+    fn text(e: &DirectoryEntry) -> String {
+        format!("{}:{}:{}", e.changed_at, e.zone.id, e.arena)
+    }
+}
+
+/// A question to the arena directory.
+#[derive(Debug, Clone, Default)]
+pub struct DirectoryQuery {
+    /// Only this zone's arenas.
+    pub zone: Option<String>,
+    /// Only arenas whose name or pitch holds this, without regard to the case of ASCII letters.
+    pub q: Option<String>,
+    /// The page after this entry.
+    pub after: Option<DirectoryCursor>,
+    /// At most this many, 1 to [`DIRECTORY_PAGE_MAX`].
+    pub limit: usize,
+}
+
 /// Something the link could not do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkError {
@@ -758,7 +844,7 @@ impl Link {
             tx.execute(
                 "INSERT INTO link_arenas (zone_id, name, owner, state, pitch, created_at, changed_at)
                  VALUES (?1, ?2, ?3, coalesce(?4, 'unknown'), NULL,
-                         CASE WHEN ?5 = 'created' THEN ?6 END, ?6)
+                         CASE WHEN ?5 = 'created' THEN ?6 END, ?7)
                  ON CONFLICT (zone_id, name) DO UPDATE SET
                     owner = excluded.owner,
                     state = coalesce(?4, link_arenas.state),
@@ -768,8 +854,10 @@ impl Link {
                     created_at = CASE WHEN ?5 = 'created' THEN ?6
                                       WHEN ?5 = 'requested' THEN NULL
                                       ELSE link_arenas.created_at END,
-                    changed_at = ?6",
-                params![zone_id, e.arena, e.owner, state, e.kind, at],
+                    changed_at = ?7",
+                // When it changed is the zone's time, but never later than the site's: the
+                // directory sorts by it, and a zone must not pin its arenas to the top.
+                params![zone_id, e.arena, e.owner, state, e.kind, at, at.min(now)],
             )?;
         }
         if let Some(r) = record {
@@ -778,7 +866,14 @@ impl Link {
             tx.execute(
                 "UPDATE link_arenas SET owner = ?3, state = ?4, pitch = ?5
                  WHERE zone_id = ?1 AND name = ?2",
-                params![zone_id, r.name, r.owner, r.state, r.pitch],
+                // A pitch with invisible characters is not shown on the site's public pages.
+                params![
+                    zone_id,
+                    r.name,
+                    r.owner,
+                    r.state,
+                    proto::is_shown(&r.pitch).then_some(r.pitch.as_str())
+                ],
             )?;
         }
         tx.execute(
@@ -831,6 +926,8 @@ impl Link {
             {
                 continue;
             }
+            // A pitch with invisible characters is not shown; the rest of the record is kept.
+            let pitch = proto::is_shown(pitch).then_some(pitch);
             let r = db.execute(
                 "INSERT INTO link_arenas (zone_id, name, owner, state, pitch, created_at, changed_at)
                  SELECT ?1, ?2, ?3, ?4, ?5, NULL, ?6
@@ -991,6 +1088,139 @@ impl Link {
             )
             .optional()?
             .is_some())
+    }
+
+    /// Keeps what a relayed answer of the zone said of itself, for the public directory: the
+    /// name from `zone_info`, the players of its owned arenas from `list_arenas`. Anything else,
+    /// or anything malformed, is left alone. It never fails the answer: storage errors are logged.
+    pub fn note_zone_answer(&self, zone_id: &str, op: &str, ok: &Map<String, Value>) {
+        let res = match op {
+            "zone_info" => self.note_zone_name(zone_id, ok),
+            "list_arenas" => self.note_players(zone_id, ok),
+            _ => Ok(()),
+        };
+        if let Err(e) = res {
+            tracing::warn!(target: "link", "storage: {e}");
+        }
+    }
+
+    fn note_zone_name(&self, zone_id: &str, ok: &Map<String, Value>) -> rusqlite::Result<()> {
+        let Some(name) = ok.get("name").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let name = name.trim();
+        let name =
+            (!name.is_empty() && name.chars().count() <= ZONE_NAME_MAX && proto::is_shown(name))
+                .then_some(name);
+        lock(&self.db).execute(
+            "UPDATE link_zones SET zone_name = ?2 WHERE zone_id = ?1",
+            params![zone_id, name],
+        )?;
+        Ok(())
+    }
+
+    fn note_players(&self, zone_id: &str, ok: &Map<String, Value>) -> rusqlite::Result<()> {
+        let Some(list) = ok.get("arenas").and_then(Value::as_array) else {
+            return Ok(());
+        };
+        let now = self.clock.now();
+        let mut db = lock(&self.db);
+        let tx = db.transaction()?;
+        tx.execute(
+            "DELETE FROM link_arena_players WHERE zone_id = ?1",
+            params![zone_id],
+        )?;
+        for a in list.iter().take(PLAYERS_KEPT) {
+            let (Some(name), Some(players)) = (
+                a.get("name").and_then(Value::as_str),
+                a.get("players").and_then(Value::as_u64),
+            ) else {
+                continue;
+            };
+            let Ok(players) = i64::try_from(players.min(u64::from(u16::MAX))) else {
+                continue;
+            };
+            // Only arenas the site lists: owned ones it has a record of.
+            tx.execute(
+                "INSERT OR REPLACE INTO link_arena_players (zone_id, name, players, seen_at)
+                 SELECT ?1, ?2, ?3, ?4 WHERE EXISTS
+                    (SELECT 1 FROM link_arenas WHERE zone_id = ?1 AND name = ?2)",
+                params![zone_id, name.to_ascii_lowercase(), players, now],
+            )?;
+        }
+        tx.commit()
+    }
+
+    /// The public arena directory: active owned arenas of every linked zone, most recently
+    /// changed first, a page at a time; and the cursor of the next page, if there is one.
+    pub fn directory(
+        &self,
+        q: &DirectoryQuery,
+    ) -> Result<(Vec<DirectoryEntry>, Option<String>), LinkError> {
+        let limit = q.limit.clamp(1, DIRECTORY_PAGE_MAX);
+        let fresh = self.clock.now() - PLAYERS_FRESH;
+        let search = q.q.as_deref().map(str::to_ascii_lowercase);
+        let (ac, az, an) = match &q.after {
+            Some(c) => (
+                Some(c.changed_at),
+                Some(c.zone_id.as_str()),
+                Some(c.name.as_str()),
+            ),
+            None => (None, None, None),
+        };
+        // Two statements, so that with a cursor the page is a seek on `link_arenas_directory`
+        // rather than a scan with a filter that `?3 IS NULL OR ...` would leave.
+        const SELECT: &str = "SELECT a.zone_id, z.zone_name, a.name, a.owner, a.pitch,
+                    a.created_at, a.changed_at, CASE WHEN p.seen_at >= ?7 THEN p.players END
+             FROM link_arenas a
+             JOIN link_zones z ON z.zone_id = a.zone_id
+             LEFT JOIN link_arena_players p ON p.zone_id = a.zone_id AND p.name = a.name
+             WHERE a.state = 'active'
+               AND (?1 IS NULL OR a.zone_id = ?1)
+               AND (?2 IS NULL OR instr(lower(a.name), ?2) > 0
+                    OR instr(lower(coalesce(a.pitch, '')), ?2) > 0)";
+        const ORDER: &str = " ORDER BY a.changed_at DESC, a.zone_id DESC, a.name DESC LIMIT ?6";
+        let sql = if q.after.is_some() {
+            format!("{SELECT} AND (a.changed_at, a.zone_id, a.name) < (?3, ?4, ?5){ORDER}")
+        } else {
+            // ?3–?5 are unused here; SQLite allows that.
+            format!("{SELECT} AND ?3 IS NULL AND ?4 IS NULL AND ?5 IS NULL{ORDER}")
+        };
+        let db = lock(&self.db);
+        let mut st = db.prepare_cached(&sql)?;
+        let mut rows = st
+            .query_map(
+                params![
+                    q.zone,
+                    search,
+                    ac,
+                    az,
+                    an,
+                    i64::try_from(limit + 1).unwrap_or(i64::MAX),
+                    fresh
+                ],
+                |r| {
+                    Ok(DirectoryEntry {
+                        zone: DirectoryZone {
+                            id: r.get(0)?,
+                            name: r.get(1)?,
+                        },
+                        arena: r.get(2)?,
+                        owner: r.get(3)?,
+                        pitch: r.get(4)?,
+                        created_at: r.get(5)?,
+                        changed_at: r.get(6)?,
+                        players: r.get(7)?,
+                        join: None,
+                    })
+                },
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        let next = (rows.len() > limit).then(|| {
+            rows.truncate(limit);
+            rows.last().map(DirectoryCursor::text)
+        });
+        Ok((rows, next.flatten()))
     }
 
     /// A linked zone's active owned arenas, by name; `None` for a zone that is not linked.

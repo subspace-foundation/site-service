@@ -186,6 +186,7 @@ pub fn router(state: AppState) -> Router {
             get(link::catalogue_for_zone),
         )
         .route("/api/me/bindings/{binding}", delete(link::unbind))
+        .route("/api/arenas", get(link::arena_directory))
         .route("/api/zones/{zone_id}/arenas", get(link::public_arenas))
         .route(
             "/api/zones/{zone_id}/arena-log",
@@ -448,7 +449,8 @@ fn accepted() -> Response {
     (StatusCode::ACCEPTED, Json(json!({"status": "check_email"}))).into_response()
 }
 
-/// Refuses state-changing requests from other sites, and marks every answer uncacheable.
+/// Refuses state-changing requests from other sites, and marks every answer uncacheable unless
+/// its handler chose otherwise (only the public arena directory does, for its public pages).
 async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response {
     if !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
         let h = req.headers();
@@ -467,7 +469,8 @@ async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response
     }
     let mut res = next.run(req).await;
     let h = res.headers_mut();
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),

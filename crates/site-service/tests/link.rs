@@ -32,6 +32,7 @@ struct Site {
     session: String,
     /// A second account's session, with no zone of its own.
     other: String,
+    clock: Arc<ManualClock>,
 }
 
 impl Drop for Site {
@@ -77,7 +78,7 @@ async fn site_with(tag: &str, with_link: bool, features: Option<(Value, u32)>) -
     }
     let mut state = AppState::new(accounts, limits, clock.clone(), ORIGIN, false, true);
     if with_link {
-        let link = Link::open(&path, LinkKey::from_bytes([3; 32]), clock).expect("link");
+        let link = Link::open(&path, LinkKey::from_bytes([3; 32]), clock.clone()).expect("link");
         state = state.with_link(Arc::new(link));
     }
     if let Some((list, _)) = &features {
@@ -104,6 +105,7 @@ async fn site_with(tag: &str, with_link: bool, features: Option<(Value, u32)>) -
         addr,
         session,
         other,
+        clock,
     }
 }
 
@@ -1027,6 +1029,30 @@ fn record(name: &str, state: &str) -> Value {
 
 impl Site {
     /// A GET with no session or Origin, as anyone on the web sends it.
+    /// A public GET, optionally with If-None-Match: the status, headers and body text.
+    async fn public_full(
+        &self,
+        path: &str,
+        if_none_match: Option<&str>,
+    ) -> (StatusCode, axum::http::HeaderMap, String) {
+        let mut b = Request::builder().uri(path);
+        if let Some(t) = if_none_match {
+            b = b.header(header::IF_NONE_MATCH, t);
+        }
+        let mut req = b.body(Body::empty()).expect("request");
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 7], 40000))));
+        let res = self.app.clone().oneshot(req).await.expect("response");
+        let status = res.status();
+        let headers = res.headers().clone();
+        let bytes = res.into_body().collect().await.expect("body").to_bytes();
+        (
+            status,
+            headers,
+            String::from_utf8_lossy(&bytes).into_owned(),
+        )
+    }
+
     async fn public(&self, path: &str) -> (StatusCode, Value) {
         let mut req = Request::builder()
             .uri(path)
@@ -1652,4 +1678,189 @@ async fn records_carry_the_pitch_and_changes_are_logged_as_their_summary_only() 
     for gone in ["extra", "not in the spec", "secret", "url"] {
         assert!(!text.contains(gone), "{gone} in {text}");
     }
+}
+
+/// Waits until the site has handled every frame sent before: an answer comes after them.
+async fn settle(s: &Site, ws: &mut Ws, zone_id: &str) {
+    relay(s, ws, zone_id, "list_my_arenas", json!({"arenas": []})).await;
+}
+
+/// Relays `op` with no arguments for the account, the zone answering `ok`.
+async fn relay(s: &Site, ws: &mut Ws, zone_id: &str, op: &str, ok: Value) {
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    let app = s.call(Method::POST, &ops, Some(json!({"op": op, "args": {}})));
+    let zone = answer_one(ws, op, json!({}), Ok(ok));
+    let ((status, body), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK, "{op}: {body}");
+}
+
+#[tokio::test]
+async fn the_arena_directory_lists_active_arenas_with_what_zones_said_and_nothing_private() {
+    let s = site("directory", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    // The events below are in the site's past: a later one would count as now.
+    s.clock.advance(100);
+    for f in [
+        event(1, "duel-pit", "requested", None),
+        event(2, "duel-pit", "approved", None),
+        event(3, "duel-pit", "created", None),
+        event(4, "racing", "requested", None),
+        event(5, "flagwar", "requested", None),
+        event(6, "flagwar", "created", None),
+        event(7, "flagwar", "suspended", Some("Offensive map.")),
+    ] {
+        send(&mut ws, f).await;
+    }
+    settle(&s, &mut ws, &zone_id).await;
+    let (status, before) = s.public("/api/arenas").await;
+    assert_eq!(status, StatusCode::OK, "{before}");
+    assert_eq!(
+        before["arenas"][0]["zone"],
+        json!({"id": zone_id, "name": null})
+    );
+    assert_eq!(before["arenas"][0]["players"], Value::Null);
+
+    // What the zone says of itself in answers the site relays is kept for the directory.
+    relay(
+        &s,
+        &mut ws,
+        &zone_id,
+        "zone_info",
+        json!({"name": "Vega Station", "software": "x", "protocol": 1,
+        "ops": [], "scopes": ["read", "arenas"], "players": 4}),
+    )
+    .await;
+    relay(
+        &s,
+        &mut ws,
+        &zone_id,
+        "list_arenas",
+        json!({"arenas": [
+        {"name": "duel-pit", "live": true, "players": 2, "may_edit": false, "map": null}]}),
+    )
+    .await;
+
+    let (status, headers, text) = s.public_full("/api/arenas", None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let list: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(
+        list,
+        json!({"arenas": [{"zone": {"id": zone_id, "name": "Vega Station"}, "arena": "duel-pit",
+            "owner": "nova", "pitch": null, "created_at": 1_800_000_003, "changed_at": 1_800_000_003,
+            "players": 2, "join": null}], "next": null}),
+        "requested and suspended arenas are not listed"
+    );
+    for private in [
+        "example.org",
+        "Nova\"",
+        "binding",
+        "account",
+        "192.0.2",
+        "files.",
+        "secret",
+        "email",
+    ] {
+        assert!(!text.contains(private), "{private} in {text}");
+    }
+
+    // Cached for a minute, with an ETag a revalidation matches.
+    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60");
+    let etag = headers[header::ETAG].to_str().expect("etag").to_owned();
+    assert!(
+        etag.starts_with('"') && etag.ends_with('"') && etag.len() == 34,
+        "{etag}"
+    );
+    let (status, h2, body) = s.public_full("/api/arenas", Some(&etag)).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(body.is_empty());
+    assert_eq!(h2[header::ETAG], etag.as_str());
+    let (status, ..) = s
+        .public_full("/api/arenas", Some(&format!("\"x\", W/{etag}")))
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_MODIFIED,
+        "a weak tag in a list matches too"
+    );
+    let (status, ..) = s.public_full("/api/arenas", Some("\"other\"")).await;
+    assert_eq!(status, StatusCode::OK);
+    send(&mut ws, event(8, "flagwar", "revived", None)).await;
+    settle(&s, &mut ws, &zone_id).await;
+    let (status, h3, _) = s.public_full("/api/arenas", Some(&etag)).await;
+    assert_eq!(status, StatusCode::OK, "a change is a new page");
+    assert_ne!(h3[header::ETAG], etag.as_str());
+}
+
+#[tokio::test]
+async fn the_arena_directory_filters_searches_pages_and_refuses_bad_queries() {
+    let s = site("directory-query", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    s.clock.advance(100);
+    for (i, name) in ["alpha", "bravo", "charlie"].into_iter().enumerate() {
+        let seq = i as u64 * 2 + 1;
+        send(&mut ws, event(seq, name, "requested", None)).await;
+        send(&mut ws, event(seq + 1, name, "created", None)).await;
+    }
+    settle(&s, &mut ws, &zone_id).await;
+    let names = |v: &Value| -> Vec<String> {
+        v["arenas"]
+            .as_array()
+            .expect("list")
+            .iter()
+            .map(|e| e["arena"].as_str().expect("name").to_owned())
+            .collect()
+    };
+    let (_, all) = s.public("/api/arenas").await;
+    assert_eq!(names(&all), ["charlie", "bravo", "alpha"]);
+    let (_, one) = s.public(&format!("/api/arenas?zone={zone_id}&q=BRA")).await;
+    assert_eq!(names(&one), ["bravo"]);
+    let (_, none) = s.public("/api/arenas?zone=other-zone").await;
+    assert_eq!(names(&none), Vec::<String>::new());
+
+    let (_, p1) = s.public("/api/arenas?limit=2").await;
+    assert_eq!(names(&p1), ["charlie", "bravo"]);
+    let next = p1["next"].as_str().expect("next").to_owned();
+    let (_, p2) = s.public(&format!("/api/arenas?limit=2&after={next}")).await;
+    assert_eq!(names(&p2), ["alpha"]);
+    assert_eq!(p2["next"], Value::Null);
+
+    let long = "x".repeat(site_link::SEARCH_MAX + 1);
+    for bad in [
+        "/api/arenas?zone=no%20such".to_owned(),
+        format!("/api/arenas?q={long}"),
+        "/api/arenas?q=a%0Ab".to_owned(),
+        "/api/arenas?after=yesterday".to_owned(),
+        "/api/arenas?limit=0".to_owned(),
+        "/api/arenas?limit=101".to_owned(),
+        "/api/arenas?limit=lots".to_owned(),
+        "/api/arenas?owner=nova".to_owned(),
+    ] {
+        let (status, body) = s.public(&bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+    let (status, _) = s
+        .public(&format!(
+            "/api/arenas?q={}",
+            "x".repeat(site_link::SEARCH_MAX)
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "the longest search is fine");
+}
+
+#[tokio::test]
+async fn the_arena_directory_shares_the_public_arena_pages_limit() {
+    let s = site("directory-limit", true).await;
+    let (_ws, zone_id) = s.linked_zone().await;
+    let burst = Scope::PublicArenas.default_limit().burst;
+    for i in 0..burst {
+        let path = if i % 2 == 0 {
+            "/api/arenas".to_owned()
+        } else {
+            format!("/api/zones/{zone_id}/arenas")
+        };
+        let (status, _) = s.public(&path).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, answer) = s.public("/api/arenas").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
 }

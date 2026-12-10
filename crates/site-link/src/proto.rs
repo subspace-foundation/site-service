@@ -269,6 +269,45 @@ pub struct ArenaRecord {
     pub reason: Option<String>,
 }
 
+/// The format characters (Unicode general category Cf, as of Unicode 15.1): bidi overrides,
+/// embeddings, isolates and marks, zero-width characters, the byte order mark and the like. They
+/// are invisible, and in text shown on a public page they can hide or reorder what is around them.
+const FORMAT: &[(u32, u32)] = &[
+    (0x00AD, 0x00AD),
+    (0x0600, 0x0605),
+    (0x061C, 0x061C),
+    (0x06DD, 0x06DD),
+    (0x070F, 0x070F),
+    (0x0890, 0x0891),
+    (0x08E2, 0x08E2),
+    (0x180E, 0x180E),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x2064),
+    (0x2066, 0x206F),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+];
+
+/// Whether `c` is a format character (category Cf).
+pub fn is_format(c: char) -> bool {
+    let c = u32::from(c);
+    FORMAT.iter().any(|&(lo, hi)| (lo..=hi).contains(&c))
+}
+
+/// Whether text may be shown on a public page as it is: no control character (Cc) and no format
+/// character (Cf).
+pub fn is_shown(s: &str) -> bool {
+    !s.chars().any(|c| c.is_control() || is_format(c))
+}
+
 /// A pitch or reason: 1–120 characters, none of them a control character.
 fn is_line(s: &str) -> bool {
     (1..=120).contains(&s.chars().count()) && !s.chars().any(char::is_control)
