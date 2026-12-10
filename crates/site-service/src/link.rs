@@ -86,6 +86,11 @@ impl From<LinkError> for ApiError {
                     | "bundle_mismatch" | "unmet" | "bad_settings" => {
                         StatusCode::UNPROCESSABLE_ENTITY
                     }
+                    // The owner writes' refusals (zone-link 0.4.0): what was sent, or the arena.
+                    "bad_value" | "invalid_file" | "invalid_pack" | "has_scripts"
+                    | "not_cosmetic" => StatusCode::UNPROCESSABLE_ENTITY,
+                    "pack_conflict" => StatusCode::CONFLICT,
+                    "no_such_file" => StatusCode::NOT_FOUND,
                     _ => StatusCode::BAD_GATEWAY,
                 };
                 // The zone's own words, kept short; `zone_error` marks where they came from.
@@ -109,8 +114,11 @@ const DETAIL_MEMBERS: &[&str] = &[
     "unmet",
     "settings",
     "by",
-    // `limit_reached` says which limit: "per_player" or "per_day".
+    // `limit_reached` says which limit: "per_player", "per_day", "per_minute" or "files".
     "limit",
+    // `bad_value` says which setting.
+    "section",
+    "key",
 ];
 /// The most of a zone's error detail the site passes on, serialized.
 pub(crate) const DETAIL_MAX: usize = 4096;
@@ -449,6 +457,14 @@ pub(crate) async fn op(
                 (Scope::ArenaRequests, &acct_key),
             ],
         )?;
+    } else if site_link::OWNER_WRITES.contains(&b.op.as_str()) {
+        take_all(
+            &st,
+            &[
+                (Scope::ZoneRequests, &acct_key),
+                (Scope::OwnerWrites, &zone_key),
+            ],
+        )?;
     } else if arena_change {
         take_all(
             &st,
@@ -474,8 +490,9 @@ pub(crate) async fn op(
             st.0.limits.give_back(Scope::ArenaRequests, &acct_key);
         }
         let ok = answer.map_err(ApiError::from)?;
-        if arena_op {
-            // Events do not carry an arena's pitch; the records in the answer do.
+        if arena_op && !link.sends_records(&zone_id) {
+            // Events from a zone before 0.3.1 do not carry an arena's pitch; the records in the
+            // answer do.
             let (l, z, o) = (link.clone(), zone_id.clone(), ok.clone());
             blocking(move || {
                 l.note_arena_records(&z, &o);

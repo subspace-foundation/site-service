@@ -42,10 +42,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-pub use error::Error;
+pub use error::{Error, UploadLimit};
 pub use mail::{Letters, Mail, Mailer, MemoryMailer, QueuedMailer};
-pub use store::PilotName;
 use store::{NameHolder, Purpose, Store};
+pub use store::{PilotName, Upload};
 
 /// How many pilot names an account may hold at once.
 pub const NAMES_PER_ACCOUNT: usize = 5;
@@ -645,6 +645,102 @@ impl Accounts {
         tx.commit()?;
         Ok(n)
     }
+}
+
+/// What one account may upload: so many files a day, and so many bytes in all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UploadLimits {
+    /// Uploads in any 24 hours.
+    pub per_day: i64,
+    /// Bytes all of an account's uploads may hold.
+    pub bytes: i64,
+    /// Bytes all accounts' uploads may hold.
+    pub site_bytes: i64,
+}
+
+impl Accounts {
+    /// The account's uploads, newest first.
+    pub fn uploads(&self, account_id: i64) -> Result<Vec<Upload>, Error> {
+        let mut db = self.db();
+        db.tx()?.uploads(account_id)
+    }
+
+    /// Whether the account may upload `size` more bytes now: an error names the limit it would
+    /// go over. [`Accounts::add_upload`] checks again; this lets the service refuse before it
+    /// stores anything.
+    pub fn upload_room(&self, account_id: i64, size: i64, l: UploadLimits) -> Result<(), Error> {
+        let mut db = self.db();
+        let tx = db.tx()?;
+        room(&tx, account_id, size, l, self.clock.now())
+    }
+
+    /// Records an upload, if it fits the limits. `upload.created_at` is set to now.
+    pub fn add_upload(
+        &self,
+        account_id: i64,
+        upload: &Upload,
+        l: UploadLimits,
+    ) -> Result<Upload, Error> {
+        let now = self.clock.now();
+        let mut db = self.db();
+        let tx = db.tx()?;
+        room(&tx, account_id, upload.size, l, now)?;
+        let u = Upload {
+            created_at: now,
+            ..upload.clone()
+        };
+        tx.insert_upload(account_id, &u)?;
+        tx.commit()?;
+        Ok(u)
+    }
+
+    /// Forgets one of the account's uploads (the service removes the file).
+    pub fn remove_upload(&self, account_id: i64, name: &str) -> Result<(), Error> {
+        let mut db = self.db();
+        let tx = db.tx()?;
+        if !tx.delete_upload(account_id, name)? {
+            return Err(Error::NoSuchUpload);
+        }
+        tx.commit()
+    }
+
+    /// Forgets uploads older than `keep_days`; returns their names, for the service to remove.
+    pub fn prune_uploads(&self, keep_days: i64) -> Result<Vec<String>, Error> {
+        let before = self.clock.now() - keep_days * DAY;
+        let mut db = self.db();
+        let tx = db.tx()?;
+        let names = tx.prune_uploads(before)?;
+        tx.prune_upload_log(self.clock.now() - DAY)?;
+        tx.commit()?;
+        Ok(names)
+    }
+
+    /// Whether an upload of this name is recorded, for anyone. A file in the upload folder
+    /// without one is left over (its account was removed) and may go.
+    pub fn upload_exists(&self, name: &str) -> Result<bool, Error> {
+        let mut db = self.db();
+        db.tx()?.upload_exists(name)
+    }
+}
+
+fn room(
+    tx: &store::Tx<'_>,
+    account_id: i64,
+    size: i64,
+    l: UploadLimits,
+    now: i64,
+) -> Result<(), Error> {
+    let (today, bytes) = tx.upload_use(account_id, now - DAY)?;
+    if today >= l.per_day {
+        return Err(Error::UploadLimit(UploadLimit::PerDay));
+    }
+    if bytes.saturating_add(size) > l.bytes {
+        return Err(Error::UploadLimit(UploadLimit::Storage));
+    }
+    if tx.uploads_total()?.saturating_add(size) > l.site_bytes {
+        return Err(Error::UploadLimit(UploadLimit::Site));
+    }
+    Ok(())
 }
 
 fn account_for_login(tx: &store::Tx<'_>, login: &str) -> Result<Option<store::AccountRow>, Error> {

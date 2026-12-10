@@ -112,6 +112,20 @@ pub enum Frame {
     },
     Ready {
         zone_id: String,
+        /// Since 0.3.1: the highest arena log `seq` the site holds; the zone catches it up.
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        arena_after: Option<u64>,
+        /// Since 0.4.0: whether the site reads `changed` events.
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        arena_changes: Option<bool>,
     },
     Bind {
         #[serde(rename = "ref")]
@@ -158,7 +172,24 @@ pub enum Frame {
     /// Since 0.3.0: a change in the zone's arena log. `event` is read with [`arena_event`].
     ArenaEvent {
         event: Map<String, Value>,
+        /// Since 0.3.1: the arena's record when the zone sent the frame. Read with
+        /// [`arena_record`].
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        record: Option<Map<String, Value>>,
     },
+}
+
+/// An optional member that, when present, has a value of its type: `null` is not one.
+fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(d).map(Some)
 }
 
 const TYPES: &[&str] = &[
@@ -190,7 +221,14 @@ pub const ARENA_EVENT_KINDS: &[&str] = &[
     "archived",
     "revived",
     "transferred",
+    "changed",
 ];
+
+/// What a `changed` event's `change` may say changed (zone-link 0.4.0 "Owner writes").
+pub const CHANGE_WHATS: &[&str] = &["settings", "map", "file_added", "file_removed", "pack"];
+
+/// The states of an arena record (spec "Records").
+pub const ARENA_STATES: &[&str] = &["requested", "active", "declined", "suspended", "archived"];
 
 /// One event of a zone's public arena log, as an `arena_event` frame carries it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -209,6 +247,137 @@ pub struct ArenaEvent {
     pub by: Option<String>,
     /// For `declined` and `suspended`, the public reason.
     pub reason: Option<String>,
+    /// For `changed`, what the owner write changed, as the site keeps it: [`change_summary`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<Value>,
+}
+
+/// An arena's record as an `arena_event` frame carries it (spec "Records").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ArenaRecord {
+    /// The arena's name.
+    pub name: String,
+    /// Its owner's player name.
+    pub owner: String,
+    /// One of [`ARENA_STATES`].
+    pub state: String,
+    /// The template it was made from.
+    pub template: String,
+    /// The owner's pitch.
+    pub pitch: String,
+    /// For `declined` and `suspended`, the public reason.
+    pub reason: Option<String>,
+}
+
+/// A pitch or reason: 1–120 characters, none of them a control character.
+fn is_line(s: &str) -> bool {
+    (1..=120).contains(&s.chars().count()) && !s.chars().any(char::is_control)
+}
+
+/// Reads a frame's `record` for the event's `arena`: `None` (the frame is `malformed`) unless it
+/// has every member, each of its type and range, and names that arena.
+pub fn arena_record(record: &Map<String, Value>, arena: &str) -> Option<ArenaRecord> {
+    let text = |k: &str| record.get(k).and_then(Value::as_str);
+    let name = text("name").filter(|n| *n == arena && is_requestable_name(n))?;
+    let owner = text("owner").filter(|o| is_event_name(o))?;
+    let state = text("state").filter(|s| ARENA_STATES.contains(s))?;
+    let template = text("template").filter(|t| is_requestable_name(t))?;
+    let pitch = text("pitch").filter(|p| is_line(p))?;
+    let reason = match record.get("reason")? {
+        Value::Null => None,
+        Value::String(r) if (1..=120).contains(&r.chars().count()) => Some(r.clone()),
+        _ => return None,
+    };
+    Some(ArenaRecord {
+        name: name.to_owned(),
+        owner: owner.to_owned(),
+        state: state.to_owned(),
+        template: template.to_owned(),
+        pitch: pitch.to_owned(),
+        reason,
+    })
+}
+
+/// The most of a `change` the site keeps, serialized; a longer one is cut to what fits.
+pub const CHANGE_MAX: usize = 4096;
+
+/// What the site keeps of a `changed` event's `change`: only the members the spec gives each
+/// `what`, each of its type and bounded, so the public log shows the summary and nothing else a
+/// zone might add. Never a file's contents (the spec gives none).
+pub fn change_summary(change: &Map<String, Value>) -> Value {
+    let what = change.get("what").and_then(Value::as_str).unwrap_or("");
+    let short = |v: Option<&Value>, max: usize| -> Value {
+        match v.and_then(Value::as_str) {
+            Some(t) => Value::String(t.chars().take(max).collect()),
+            None => Value::Null,
+        }
+    };
+    let file = |m: &Map<String, Value>| -> Map<String, Value> {
+        let mut o = Map::new();
+        o.insert("name".into(), short(m.get("name"), 64));
+        if let Some(n) = m.get("size").and_then(Value::as_u64) {
+            o.insert("size".into(), n.into());
+        }
+        if let Some(h) = m
+            .get("sha256")
+            .and_then(Value::as_str)
+            .filter(|h| is_hex64(h))
+        {
+            o.insert("sha256".into(), h.into());
+        }
+        o
+    };
+    let mut out = Map::new();
+    out.insert("what".into(), what.into());
+    match what {
+        "settings" => {
+            let list: Vec<Value> = change
+                .get("settings")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object)
+                .take(64)
+                .map(|s| {
+                    let mut o = Map::new();
+                    o.insert("section".into(), short(s.get("section"), 64));
+                    o.insert("key".into(), short(s.get("key"), 64));
+                    o.insert("value".into(), short(s.get("value"), 120));
+                    Value::Object(o)
+                })
+                .collect();
+            out.insert("settings".into(), Value::Array(list));
+        }
+        "map" | "file_added" | "file_removed" => out.extend(file(change)),
+        "pack" => {
+            let pack = match change.get("pack").and_then(Value::as_object) {
+                Some(p) => {
+                    let mut o = Map::new();
+                    o.insert("id".into(), short(p.get("id"), 64));
+                    o.insert("version".into(), short(p.get("version"), 32));
+                    if let Some(h) = p
+                        .get("sha256")
+                        .and_then(Value::as_str)
+                        .filter(|h| is_hex64(h))
+                    {
+                        o.insert("sha256".into(), h.into());
+                    }
+                    Value::Object(o)
+                }
+                None => Value::Null,
+            };
+            out.insert("pack".into(), pack);
+        }
+        _ => {}
+    }
+    let v = Value::Object(out);
+    if v.to_string().len() > CHANGE_MAX {
+        // Only settings can get there (64 long values); keep what changed, not the values.
+        let mut o = Map::new();
+        o.insert("what".into(), what.into());
+        return Value::Object(o);
+    }
+    v
 }
 
 /// A requestable arena name (spec "Names"): 1–15 of `a–z 0–9 -`, starting with a letter, not
@@ -248,6 +417,16 @@ pub fn arena_event(event: &Map<String, Value>) -> Option<ArenaEvent> {
     let owner = text("owner").filter(|o| is_event_name(o))?;
     let by = nullable("by", &is_event_name)?;
     let reason = nullable("reason", &|r: &str| (1..=120).contains(&r.chars().count()))?;
+    // Since 0.4.0 a `changed` event says what changed; with any other kind `change` is ignored.
+    let change = if kind == "changed" {
+        let c = event.get("change")?.as_object()?;
+        if !CHANGE_WHATS.contains(&c.get("what")?.as_str()?) {
+            return None;
+        }
+        Some(change_summary(c))
+    } else {
+        None
+    };
     Some(ArenaEvent {
         seq,
         at,
@@ -256,6 +435,7 @@ pub fn arena_event(event: &Map<String, Value>) -> Option<ArenaEvent> {
         owner: owner.to_owned(),
         by,
         reason,
+        change,
     })
 }
 
@@ -323,7 +503,11 @@ impl Frame {
                     && is_hex64(secret)
                     && binding.as_deref().is_none_or(is_identifier)
             }
-            Frame::Ready { zone_id } => is_identifier(zone_id),
+            Frame::Ready {
+                zone_id,
+                arena_after,
+                ..
+            } => is_identifier(zone_id) && arena_after.is_none_or(|n| n <= MAX_SAFE_INT),
             Frame::Bind {
                 reference,
                 code,
@@ -347,7 +531,11 @@ impl Frame {
             }
             Frame::Progress { id, stage } => is_identifier(id) && STAGES.contains(&stage.as_str()),
             Frame::Error { error } => is_error(error),
-            Frame::ArenaEvent { event } => arena_event(event).is_some(),
+            Frame::ArenaEvent { event, record } => arena_event(event).is_some_and(|e| {
+                record
+                    .as_ref()
+                    .is_none_or(|r| arena_record(r, &e.arena).is_some())
+            }),
             Frame::Unlink | Frame::Revoked => true,
         }
     }
@@ -357,6 +545,9 @@ impl Frame {
         serde_json::to_string(self).unwrap_or_default()
     }
 }
+
+/// The largest whole number JSON carries exactly (2^53 − 1), the bound of `arena_after`.
+pub const MAX_SAFE_INT: u64 = 9_007_199_254_740_991;
 
 /// Parses one frame as a receiver does, with a limit of `max_bytes`.
 pub fn parse_frame(text: &str, max_bytes: usize) -> Result<Frame, FrameError> {
@@ -373,11 +564,39 @@ pub fn parse_frame(text: &str, max_bytes: usize) -> Result<Frame, FrameError> {
         return Err(FrameError::UnknownType);
     }
     let f: Frame = serde_json::from_value(v).map_err(|_| FrameError::Malformed)?;
-    if f.valid() {
-        Ok(f)
-    } else {
-        Err(FrameError::Malformed)
+    if !f.valid() {
+        return Err(FrameError::Malformed);
     }
+    Ok(match f {
+        // Only the members the spec defines: an event's `change` only with `changed`, and as
+        // the zone sent it (the store keeps [`change_summary`] of it).
+        Frame::ArenaEvent { event, record } => {
+            let keep = |m: &Map<String, Value>, keys: &[&str]| -> Map<String, Value> {
+                keys.iter()
+                    .filter_map(|k| m.get(*k).map(|v| ((*k).to_owned(), v.clone())))
+                    .collect()
+            };
+            let mut e = keep(
+                &event,
+                &["seq", "at", "arena", "kind", "owner", "by", "reason"],
+            );
+            if event.get("kind").and_then(Value::as_str) == Some("changed")
+                && let Some(c) = event.get("change")
+            {
+                e.insert("change".into(), c.clone());
+            }
+            Frame::ArenaEvent {
+                event: e,
+                record: record.map(|r| {
+                    keep(
+                        &r,
+                        &["name", "owner", "state", "template", "pitch", "reason"],
+                    )
+                }),
+            }
+        }
+        f => f,
+    })
 }
 
 /// Puts a code in normal form, or `None` if it is not a code.

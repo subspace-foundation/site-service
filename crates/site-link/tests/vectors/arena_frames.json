@@ -1,6 +1,6 @@
 {
   "spec": "zone-link",
-  "spec_version": "0.3.0",
+  "spec_version": "0.4.0",
   "description": "Arena ownership: requests, names, limits, staff decisions, the public log, the arena_event frame, and owners' feature rights under OwnerMay listed. (Only its parse_frame cases, the site side, copied unchanged from arenas.json.)",
   "cases": [
     {
@@ -288,6 +288,653 @@
       "tags": [
         "negative"
       ]
+    },
+    {
+      "id": "frame-record",
+      "description": "An arena_event with its record parses, record included.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": {\"name\": \"glade\", \"owner\": \"kite flyer\", \"state\": \"declined\", \"template\": \"default\", \"pitch\": \"Wide lanes, low walls.\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "arena_event",
+          "event": {
+            "seq": 15,
+            "at": 1765300000,
+            "arena": "glade",
+            "kind": "declined",
+            "owner": "kite flyer",
+            "by": "zone mod",
+            "reason": "Too close to an existing arena."
+          },
+          "record": {
+            "name": "glade",
+            "owner": "kite flyer",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wide lanes, low walls.",
+            "reason": "Too close to an existing arena."
+          }
+        }
+      }
+    },
+    {
+      "id": "frame-record-null-reason",
+      "description": "A record's reason may be null.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": {\"name\": \"glade\", \"owner\": \"kite flyer\", \"state\": \"active\", \"template\": \"default\", \"pitch\": \"Wide lanes, low walls.\", \"reason\": null}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "arena_event",
+          "event": {
+            "seq": 15,
+            "at": 1765300000,
+            "arena": "glade",
+            "kind": "declined",
+            "owner": "kite flyer",
+            "by": "zone mod",
+            "reason": "Too close to an existing arena."
+          },
+          "record": {
+            "name": "glade",
+            "owner": "kite flyer",
+            "state": "active",
+            "template": "default",
+            "pitch": "Wide lanes, low walls.",
+            "reason": null
+          }
+        }
+      }
+    },
+    {
+      "id": "frame-record-no-name",
+      "description": "A record without name is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": {\"owner\": \"kite flyer\", \"state\": \"declined\", \"template\": \"default\", \"pitch\": \"Wide lanes, low walls.\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-record-no-owner",
+      "description": "A record without owner is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": {\"name\": \"glade\", \"state\": \"declined\", \"template\": \"default\", \"pitch\": \"Wide lanes, low walls.\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-record-no-state",
+      "description": "A record without state is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": {\"name\": \"glade\", \"owner\": \"kite flyer\", \"template\": \"default\", \"pitch\": \"Wide lanes, low walls.\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-record-no-template",
+      "description": "A record without template is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": {\"name\": \"glade\", \"owner\": \"kite flyer\", \"state\": \"declined\", \"pitch\": \"Wide lanes, low walls.\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-record-no-pitch",
+      "description": "A record without pitch is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": {\"name\": \"glade\", \"owner\": \"kite flyer\", \"state\": \"declined\", \"template\": \"default\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-record-no-reason",
+      "description": "A record without reason is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": {\"name\": \"glade\", \"owner\": \"kite flyer\", \"state\": \"declined\", \"template\": \"default\", \"pitch\": \"Wide lanes, low walls.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-record-other-arena",
+      "description": "A record whose name is not the event's arena is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": {\"name\": \"mossden\", \"owner\": \"kite flyer\", \"state\": \"declined\", \"template\": \"default\", \"pitch\": \"Wide lanes, low walls.\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "frame-record-state",
+      "description": "An unknown state is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": {\"name\": \"glade\", \"owner\": \"kite flyer\", \"state\": \"deleted\", \"template\": \"default\", \"pitch\": \"Wide lanes, low walls.\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-record-pitch-control",
+      "description": "A pitch with a control character is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": {\"name\": \"glade\", \"owner\": \"kite flyer\", \"state\": \"declined\", \"template\": \"default\", \"pitch\": \"two\\tcolumns\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-record-pitch-121",
+      "description": "A 121-character pitch is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": {\"name\": \"glade\", \"owner\": \"kite flyer\", \"state\": \"declined\", \"template\": \"default\", \"pitch\": \"ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-record-pitch-empty",
+      "description": "An empty pitch is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": {\"name\": \"glade\", \"owner\": \"kite flyer\", \"state\": \"declined\", \"template\": \"default\", \"pitch\": \"\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-record-owner-upper",
+      "description": "An owner with an upper-case letter is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": {\"name\": \"glade\", \"owner\": \"Kite Flyer\", \"state\": \"declined\", \"template\": \"default\", \"pitch\": \"Wide lanes, low walls.\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-record-template",
+      "description": "A template that is not a requestable name is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": {\"name\": \"glade\", \"owner\": \"kite flyer\", \"state\": \"declined\", \"template\": \"race2\", \"pitch\": \"Wide lanes, low walls.\", \"reason\": \"Too close to an existing arena.\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-record-reason-empty",
+      "description": "An empty reason is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": {\"name\": \"glade\", \"owner\": \"kite flyer\", \"state\": \"declined\", \"template\": \"default\", \"pitch\": \"Wide lanes, low walls.\", \"reason\": \"\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-record-not-object",
+      "description": "A record that is not an object is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"glade\", \"kind\": \"declined\", \"owner\": \"kite flyer\", \"by\": \"zone mod\", \"reason\": \"Too close to an existing arena.\"}, \"record\": \"glade\"}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "ready-arena-after",
+      "description": "ready with arena_after parses.",
+      "section": "ready-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"ready\", \"zone_id\": \"zone_7f3a\", \"arena_after\": 14}"
+      },
+      "expect": {
+        "ok": {
+          "type": "ready",
+          "zone_id": "zone_7f3a",
+          "arena_after": 14
+        }
+      }
+    },
+    {
+      "id": "ready-arena-after-zero",
+      "description": "arena_after 0 is allowed.",
+      "section": "ready-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"ready\", \"zone_id\": \"zone_7f3a\", \"arena_after\": 0}"
+      },
+      "expect": {
+        "ok": {
+          "type": "ready",
+          "zone_id": "zone_7f3a",
+          "arena_after": 0
+        }
+      }
+    },
+    {
+      "id": "ready-arena-after-max",
+      "description": "arena_after 2^53 - 1 is allowed.",
+      "section": "ready-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"ready\", \"zone_id\": \"zone_7f3a\", \"arena_after\": 9007199254740991}"
+      },
+      "expect": {
+        "ok": {
+          "type": "ready",
+          "zone_id": "zone_7f3a",
+          "arena_after": 9007199254740991
+        }
+      }
+    },
+    {
+      "id": "ready-arena-after-over",
+      "description": "arena_after 2^53 is malformed.",
+      "section": "ready-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"ready\", \"zone_id\": \"zone_7f3a\", \"arena_after\": 9007199254740992}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "ready-arena-after-negative",
+      "description": "A negative arena_after is malformed.",
+      "section": "ready-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"ready\", \"zone_id\": \"zone_7f3a\", \"arena_after\": -1}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "ready-arena-after-fraction",
+      "description": "A fractional arena_after is malformed.",
+      "section": "ready-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"ready\", \"zone_id\": \"zone_7f3a\", \"arena_after\": 1.5}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "ready-arena-after-string",
+      "description": "A string arena_after is malformed.",
+      "section": "ready-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"ready\", \"zone_id\": \"zone_7f3a\", \"arena_after\": \"14\"}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "ready-arena-after-point-zero",
+      "description": "arena_after written 14.0 is malformed: no fraction or exponent.",
+      "section": "ready-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"ready\",\"zone_id\":\"zone_7f3a\",\"arena_after\":14.0}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "ready-arena-after-exponent",
+      "description": "arena_after written 1e1 is malformed: no fraction or exponent.",
+      "section": "ready-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\":\"ready\",\"zone_id\":\"zone_7f3a\",\"arena_after\":1e1}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "ready-arena-after-null",
+      "description": "A null arena_after is malformed.",
+      "section": "ready-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"ready\", \"zone_id\": \"zone_7f3a\", \"arena_after\": null}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "ow-ready-changes",
+      "description": "ready with arena_changes.",
+      "section": "ready-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"ready\", \"zone_id\": \"zone_7f3a\", \"arena_changes\": true}"
+      },
+      "expect": {
+        "ok": {
+          "type": "ready",
+          "zone_id": "zone_7f3a",
+          "arena_changes": true
+        }
+      }
+    },
+    {
+      "id": "ow-ready-changes-bad",
+      "description": "arena_changes that is not a boolean is malformed.",
+      "section": "ready-s2z",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"ready\", \"zone_id\": \"zone_7f3a\", \"arena_changes\": 1}"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "ow-frame-changed-settings",
+      "description": "A changed event with its change; other members of change are not checked.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": \"settings\", \"settings\": [{\"section\": \"Misc\", \"key\": \"GreetMessage\", \"value\": \"Hi.\"}]}}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "arena_event",
+          "event": {
+            "seq": 15,
+            "at": 1765300000,
+            "arena": "skyhall",
+            "kind": "changed",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null,
+            "change": {
+              "what": "settings",
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Hi."
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "ow-frame-changed-map",
+      "description": "A changed event with its change; other members of change are not checked.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": \"map\", \"name\": \"a.lvl\", \"size\": 12, \"sha256\": \"512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e\"}}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "arena_event",
+          "event": {
+            "seq": 15,
+            "at": 1765300000,
+            "arena": "skyhall",
+            "kind": "changed",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null,
+            "change": {
+              "what": "map",
+              "name": "a.lvl",
+              "size": 12,
+              "sha256": "512dc88032cf9fdd48390f5c7e50e94437f902ba1aadc78b62a513a8517ea05e"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "ow-frame-changed-file-removed",
+      "description": "A changed event with its change; other members of change are not checked.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": \"file_removed\", \"name\": \"a.lvz\"}}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "arena_event",
+          "event": {
+            "seq": 15,
+            "at": 1765300000,
+            "arena": "skyhall",
+            "kind": "changed",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null,
+            "change": {
+              "what": "file_removed",
+              "name": "a.lvz"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "ow-frame-changed-pack-odd",
+      "description": "A changed event with its change; other members of change are not checked.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": \"pack\", \"pack\": \"anything\", \"extra\": [1]}}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "arena_event",
+          "event": {
+            "seq": 15,
+            "at": 1765300000,
+            "arena": "skyhall",
+            "kind": "changed",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null,
+            "change": {
+              "what": "pack",
+              "pack": "anything",
+              "extra": [
+                1
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "ow-frame-changed-missing",
+      "description": "A changed event without change is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null}}"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "ow-frame-changed-what",
+      "description": "A change whose what is not one of the five is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": \"rules\"}}}"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "ow-frame-changed-not-object",
+      "description": "A change that is not an object is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": \"settings\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "ow-frame-other-change",
+      "description": "With another kind, change is not looked at and is left out.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"revived\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": 7}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "arena_event",
+          "event": {
+            "seq": 15,
+            "at": 1765300000,
+            "arena": "skyhall",
+            "kind": "revived",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null
+          }
+        }
+      }
     }
   ]
 }

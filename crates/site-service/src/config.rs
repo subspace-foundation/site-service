@@ -48,6 +48,13 @@ pub struct Config {
     pub admins: Option<PathBuf>,
     /// The folder of admin pages (`SITE_ADMIN_PAGES`), `<page>.html`, served to admins only.
     pub admin_pages: Option<PathBuf>,
+    /// Owner uploads: the folder they are kept in (`SITE_UPLOADS`) and the public base they are
+    /// served under (`SITE_UPLOADS_URL`, on a host other than the site's, which reaches this
+    /// service's `/u/`). `None` (the default): the site takes no uploads.
+    pub uploads: Option<(PathBuf, String)>,
+    /// The most all uploads together may hold, in bytes (`SITE_UPLOADS_MAX`: a number with an
+    /// optional `K`, `M` or `G`, powers of 1024; default 2G).
+    pub uploads_max: i64,
 }
 
 impl Config {
@@ -121,6 +128,27 @@ impl Config {
                 "SITE_LINK_KEY needs SITE_DATABASE to be a file: the link opens it too".into(),
             );
         }
+        let uploads = match (
+            get("SITE_UPLOADS").filter(|v| !v.is_empty()),
+            get("SITE_UPLOADS_URL").filter(|v| !v.is_empty()),
+        ) {
+            (None, None) => None,
+            (Some(dir), Some(url)) => {
+                Some((PathBuf::from(dir), uploads_url(&url, &public_origin)?))
+            }
+            _ => {
+                return Err(
+                    "SITE_UPLOADS and SITE_UPLOADS_URL go together: the folder and where it is served"
+                        .into(),
+                );
+            }
+        };
+        let uploads_max = match get("SITE_UPLOADS_MAX").filter(|v| !v.is_empty()) {
+            None => 2 << 30,
+            Some(v) => bytes(&v).ok_or_else(|| {
+                format!("SITE_UPLOADS_MAX must be a size like 2G, 500M or 1048576, not {v:?}")
+            })?,
+        };
         let mail_from = get("SITE_MAIL_FROM").unwrap_or_default();
         if mail != MailSetting::Log && site_accounts::rules::email(&mail_from).is_err() {
             return Err("SITE_MAIL_FROM must be an email address when mail is sent".into());
@@ -144,8 +172,53 @@ impl Config {
             admin_pages: get("SITE_ADMIN_PAGES")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
+            uploads,
+            uploads_max,
         })
     }
+}
+
+/// A size: digits, then optionally `K`, `M` or `G` (powers of 1024). At least 1, at most 1 TiB.
+fn bytes(v: &str) -> Option<i64> {
+    let v = v.trim();
+    let (digits, shift) = match v.as_bytes().last()? {
+        b'K' | b'k' => (&v[..v.len() - 1], 10),
+        b'M' | b'm' => (&v[..v.len() - 1], 20),
+        b'G' | b'g' => (&v[..v.len() - 1], 30),
+        _ => (v, 0),
+    };
+    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let n: i64 = digits.parse().ok()?;
+    n.checked_mul(1 << shift)
+        .filter(|b| (1..=1 << 40).contains(b))
+}
+
+/// Checks `SITE_UPLOADS_URL`: an http(s) base with no query or fragment, on another host than
+/// the site, so nothing an owner uploads is ever served from the site's own origin.
+fn uploads_url(url: &str, site: &str) -> Result<String, String> {
+    let url = url.trim_end_matches('/');
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Err(format!(
+            "SITE_UPLOADS_URL must be a URL, like https://files.example.org/u, not {url:?}"
+        ));
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    if !matches!(scheme, "https" | "http") || host.is_empty() || url.contains(['?', '#', '@', ' '])
+    {
+        return Err(format!(
+            "SITE_UPLOADS_URL must be an http(s) URL with no query, like https://files.example.org/u, not {url:?}"
+        ));
+    }
+    let site_host = site.split_once("://").map_or(site, |(_, h)| h);
+    if host.eq_ignore_ascii_case(site_host) {
+        return Err(
+            "SITE_UPLOADS_URL must be on another host than SITE_PUBLIC_ORIGIN: uploads are never served from the site's own origin"
+                .into(),
+        );
+    }
+    Ok(url.to_owned())
 }
 
 #[cfg(test)]
@@ -182,6 +255,8 @@ mod tests {
             c.admins.is_none() && c.admin_pages.is_none(),
             "no admins unless asked for"
         );
+        assert!(c.uploads.is_none(), "no uploads unless asked for");
+        assert_eq!(c.uploads_max, 2 << 30);
         let c = cfg(&[
             ("SITE_DATABASE", ":memory:"),
             ("SITE_PUBLIC_ORIGIN", "https://example.org"),
@@ -192,6 +267,65 @@ mod tests {
             c.features.as_deref(),
             Some(std::path::Path::new("/srv/hub/features/features.json"))
         );
+    }
+
+    #[test]
+    fn uploads_need_a_folder_and_a_url_on_another_host() {
+        let base = [
+            ("SITE_DATABASE", ":memory:"),
+            ("SITE_PUBLIC_ORIGIN", "https://example.org"),
+        ];
+        let with = |extra: &[(&'static str, &'static str)]| {
+            let mut v = base.to_vec();
+            v.extend_from_slice(extra);
+            cfg(&v)
+        };
+        let c = with(&[
+            ("SITE_UPLOADS", "/srv/site/uploads"),
+            ("SITE_UPLOADS_URL", "https://files.example.org/u/"),
+        ])
+        .expect("ok");
+        assert_eq!(
+            c.uploads,
+            Some((
+                PathBuf::from("/srv/site/uploads"),
+                "https://files.example.org/u".to_owned()
+            ))
+        );
+        assert!(with(&[("SITE_UPLOADS", "/srv/site/uploads")]).is_err());
+        for (v, n) in [
+            ("500M", 500 << 20),
+            ("1g", 1 << 30),
+            ("4096", 4096),
+            ("8K", 8192),
+        ] {
+            let mut pairs = base.to_vec();
+            pairs.push(("SITE_UPLOADS_MAX", v));
+            assert_eq!(cfg(&pairs).expect(v).uploads_max, n, "{v}");
+        }
+        for v in ["0", "-1", "2T", "G", "1.5G", "lots", "2000G"] {
+            let mut pairs = base.to_vec();
+            pairs.push(("SITE_UPLOADS_MAX", v));
+            assert!(cfg(&pairs).is_err(), "{v}");
+        }
+        assert!(with(&[("SITE_UPLOADS_URL", "https://files.example.org/u")]).is_err());
+        for bad in [
+            "https://example.org/u",
+            "https://EXAMPLE.org/u",
+            "ftp://files.example.org/u",
+            "files.example.org/u",
+            "https://files.example.org/u?x=1",
+            "https://user@files.example.org/u",
+            "https:///u",
+        ] {
+            let r = cfg(&[
+                base[0],
+                base[1],
+                ("SITE_UPLOADS", "/srv/site/uploads"),
+                ("SITE_UPLOADS_URL", bad),
+            ]);
+            assert!(r.is_err(), "{bad}");
+        }
     }
 
     #[test]

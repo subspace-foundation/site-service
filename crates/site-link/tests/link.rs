@@ -234,7 +234,9 @@ fn a_linked_zone_proves_its_secret_on_every_connection() {
     assert_eq!(
         out,
         vec![Frame::Ready {
-            zone_id: zone_id.clone()
+            zone_id: zone_id.clone(),
+            arena_after: Some(0),
+            arena_changes: Some(true),
         }]
     );
     assert!(!closed);
@@ -723,7 +725,10 @@ fn arena_event(seq: u64, arena: &str, kind: &str, owner: &str, reason: Option<&s
     }) else {
         unreachable!()
     };
-    Frame::ArenaEvent { event }
+    Frame::ArenaEvent {
+        event,
+        record: None,
+    }
 }
 
 #[test]
@@ -947,4 +952,324 @@ fn an_event_that_reuses_a_seq_is_not_kept() {
         .expect("linked");
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].arena, "duel-pit");
+}
+
+#[test]
+fn a_zone_that_dials_again_is_asked_for_the_events_after_the_last_one_kept_and_for_changes() {
+    let s = site("arena-catch-up");
+    let nova = s.member("Nova", "nova@example.org");
+    let (mut z, zone_id, secret) = s.linked(nova, Some("Nova"));
+    assert_eq!(s.link.last_arena_seq(&zone_id), 0);
+    assert!(!s.link.sends_records(&zone_id));
+    for f in [
+        arena_event(1, "duel-pit", "requested", "nova", None),
+        arena_event(7, "duel-pit", "approved", "nova", None),
+        arena_event(4, "racing", "requested", "orion", None),
+    ] {
+        let (out, closed) = z.say_raw(&f.to_text());
+        assert!(!closed && out.is_empty(), "{out:?}");
+    }
+    assert_eq!(
+        s.link.last_arena_seq(&zone_id),
+        7,
+        "the highest, not the last sent"
+    );
+    drop(z);
+
+    let mut z = s.zone();
+    let (out, closed) = z.prove(&zone_id, &secret);
+    assert!(!closed);
+    assert_eq!(
+        out,
+        vec![Frame::Ready {
+            zone_id: zone_id.clone(),
+            arena_after: Some(7),
+            arena_changes: Some(true),
+        }]
+    );
+
+    // A frame with the arena's record: the connection sends them, and the record is the
+    // arena as it is now, pitch and all.
+    let Frame::ArenaEvent { event, .. } = arena_event(8, "duel-pit", "created", "nova", None)
+    else {
+        unreachable!()
+    };
+    let Value::Object(record) = json!({"name": "duel-pit", "owner": "nova", "state": "active",
+        "template": "default", "pitch": "One on one.", "reason": null})
+    else {
+        unreachable!()
+    };
+    let f = Frame::ArenaEvent {
+        event,
+        record: Some(record),
+    };
+    let (out, closed) = z.say_raw(&f.to_text());
+    assert!(!closed && out.is_empty(), "{out:?}");
+    assert!(s.link.sends_records(&zone_id));
+    let list = s
+        .link
+        .public_arenas(&zone_id)
+        .expect("list")
+        .expect("linked");
+    assert_eq!(list[0].pitch.as_deref(), Some("One on one."), "{list:?}");
+    assert_eq!(s.link.last_arena_seq(&zone_id), 8);
+
+    // An answer's record is then not used: the zone's frames already say it.
+    let Value::Object(answer) = json!({"arena": {"name": "duel-pit", "owner": "nova",
+        "state": "active", "template": "default", "pitch": "Older.", "reason": null}})
+    else {
+        unreachable!()
+    };
+    s.link.note_arena_records(&zone_id, &answer);
+    let list = s
+        .link
+        .public_arenas(&zone_id)
+        .expect("list")
+        .expect("linked");
+    assert_eq!(list[0].pitch.as_deref(), Some("One on one."));
+}
+
+/// A hello that offers the arena ops, `arena_log` among them.
+fn arena_hello(zone_id: Option<&str>, claim: Option<(&str, Option<&str>)>) -> Frame {
+    let Frame::Hello {
+        protocol,
+        software,
+        zone_id,
+        claim,
+        ..
+    } = hello(zone_id, claim)
+    else {
+        unreachable!()
+    };
+    Frame::Hello {
+        protocol,
+        software,
+        ops: site_link::ARENA_OPS.iter().map(|s| s.to_string()).collect(),
+        scopes: vec!["read".into(), "arenas".into()],
+        zone_id,
+        claim,
+    }
+}
+
+/// The next request the site sends, once its tasks have run.
+async fn next_req(z: &mut Zone) -> (String, String, Map<String, Value>) {
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+        let (frames, _) = z.drain();
+        if let Some(Frame::Req { id, op, args, .. }) = frames.into_iter().next() {
+            return (id, op, args);
+        }
+    }
+    panic!("no request came")
+}
+
+fn events(range: std::ops::RangeInclusive<u64>, changed: &[u64]) -> Value {
+    let list: Vec<Value> = range
+        .map(|seq| {
+            if changed.contains(&seq) {
+                json!({"seq": seq, "at": T0 + seq as i64, "arena": "duel-pit", "kind": "changed",
+                       "owner": "nova", "by": "nova", "reason": null,
+                       "change": {"what": "file_removed", "name": "walls.lvz"}})
+            } else {
+                let Frame::ArenaEvent { event, .. } = arena_event(
+                    seq,
+                    "duel-pit",
+                    if seq == 1 { "requested" } else { "approved" },
+                    "nova",
+                    None,
+                ) else {
+                    unreachable!()
+                };
+                Value::Object(event)
+            }
+        })
+        .collect();
+    json!({ "events": list })
+}
+
+fn answer(z: &mut Zone, id: String, ok: Value) {
+    let f = Frame::Res {
+        id,
+        ok: ok.as_object().cloned(),
+        error: None,
+    };
+    let (out, closed) = z.say_raw(&f.to_text());
+    assert!(!closed, "{out:?}");
+}
+
+async fn settle(s: &Site, zone_id: &str) {
+    for _ in 0..200 {
+        if !s.link.filling(zone_id) {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the log is still being read");
+}
+
+#[tokio::test]
+async fn the_log_is_read_after_a_welcome_and_at_each_gap_changes_and_all() {
+    let s = site("arena-fill");
+    let nova = s.member("Nova", "nova@example.org");
+    let mut z = s.zone();
+    let code = s.code(nova, CodeKind::Claim);
+    let out = z.say(&arena_hello(None, Some((&code, Some("Nova")))));
+    let Some(Frame::Welcome { zone_id, .. }) = out.first().cloned() else {
+        panic!("welcome: {out:?}");
+    };
+    // The welcome connection is sent no changes, so the site reads the log.
+    let (id, op, args) = next_req(&mut z).await;
+    assert_eq!(op, "arena_log");
+    assert_eq!(
+        Value::Object(args),
+        json!({"after": 0, "with_changes": true})
+    );
+    answer(&mut z, id, events(1..=3, &[2]));
+    settle(&s, &zone_id).await;
+    let log = s
+        .link
+        .public_arena_log(&zone_id, None, 0)
+        .expect("log")
+        .expect("linked");
+    assert_eq!(log.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2, 3]);
+    assert_eq!(
+        log[1].change,
+        Some(json!({"what": "file_removed", "name": "walls.lvz"}))
+    );
+
+    // A live event after a gap (changes it was not sent): the site reads what it missed.
+    let Frame::ArenaEvent { event, .. } = arena_event(6, "duel-pit", "approved", "nova", None)
+    else {
+        unreachable!()
+    };
+    let (out, closed) = z.say_raw(
+        &Frame::ArenaEvent {
+            event,
+            record: None,
+        }
+        .to_text(),
+    );
+    assert!(!closed && out.is_empty(), "{out:?}");
+    let (id, _, args) = next_req(&mut z).await;
+    assert_eq!(
+        Value::Object(args),
+        json!({"after": 3, "with_changes": true})
+    );
+    answer(&mut z, id, events(4..=5, &[4, 5]));
+    settle(&s, &zone_id).await;
+    let log = s
+        .link
+        .public_arena_log(&zone_id, None, 0)
+        .expect("log")
+        .expect("linked");
+    assert_eq!(
+        log.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        (1..=6).collect::<Vec<_>>()
+    );
+
+    // No gap, no read.
+    let Frame::ArenaEvent { event, .. } = arena_event(7, "duel-pit", "approved", "nova", None)
+    else {
+        unreachable!()
+    };
+    z.say_raw(
+        &Frame::ArenaEvent {
+            event,
+            record: None,
+        }
+        .to_text(),
+    );
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert!(z.drain().0.is_empty(), "nothing asked");
+}
+
+#[tokio::test]
+async fn a_catch_up_that_sends_all_it_may_is_read_on_until_level() {
+    let s = site("arena-catch-up-max");
+    let nova = s.member("Nova", "nova@example.org");
+    let mut z = s.zone();
+    let code = s.code(nova, CodeKind::Claim);
+    let out = z.say(&arena_hello(None, Some((&code, Some("Nova")))));
+    let Some(Frame::Welcome {
+        zone_id, secret, ..
+    }) = out.first().cloned()
+    else {
+        panic!("welcome: {out:?}");
+    };
+    // A zone before 0.4.0 refuses with_changes: the site asks again without it.
+    let (id, _, _) = next_req(&mut z).await;
+    let f = Frame::Res {
+        id,
+        ok: None,
+        error: Some(ErrorObj::new(
+            "bad_request",
+            "Unknown argument with_changes.",
+        )),
+    };
+    z.say_raw(&f.to_text());
+    let (id, _, args) = next_req(&mut z).await;
+    assert_eq!(Value::Object(args), json!({"after": 0}));
+    answer(&mut z, id, json!({"events": []}));
+    settle(&s, &zone_id).await;
+    drop(z);
+
+    let secret = proto::unhex32(&secret).expect("secret");
+    let mut z = s.zone();
+    let out = z.say(&arena_hello(Some(&zone_id), None));
+    let Some(Frame::Challenge { nonce }) = out.first().cloned() else {
+        panic!("challenge: {out:?}");
+    };
+    let out = z.say(&Frame::Auth {
+        proof: proto::auth_proof(&secret, &zone_id, &nonce),
+    });
+    assert!(
+        matches!(
+            out.first(),
+            Some(Frame::Ready {
+                arena_after: Some(0),
+                ..
+            })
+        ),
+        "{out:?}"
+    );
+    let max = site_link::CATCH_UP_MAX as u64;
+    for seq in 1..=max {
+        let Frame::ArenaEvent { event, .. } =
+            arena_event(seq, "duel-pit", "approved", "nova", None)
+        else {
+            unreachable!()
+        };
+        let (out, closed) = z.say_raw(
+            &Frame::ArenaEvent {
+                event,
+                record: None,
+            }
+            .to_text(),
+        );
+        assert!(!closed && out.is_empty(), "{seq}: {out:?}");
+        if seq == max - 1 {
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+            assert!(z.drain().0.is_empty(), "nothing asked before the last");
+        }
+    }
+    let (id, op, args) = next_req(&mut z).await;
+    assert_eq!(op, "arena_log");
+    assert_eq!(
+        Value::Object(args),
+        json!({"after": max, "with_changes": true})
+    );
+    // A full page: it reads on.
+    answer(&mut z, id, events(max + 1..=max + 200, &[]));
+    let (id, _, args) = next_req(&mut z).await;
+    assert_eq!(
+        Value::Object(args),
+        json!({"after": max + 200, "with_changes": true})
+    );
+    answer(&mut z, id, events(max + 201..=max + 210, &[]));
+    settle(&s, &zone_id).await;
+    assert_eq!(s.link.last_arena_seq(&zone_id), max + 210);
 }

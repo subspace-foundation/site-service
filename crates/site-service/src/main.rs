@@ -113,6 +113,11 @@ async fn serve() -> Result<(), String> {
         state = state.with_admin_pages(dir.clone());
         tracing::info!("admin pages from {}", dir.display());
     }
+    if let Some((dir, url)) = &cfg.uploads {
+        let up = site_service::uploads::Uploads::new(dir.clone(), url, cfg.uploads_max)?;
+        state = state.with_uploads(Arc::new(up));
+        tracing::info!("owner uploads kept in {}, served at {url}", dir.display());
+    }
     if let Some(path) = &cfg.features {
         state = state.with_catalogue(Arc::new(site_service::features::Catalogue::new(path)));
         tracing::info!("feature catalogue from {}", path.display());
@@ -151,6 +156,15 @@ async fn serve() -> Result<(), String> {
                 Ok(Ok(_)) => {}
                 Ok(Err(e)) => tracing::warn!("housekeeping: {e}"),
                 Err(e) => tracing::warn!("housekeeping panicked: {e}"),
+            }
+            if let Some(up) = tidy.uploads() {
+                let st = tidy.clone();
+                match tokio::task::spawn_blocking(move || up.tidy(st.accounts())).await {
+                    Ok(Ok(n)) if n > 0 => tracing::info!("removed {n} old uploads"),
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => tracing::warn!("housekeeping (uploads): {e}"),
+                    Err(e) => tracing::warn!("housekeeping panicked: {e}"),
+                }
             }
             if let Some(link) = tidy.link() {
                 match tokio::task::spawn_blocking(move || link.tidy()).await {
