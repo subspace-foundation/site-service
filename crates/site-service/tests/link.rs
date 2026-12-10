@@ -1173,6 +1173,17 @@ async fn every_arena_op_is_relayed_for_the_account_s_binding() {
                 {"do": "match", "team": 0, "size": 2}]}),
             bot_list(&["Kestrel"]),
         ),
+        // The co-moderator ops (zone-link 0.10.0).
+        (
+            "add_arena_comod",
+            json!({"name": "duel-pit", "player": "Rhea"}),
+            json!({"arena": with_comods(record("duel-pit", "active"), &["rhea"])}),
+        ),
+        (
+            "remove_arena_comod",
+            json!({"name": "duel-pit", "player": "rhea"}),
+            json!({"arena": record("duel-pit", "active")}),
+        ),
     ];
     assert_eq!(cases.len(), site_link::ARENA_OPS.len());
     for (op, args, result) in cases {
@@ -1365,7 +1376,7 @@ async fn the_public_arena_list_and_log_show_what_the_zone_sent_and_nothing_priva
     assert_eq!(
         list,
         json!({"arenas": [{"name": "duel-pit", "owner": "nova",
-        "pitch": "One on one, warbirds only.", "created": 1_800_000_003}]})
+        "pitch": "One on one, warbirds only.", "created": 1_800_000_003, "comods": []}]})
     );
 
     let (status, log) = s.public(&format!("/api/zones/{zone_id}/arena-log")).await;
@@ -1687,6 +1698,30 @@ async fn owner_writes_are_limited_per_account_and_zone_apart_from_staff_ops() {
         )
         .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+    // So does add_arena_comod (zone-link 0.10.0); remove_arena_comod, which the zone never
+    // limits, counts with the staff ops instead.
+    let comod = json!({"name": "duel-pit", "player": "rhea"});
+    let (status, answer) = s
+        .call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "add_arena_comod", "args": comod})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+    let app = s.call(
+        Method::POST,
+        &ops,
+        Some(json!({"op": "remove_arena_comod", "args": comod})),
+    );
+    let zone = answer_one(
+        &mut ws,
+        "remove_arena_comod",
+        comod.clone(),
+        Ok(json!({"arena": record("duel-pit", "active")})),
+    );
+    let ((status, _), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK);
     // Staff ops have their own bucket.
     let approve = json!({"name": "duel-pit"});
     let app = s.call(
@@ -2042,4 +2077,209 @@ async fn the_arena_directory_shares_the_public_arena_pages_limit() {
     }
     let (status, answer) = s.public("/api/arenas").await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+}
+
+/// `record` with these co-moderators (zone-link 0.10.0).
+fn with_comods(mut r: Value, comods: &[&str]) -> Value {
+    r["comods"] = json!(comods);
+    r
+}
+
+#[tokio::test]
+async fn comod_ops_come_only_from_the_site_and_their_refusals_reach_the_page() {
+    let s = site("comod-ops", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    let args = json!({"name": "duel-pit", "player": "rhea"});
+
+    // Both change an arena's record, so both need the site's Origin.
+    for op in site_link::COMOD_OPS {
+        let (status, _, body) = s.post_raw(&ops, json!({"op": op, "args": args}), &[]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{op}: {body}");
+        assert!(body.contains("bad_origin"), "{body}");
+    }
+    let quiet =
+        tokio::time::timeout(std::time::Duration::from_millis(200), next_frame(&mut ws)).await;
+    assert!(quiet.is_err(), "nothing was relayed");
+
+    // Each refusal keeps its code, a fitting status, and `limit` when it has one.
+    let cases = [
+        ("add_arena_comod", "forbidden", None, StatusCode::FORBIDDEN),
+        ("add_arena_comod", "not_found", None, StatusCode::NOT_FOUND),
+        ("add_arena_comod", "wrong_state", None, StatusCode::CONFLICT),
+        (
+            "add_arena_comod",
+            "unknown_player",
+            None,
+            StatusCode::CONFLICT,
+        ),
+        (
+            "add_arena_comod",
+            "limit_reached",
+            Some("comods"),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "add_arena_comod",
+            "limit_reached",
+            Some("per_minute"),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "remove_arena_comod",
+            "not_comod",
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "remove_arena_comod",
+            "forbidden",
+            None,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "remove_arena_comod",
+            "wrong_state",
+            None,
+            StatusCode::CONFLICT,
+        ),
+    ];
+    for (op, code, limit, status) in cases {
+        let mut error = json!({"code": code, "message": "No."});
+        if let Some(l) = limit {
+            error["limit"] = json!(l);
+        }
+        let app = s.call(Method::POST, &ops, Some(json!({"op": op, "args": args})));
+        let zone = answer_one(&mut ws, op, args.clone(), Err(error));
+        let ((got, answer), ()) = tokio::join!(app, zone);
+        assert_eq!(got, status, "{op} {code}: {answer}");
+        assert_eq!(answer["error"]["code"], "zone_error");
+        assert_eq!(answer["error"]["zone_code"], code, "{answer}");
+        assert_eq!(
+            answer["error"]["detail"].get("limit"),
+            limit.map(|l| json!(l)).as_ref(),
+            "{answer}"
+        );
+    }
+}
+
+/// An event of `kind` for duel-pit, with the arena's record as it is after it, with `comods`.
+fn comod_event(seq: u64, kind: &str, change: Option<Value>, comods: &[&str]) -> Frame {
+    let mut e = json!({"seq": seq, "at": 1_800_000_000 + seq, "arena": "duel-pit",
+        "kind": kind, "owner": "nova", "by": "nova", "reason": null});
+    if let Some(c) = change {
+        e["change"] = c;
+    }
+    let mut r = record("duel-pit", "active");
+    if !comods.is_empty() {
+        r = with_comods(r, comods);
+    }
+    Frame::ArenaEvent {
+        event: e.as_object().cloned().expect("event"),
+        record: r.as_object().cloned(),
+    }
+}
+
+#[tokio::test]
+async fn an_arena_s_comods_are_kept_from_its_records_and_logged_as_changes() {
+    let s = site("comod-records", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    for f in [
+        comod_event(1, "requested", None, &[]),
+        comod_event(2, "approved", None, &[]),
+        comod_event(
+            3,
+            "changed",
+            Some(json!({"what": "comods", "added": "rhea", "note": "not in the spec"})),
+            &["rhea"],
+        ),
+        comod_event(
+            4,
+            "changed",
+            Some(json!({"what": "comods", "added": "orion"})),
+            &["rhea", "orion"],
+        ),
+    ] {
+        send(&mut ws, f).await;
+    }
+    settle(&s, &mut ws, &zone_id).await;
+    let (_, list) = s.public(&format!("/api/zones/{zone_id}/arenas")).await;
+    assert_eq!(
+        list["arenas"][0]["comods"],
+        json!(["rhea", "orion"]),
+        "{list}"
+    );
+
+    // A co-moderator steps down: the record says who is left.
+    send(
+        &mut ws,
+        comod_event(
+            5,
+            "changed",
+            Some(json!({"what": "comods", "removed": "rhea"})),
+            &["orion"],
+        ),
+    )
+    .await;
+    settle(&s, &mut ws, &zone_id).await;
+    let (_, list) = s.public(&format!("/api/zones/{zone_id}/arenas")).await;
+    assert_eq!(list["arenas"][0]["comods"], json!(["orion"]), "{list}");
+
+    // A transfer removes them all; the record has none.
+    send(&mut ws, comod_event(6, "transferred", None, &[])).await;
+    settle(&s, &mut ws, &zone_id).await;
+    let (_, list) = s.public(&format!("/api/zones/{zone_id}/arenas")).await;
+    assert_eq!(list["arenas"][0]["comods"], json!([]), "{list}");
+
+    let (_, log) = s.public(&format!("/api/zones/{zone_id}/arena-log")).await;
+    let events = log["events"].as_array().expect("events");
+    assert_eq!(
+        events[2]["change"],
+        json!({"what": "comods", "added": "rhea"})
+    );
+    assert_eq!(
+        events[4]["change"],
+        json!({"what": "comods", "removed": "rhea"})
+    );
+    assert!(!log.to_string().contains("not in the spec"), "{log}");
+}
+
+#[tokio::test]
+async fn without_records_the_comods_come_from_changes_and_from_my_arenas() {
+    let s = site("comod-no-records", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    // A zone before 0.3.1 sends events without records.
+    for f in [
+        event(1, "duel-pit", "requested", None),
+        event(2, "duel-pit", "approved", None),
+        changed(3, json!({"what": "comods", "added": "rhea"})),
+        changed(4, json!({"what": "comods", "added": "orion"})),
+        changed(5, json!({"what": "comods", "removed": "rhea"})),
+        changed(6, json!({"what": "comods", "added": "orion"})),
+    ] {
+        send(&mut ws, f).await;
+    }
+    settle(&s, &mut ws, &zone_id).await;
+    let (_, list) = s.public(&format!("/api/zones/{zone_id}/arenas")).await;
+    assert_eq!(list["arenas"][0]["comods"], json!(["orion"]), "{list}");
+
+    // list_my_arenas for a co-moderator: the arenas they help with, under `helping`, reach the
+    // page as the zone gave them, and their records give the site the co-moderators.
+    let mine = json!({"arenas": [],
+        "helping": [with_comods(record("duel-pit", "active"), &["orion", "vega"])]});
+    relay(&s, &mut ws, &zone_id, "list_my_arenas", mine.clone()).await;
+    let (_, list) = s.public(&format!("/api/zones/{zone_id}/arenas")).await;
+    assert_eq!(
+        list["arenas"][0]["comods"],
+        json!(["orion", "vega"]),
+        "{list}"
+    );
+
+    // A record whose comods break the spec's rules is kept without them.
+    let bad = json!({"arenas": [],
+        "helping": [with_comods(record("duel-pit", "active"), &["orion", "Orion"])]});
+    relay(&s, &mut ws, &zone_id, "list_my_arenas", bad).await;
+    let (_, list) = s.public(&format!("/api/zones/{zone_id}/arenas")).await;
+    assert_eq!(list["arenas"][0]["comods"], json!([]), "{list}");
+    assert_eq!(list["arenas"][0]["owner"], "nova", "{list}");
 }

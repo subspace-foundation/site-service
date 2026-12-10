@@ -96,6 +96,9 @@ impl From<LinkError> for ApiError {
                     "not_running" | "bots_off" => StatusCode::CONFLICT,
                     "bad_team" | "no_such_region" => StatusCode::UNPROCESSABLE_ENTITY,
                     "no_such_bot" => StatusCode::NOT_FOUND,
+                    // The co-moderator ops' refusal (zone-link 0.10.0): the player named is not
+                    // one of the arena's co-moderators.
+                    "not_comod" => StatusCode::NOT_FOUND,
                     _ => StatusCode::BAD_GATEWAY,
                 };
                 // The zone's own words, kept short; `zone_error` marks where they came from.
@@ -120,7 +123,7 @@ const DETAIL_MEMBERS: &[&str] = &[
     "settings",
     "by",
     // `limit_reached` says which limit: "per_player", "per_day", "per_minute" or "files", and
-    // since zone-link 0.6.0 "bots", "bots_per_player" or "matches".
+    // since zone-link 0.6.0 "bots", "bots_per_player" or "matches", and since 0.10.0 "comods".
     "limit",
     // A `set_bots` refusal says which of its changes, from 0 (zone-link 0.6.0).
     "index",

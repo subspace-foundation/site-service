@@ -66,10 +66,10 @@ Times are Unix seconds.
 | `GET /api/me/zones` | | `200 {zones: [{zone_id, owner, online, software, ops, scopes, linked_at, seen_at, bindings: [{binding, name, bound_at}]}]}`: zones the account linked or has a player bound in |
 | `DELETE /api/me/zones/{zone_id}` | | `204`; the owner revokes the zone (it hears `revoked` and is refused after) |
 | `DELETE /api/me/bindings/{binding}` | | `204`; the site stops using this binding |
-| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`, or the owner writes `set_arena_settings`, `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content`, or the bot ops `list_bots` and `set_bots` (spec `zone-link` 0.6.0; see [Feature operations](#feature-operations), [Arenas](#arenas), [Owner writes](#owner-writes) and [Bots](#bots)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`, `section`, `key`, `index`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
+| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`, or the owner writes `set_arena_settings`, `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content`, or the bot ops `list_bots` and `set_bots`, or the co-moderator ops `add_arena_comod` and `remove_arena_comod` (spec `zone-link` 0.10.0; see [Feature operations](#feature-operations), [Arenas](#arenas), [Owner writes](#owner-writes), [Bots](#bots) and [Co-moderators](#co-moderators)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`, `section`, `key`, `index`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
 | `GET /api/me/zones/{zone_id}/catalogue[?binding=]` | | `200 {features: [...], blocked, installed_known}`: the Foundation's feature catalogue, each entry marked for this zone (see [Feature operations](#feature-operations)) |
 | `GET /api/arenas[?zone=&q=&after=&limit=]` | | Public, no session. `200 {arenas: [...], next}`: the [arena directory](#the-arena-directory), active owned arenas of every linked zone, most recently changed first. `400 bad_request` for a bad query |
-| `GET /api/zones/{zone_id}/arenas` | | Public, no session. `200 {arenas: [{name, owner, pitch, created}]}`: the linked zone's active owned arenas, by name (see [Arenas](#arenas)); `404 not_found` for a zone that is not linked |
+| `GET /api/zones/{zone_id}/arenas` | | Public, no session. `200 {arenas: [{name, owner, pitch, created, comods}]}`: the linked zone's active owned arenas, each with its co-moderators (player names in lower case, `[]` for none), by name (see [Arenas](#arenas)); `404 not_found` for a zone that is not linked |
 | `POST /api/me/uploads?kind=map\|file\|pack` | the file itself as the body | `201 {name, kind, url, size, sha256, created_at, expires_at}`: kept for an owner write to name by `url` and `sha256` (see [Owner uploads](#owner-uploads)). Needs the site's `Origin` and an arena the account owns. `403 not_an_owner`, `413 too_large`, `422 invalid_file` (not a file of that kind), `429 limit_reached` (`error.detail.limit` `"per_day"`), `409 limit_reached` (`"storage"`), `507 limit_reached` (`"site"`); `404 not_found` when the site takes no uploads |
 | `GET /api/me/uploads` | | `200 {uploads: [...], limits: {map, file, pack, per_day, storage, keep_days}}`, newest first |
 | `DELETE /api/me/uploads/{name}` | | `204`; `404 no_such_upload` if the account has none of that name. A zone that fetched it keeps its copy |
@@ -306,6 +306,34 @@ applies a `set_bots` call's changes all or none.
   `feature_installed`, `feature_settings` and `feature_removed` of 0.5.0, and `bots` with the
   names `added`, `removed` and `set` and the `matches` set), and keeps any other well-formed kind
   with its `what` alone, so a newer zone never costs an arena its record.
+
+## Co-moderators
+
+Since `zone-link` 0.10.0 an arena's owner may name a few other players as its co-moderators, who
+may change the arena's settings, its features' settings and its bots as the owner may. The site
+relays `add_arena_comod` and `remove_arena_comod` (`{name, player}`) like the other arena ops; the
+zone decides who may (the owner, and staff whose global group has `zonelink_arenas`, and for
+`remove_arena_comod` the co-moderator it names, stepping down) and passes on its `forbidden`.
+A co-moderator uses the arena ops the zone allows them with their own binding, as an owner does.
+
+- **From the site's own pages.** Both need the site's `Origin`, and wait 60 seconds.
+- **Limits.** `add_arena_comod` counts with the owner writes, 60 an hour per account and zone, as
+  the zone counts it towards its `WritesPerMinute`. `remove_arena_comod` counts with the staff
+  ops, 60 an hour per account and zone; the zone does not limit it, so a co-moderator can always
+  step down.
+- **Refusals.** `wrong_state` (the arena is not active, or the player is its owner or already a
+  co-moderator), `unknown_player` and `limit_reached` (`"per_minute"`, or `"comods"` at the zone's
+  `CoModsMax`) are `409 zone_error`; `not_comod` (`remove_arena_comod` naming a player who is not
+  one) is `404`.
+- **My zones.** `list_my_arenas` answers, as the zone gives them, with `helping` besides `arenas`:
+  the records of the arenas the player is a co-moderator of, left out when there are none.
+- **The records.** The site keeps each arena's co-moderators with its record: from a record's
+  `comods`, which it takes whole, and from the arena log's `changed` events with `what`
+  `comods`, kept as their summary (`added` or `removed`, a player name in lower case). A
+  `transferred` event clears them, as the zone does, and so does a new request for a declined
+  arena's name. For a zone that does not send records yet, the records in relayed answers,
+  `helping` included, give them instead. The public list of a zone's arenas shows them as
+  `comods`.
 
 ## Owner uploads
 

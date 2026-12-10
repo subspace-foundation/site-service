@@ -6,7 +6,10 @@ side and are not used here. Copy them again when the spec's version changes.
 `arena_frames.json` holds the `parse_frame` cases of `arenas.json` and then of `bots.json` (zone-link
 0.6.0: the `arena_event` frame with `record` and `changed` events, whose `what` is open since 0.6.0,
 and `ready` with `arena_after` and `arena_changes`), each case copied unchanged, from
-subspace-extensions commit a0d76091045fdec19231ed37a5bf845229f727ca (zone-link 0.6.0 on main). The rest of `arenas.json` and `bots.json` is the zone's side (`answer`), and `arenas.json` is over
+subspace-extensions commit a0d76091045fdec19231ed37a5bf845229f727ca (zone-link 0.6.0 on main), and
+then the `parse_frame` cases of `comods.json` (zone-link 0.10.0: a record's `comods`), each copied
+unchanged, from commit 52ed6ca34f6915429f1998c47576d661ed26ceda (zone-link 0.11.0 on main). The rest of
+`arenas.json`, `bots.json` and `comods.json` is the zone's side (`answer`), and `arenas.json` is over
 a megabyte, so it is not copied.
 
 `join.json` is subspace-extensions `conformance/vectors/zone-link/join.json` (zone-link 0.7.0: the

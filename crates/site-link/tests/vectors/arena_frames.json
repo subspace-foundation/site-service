@@ -1,6 +1,6 @@
 {
   "spec": "zone-link",
-  "spec_version": "0.6.0",
+  "spec_version": "0.11.0",
   "description": "Arena ownership and bots: the arena_event frame with record and changed events (what open since 0.6.0), and ready with arena_after and arena_changes. (Only the parse_frame cases, the site side, copied unchanged from arenas.json and bots.json.)",
   "cases": [
     {
@@ -1109,6 +1109,172 @@
           }
         }
       }
+    },
+    {
+      "id": "frame-comods",
+      "description": "A changed event of kind comods with a record listing co-mods parses.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": \"comods\", \"added\": \"gale runner\"}}, \"record\": {\"name\": \"skyhall\", \"owner\": \"nova pilot\", \"state\": \"active\", \"template\": \"default\", \"pitch\": \"Open sky, long lanes.\", \"reason\": null, \"comods\": [\"gale runner\"]}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "arena_event",
+          "event": {
+            "seq": 15,
+            "at": 1765300000,
+            "arena": "skyhall",
+            "kind": "changed",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null,
+            "change": {
+              "what": "comods",
+              "added": "gale runner"
+            }
+          },
+          "record": {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "gale runner"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "frame-comods-16",
+      "description": "Sixteen co-mods are allowed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": \"comods\", \"added\": \"gale runner\"}}, \"record\": {\"name\": \"skyhall\", \"owner\": \"nova pilot\", \"state\": \"active\", \"template\": \"default\", \"pitch\": \"Open sky, long lanes.\", \"reason\": null, \"comods\": [\"pilot 0\", \"pilot 1\", \"pilot 2\", \"pilot 3\", \"pilot 4\", \"pilot 5\", \"pilot 6\", \"pilot 7\", \"pilot 8\", \"pilot 9\", \"pilot 10\", \"pilot 11\", \"pilot 12\", \"pilot 13\", \"pilot 14\", \"pilot 15\"]}}"
+      },
+      "expect": {
+        "ok": {
+          "type": "arena_event",
+          "event": {
+            "seq": 15,
+            "at": 1765300000,
+            "arena": "skyhall",
+            "kind": "changed",
+            "owner": "nova pilot",
+            "by": "nova pilot",
+            "reason": null,
+            "change": {
+              "what": "comods",
+              "added": "gale runner"
+            }
+          },
+          "record": {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "pilot 0",
+              "pilot 1",
+              "pilot 2",
+              "pilot 3",
+              "pilot 4",
+              "pilot 5",
+              "pilot 6",
+              "pilot 7",
+              "pilot 8",
+              "pilot 9",
+              "pilot 10",
+              "pilot 11",
+              "pilot 12",
+              "pilot 13",
+              "pilot 14",
+              "pilot 15"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "frame-comods-17",
+      "description": "Seventeen are malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": \"comods\", \"added\": \"gale runner\"}}, \"record\": {\"name\": \"skyhall\", \"owner\": \"nova pilot\", \"state\": \"active\", \"template\": \"default\", \"pitch\": \"Open sky, long lanes.\", \"reason\": null, \"comods\": [\"pilot 0\", \"pilot 1\", \"pilot 2\", \"pilot 3\", \"pilot 4\", \"pilot 5\", \"pilot 6\", \"pilot 7\", \"pilot 8\", \"pilot 9\", \"pilot 10\", \"pilot 11\", \"pilot 12\", \"pilot 13\", \"pilot 14\", \"pilot 15\", \"pilot 16\"]}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-comods-empty",
+      "description": "An empty list is malformed: a record with none leaves comods out.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": \"comods\", \"added\": \"gale runner\"}}, \"record\": {\"name\": \"skyhall\", \"owner\": \"nova pilot\", \"state\": \"active\", \"template\": \"default\", \"pitch\": \"Open sky, long lanes.\", \"reason\": null, \"comods\": []}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-comods-twice",
+      "description": "A name twice is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": \"comods\", \"added\": \"gale runner\"}}, \"record\": {\"name\": \"skyhall\", \"owner\": \"nova pilot\", \"state\": \"active\", \"template\": \"default\", \"pitch\": \"Open sky, long lanes.\", \"reason\": null, \"comods\": [\"gale runner\", \"gale runner\"]}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-comods-upper",
+      "description": "A name with an upper-case letter is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": \"comods\", \"added\": \"gale runner\"}}, \"record\": {\"name\": \"skyhall\", \"owner\": \"nova pilot\", \"state\": \"active\", \"template\": \"default\", \"pitch\": \"Open sky, long lanes.\", \"reason\": null, \"comods\": [\"Gale Runner\"]}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "frame-comods-not-list",
+      "description": "comods that is not a list is malformed.",
+      "section": "arena_event-z2s",
+      "op": "parse_frame",
+      "input": {
+        "text": "{\"type\": \"arena_event\", \"event\": {\"seq\": 15, \"at\": 1765300000, \"arena\": \"skyhall\", \"kind\": \"changed\", \"owner\": \"nova pilot\", \"by\": \"nova pilot\", \"reason\": null, \"change\": {\"what\": \"comods\", \"added\": \"gale runner\"}}, \"record\": {\"name\": \"skyhall\", \"owner\": \"nova pilot\", \"state\": \"active\", \"template\": \"default\", \"pitch\": \"Open sky, long lanes.\", \"reason\": null, \"comods\": \"gale runner\"}}"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
     }
   ]
 }
