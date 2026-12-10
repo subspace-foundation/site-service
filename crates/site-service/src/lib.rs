@@ -4,6 +4,7 @@
 //! listens on loopback behind a reverse proxy that terminates TLS and serves the static site on
 //! the same origin, so the API needs no CORS and the session cookie can be `__Host-` prefixed.
 
+pub mod admin;
 pub mod config;
 pub mod features;
 mod link;
@@ -45,6 +46,9 @@ struct Inner {
     cookie_secure: bool,
     link: Option<Arc<site_link::Link>>,
     catalogue: Option<Arc<features::Catalogue>>,
+    admins: Arc<admin::Admins>,
+    /// The folder of admin pages (`SITE_ADMIN_PAGES`), if any.
+    admin_pages: Option<std::path::PathBuf>,
 }
 
 impl AppState {
@@ -66,7 +70,33 @@ impl AppState {
             cookie_secure,
             link: None,
             catalogue: None,
+            admins: Arc::new(admin::Admins::none()),
+            admin_pages: None,
         }))
+    }
+
+    /// Uses `admins` for the admin role (`/api/me`'s `admin`, the admin pages). Call before the
+    /// state is shared.
+    pub fn with_admins(self, admins: Arc<admin::Admins>) -> Self {
+        let Ok(mut inner) = Arc::try_unwrap(self.0) else {
+            panic!("AppState::with_admins is called before the state is cloned");
+        };
+        inner.admins = admins;
+        Self(Arc::new(inner))
+    }
+
+    /// Serves the admin pages in `dir` to admins. Call before the state is shared.
+    pub fn with_admin_pages(self, dir: std::path::PathBuf) -> Self {
+        let Ok(mut inner) = Arc::try_unwrap(self.0) else {
+            panic!("AppState::with_admin_pages is called before the state is cloned");
+        };
+        inner.admin_pages = Some(dir);
+        Self(Arc::new(inner))
+    }
+
+    /// The admins (to reload them).
+    pub fn admins(&self) -> Arc<admin::Admins> {
+        self.0.admins.clone()
     }
 
     /// Turns on the zone link (`/link/v1` and the zone routes under `/api/me/`). Call before the
@@ -123,6 +153,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sessions", post(sign_in))
         .route("/api/sessions/current", delete(sign_out))
         .route("/api/me", get(me))
+        .route("/api/admin/pages/{page}", get(admin_page))
         .route("/api/me/names", post(add_name))
         .route("/api/me/names/{name}", delete(release_name))
         .route("/api/me/password", post(change_password))
@@ -591,9 +622,69 @@ async fn sign_out(State(st): State<AppState>, headers: HeaderMap) -> ApiResult<R
     Ok(res)
 }
 
-async fn me(State(st): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Account>> {
+/// `/api/me`: the account, and whether it is an admin.
+#[derive(Serialize)]
+struct Me {
+    #[serde(flatten)]
+    account: Account,
+    admin: bool,
+}
+
+async fn me(State(st): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Me>> {
     let t = require_session(&st, &headers)?;
-    Ok(Json(run(&st, move |a| a.account_for_session(&t)).await?))
+    let account = run(&st, move |a| a.account_for_session(&t)).await?;
+    let admin = st.0.admins.is_admin(&account);
+    Ok(Json(Me { account, admin }))
+}
+
+/// `GET /api/admin/pages/{page}`: an admin page, to a signed-in admin. Anyone else gets the
+/// plain 404 any missing path gets, so the page's existence is not revealed.
+async fn admin_page(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(page): Path<String>,
+) -> Response {
+    let account = match session_token(&st, &headers) {
+        Some(t) => run(&st, move |a| a.account_for_session(&t)).await.ok(),
+        None => None,
+    };
+    // The page comes from the URL, decoded, so it is logged with Debug (quoted, control
+    // characters escaped): a `%0A` in it cannot start a forged log line.
+    let page_log = page.chars().take(64).collect::<String>();
+    let Some(account) = account.as_ref().filter(|a| st.0.admins.is_admin(a)) else {
+        match &account {
+            Some(a) => {
+                tracing::info!(target: "admin", account = a.id, page = ?page_log, "admin page refused: not an admin")
+            }
+            // Anyone can send these, so they stay out of the normal log.
+            None => {
+                tracing::debug!(target: "admin", page = ?page_log, "admin page refused: not signed in")
+            }
+        }
+        return not_found().await.into_response();
+    };
+    let text = match &st.0.admin_pages {
+        Some(dir) => {
+            let (dir, p) = (dir.clone(), page.clone());
+            tokio::task::spawn_blocking(move || admin::page(&dir, &p))
+                .await
+                .ok()
+                .flatten()
+        }
+        None => None,
+    };
+    tracing::info!(target: "admin", account = account.id, page = ?page_log, served = text.is_some(), "admin page");
+    match text {
+        Some(t) => (
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            t,
+        )
+            .into_response(),
+        None => not_found().await.into_response(),
+    }
 }
 
 /// The signed-in account (no rate limit taken).

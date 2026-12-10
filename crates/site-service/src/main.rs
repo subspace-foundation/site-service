@@ -102,9 +102,41 @@ async fn serve() -> Result<(), String> {
         state = state.with_link(Arc::new(link));
         tracing::info!("zone link on at /link/v1");
     }
+    // The admin role: who is an admin comes from the admin file only, read now and on SIGHUP
+    // (below, once the state is complete). Its names are resolved to account ids each time.
+    let admins = Arc::new(match &cfg.admins {
+        Some(p) => site_service::admin::Admins::load(p, state.accounts())?,
+        None => site_service::admin::Admins::none(),
+    });
+    state = state.with_admins(admins.clone());
+    if let Some(dir) = &cfg.admin_pages {
+        state = state.with_admin_pages(dir.clone());
+        tracing::info!("admin pages from {}", dir.display());
+    }
     if let Some(path) = &cfg.features {
         state = state.with_catalogue(Arc::new(site_service::features::Catalogue::new(path)));
         tracing::info!("feature catalogue from {}", path.display());
+    }
+
+    #[cfg(unix)]
+    if cfg.admins.is_some() {
+        let reload = state.clone();
+        let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+            .map_err(|e| format!("listening for SIGHUP: {e}"))?;
+        tokio::spawn(async move {
+            while hup.recv().await.is_some() {
+                let (a, st) = (admins.clone(), reload.clone());
+                match tokio::task::spawn_blocking(move || a.reload(st.accounts())).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => {
+                        tracing::error!(target: "admin", "{e}; the admin list is unchanged")
+                    }
+                    Err(e) => {
+                        tracing::error!(target: "admin", "reloading the admins panicked: {e}")
+                    }
+                }
+            }
+        });
     }
 
     // Hourly housekeeping: unconfirmed accounts, held names, expired links and sessions.

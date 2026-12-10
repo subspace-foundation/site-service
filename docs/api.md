@@ -57,7 +57,7 @@ Times are Unix seconds.
 | `POST /api/accounts/verify/resend` | `{email}` | `202 {"status": "check_email"}`, whether or not the address has an unconfirmed account |
 | `POST /api/sessions` | `{login, password}`; `login` is any pilot name or the email address | `200 {account, expires_at}`, signs in |
 | `DELETE /api/sessions/current` | | `204`, clears the cookie |
-| `GET /api/me` | | `200 account` |
+| `GET /api/me` | | `200 account`, with `admin`: `true` if the account is an admin (see [Admins](#admins)) |
 | `POST /api/me/names` | `{name}` | `200 account` |
 | `DELETE /api/me/names/{name}` | | `200 account` |
 | `POST /api/me/password` | `{current, new}` | `204`; other sessions end |
@@ -106,6 +106,22 @@ Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not 
 account. A reset asked for by pilot name counts against the name, not the account's address:
 a limit on the address that tripped for a name would say which name the address holds. Failed sign-ins are counted per account *and* client address, so a stranger's wrong
 guesses stop only the stranger's address, and nobody can lock a pilot out by failing on purpose.
+
+## Admins
+
+Who is an admin is set only in the service's admin file (`SITE_ADMINS`, see the runbook), read at
+start and on `SIGHUP`. Admin is by account id: a pilot name in the file stands for the account
+that held it when the file was read, never whoever holds it later. Nothing in the API grants, revokes or lists admins. `GET /api/me` says
+whether the signed-in account is one (`"admin": true`).
+
+| Method and path | Body | Answer |
+|---|---|---|
+| `GET /api/admin/pages/{page}` | | `200`, `text/html`: the admin page `page` (1 to 64 of `a`-`z`, `0`-`9`, `-`), to a signed-in admin. To anyone else, signed in or not, and for a page that is not there, the same `404 not_found` as any path that does not exist, so the answer never says whether a page exists |
+
+Each admin page request by a signed-in account is logged under the `admin` target with the
+account id and the page (quoted, control characters escaped); signed-out requests only at
+`debug`. The admin list, with the account id each name resolved to, is logged each time it is
+read.
 
 ## The zone link
 
