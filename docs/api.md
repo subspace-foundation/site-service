@@ -178,13 +178,14 @@ the arena ops as the account's binding, like any op, and keeps the zone's public
 - **From the site's own pages.** `request_arena` and the staff ops need the site's `Origin`, as
   the feature ops that change do. The site waits 60 seconds for them, 10 for the reads.
 - **Limits.** On top of the account's relayed requests, `request_arena` is limited to 3 a day per
-  account over all zones, and the staff ops to 60 an hour per account and zone. The zone's own
+  account over all zones (a name the zone refuses, `name_taken` or `name_refused`, is not counted), and the staff ops to 60 an hour per account and zone. The zone's own
   policy (one arena per player, a few requests a day) is the real limit.
 - **The public log.** Zones send each change as an `arena_event` frame. The site keeps the last
   2000 events of each zone and the state, owner and creation time each implies, for at most 1000
   arenas per zone (active ones kept longest); a malformed event closes the connection, a repeat
-  (same `seq`) changes nothing. A pitch is not in the events: the site takes it from the arena
-  records in relayed answers. The public list and log show only player names (in lower case),
+  (same `seq`) changes nothing, and a different event under a `seq` the site has (the zone's log
+  started again) is not kept and is logged. A pitch is not in the events: the site takes it, with the record's
+  owner and state, from the arena records in relayed answers. The public list and log show only player names (in lower case),
   arena names, kinds, times, pitches and the zone's public reasons, never anything about accounts
   or addresses. Unlinking or revoking a zone removes them. A player asking for an arena should be
   told that their pitch and the decision will be public.

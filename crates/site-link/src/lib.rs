@@ -667,6 +667,28 @@ impl Link {
                 zone_id, seq, at, e.arena, e.kind, e.owner, e.by, e.reason, now
             ],
         )?;
+        if added == 0 {
+            // A seq the site has: a repeat changes nothing, but a different event under it means
+            // the zone's log started again, and the site keeps what it had.
+            let same: Option<bool> = tx
+                .query_row(
+                    "SELECT at = ?3 AND arena = ?4 AND kind = ?5 AND owner = ?6
+                            AND by_name IS ?7 AND reason IS ?8
+                     FROM link_arena_events WHERE zone_id = ?1 AND seq = ?2",
+                    params![zone_id, seq, at, e.arena, e.kind, e.owner, e.by, e.reason],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if same == Some(false) {
+                tracing::warn!(
+                    target: "link",
+                    zone = zone_id,
+                    seq,
+                    "an arena event reuses a seq the site has with another event \
+                     (has the zone's arena log been reset?); it is not kept"
+                );
+            }
+        }
         if added == 1 {
             // The state each kind leaves the record in (spec "States"); `transferred` keeps it.
             let state = match e.kind.as_str() {
@@ -711,9 +733,12 @@ impl Link {
         tx.commit()
     }
 
-    /// Keeps the pitch of each arena record in a relayed arena op's answer (`arena`, or the list
-    /// `arenas`), which events do not carry. A record the site has no event of yet is added with
-    /// the record's state. Records that are not well formed are skipped.
+    /// Keeps each arena record in a relayed arena op's answer (`arena`, or the list `arenas`):
+    /// its pitch, which events do not carry, and its owner and state, which are the zone's state
+    /// after the op. The zone answers before it sends the op's events, so a record can come
+    /// before the event that says the same thing; taking its state here keeps that event from
+    /// undoing the pitch (a request after a decline). Records that are not well formed are
+    /// skipped.
     pub fn note_arena_records(&self, zone_id: &str, answer: &Map<String, Value>) {
         let one = answer.get("arena").into_iter();
         let many = answer
@@ -743,7 +768,12 @@ impl Link {
                 "INSERT INTO link_arenas (zone_id, name, owner, state, pitch, created_at, changed_at)
                  SELECT ?1, ?2, ?3, ?4, ?5, NULL, ?6
                  WHERE EXISTS (SELECT 1 FROM link_zones WHERE zone_id = ?1)
-                 ON CONFLICT (zone_id, name) DO UPDATE SET pitch = excluded.pitch",
+                 ON CONFLICT (zone_id, name) DO UPDATE SET
+                    owner = excluded.owner,
+                    state = excluded.state,
+                    pitch = excluded.pitch,
+                    created_at = CASE WHEN excluded.state = 'requested' THEN NULL
+                                      ELSE link_arenas.created_at END",
                 params![zone_id, name, owner.to_ascii_lowercase(), state, pitch, now],
             );
             if let Err(e) = r {

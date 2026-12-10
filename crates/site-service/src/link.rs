@@ -464,7 +464,16 @@ pub(crate) async fn op(
     let events = STAGED_OPS.contains(&b.op.as_str()) && wants_events(&headers);
     let call = link.send(acct.id, &zone_id, b.binding.as_deref(), &b.op, b.args)?;
     if !events {
-        let ok = link.answer(call).await.map_err(ApiError::from)?;
+        let answer = link.answer(call).await;
+        if b.op == "request_arena"
+            && let Err(LinkError::Zone(z)) = &answer
+            && matches!(z.code.as_str(), "name_taken" | "name_refused")
+        {
+            // A name the zone will not take costs nothing of the zone's policy, so it does not
+            // count against the account's requests for the day.
+            st.0.limits.give_back(Scope::ArenaRequests, &acct_key);
+        }
+        let ok = answer.map_err(ApiError::from)?;
         if arena_op {
             // Events do not carry an arena's pitch; the records in the answer do.
             let (l, z, o) = (link.clone(), zone_id.clone(), ok.clone());

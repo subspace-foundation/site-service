@@ -1181,13 +1181,17 @@ async fn arena_staff_ops_are_the_zone_s_to_allow_and_its_refusals_reach_the_page
 }
 
 #[tokio::test]
-async fn arena_requests_are_limited_per_account() {
+async fn arena_requests_are_limited_per_account_and_a_refused_name_is_not_counted() {
     let s = site("arena-limit", true).await;
     let (mut ws, zone_id) = s.linked_zone().await;
     let ops = format!("/api/me/zones/{zone_id}/ops");
-    let limit = Scope::ArenaRequests.default_limit().burst;
-    for i in 0..limit {
-        let args = json!({"name": format!("arena-{}", ["a", "b", "c", "d", "e"][i as usize]), "pitch": "p"});
+    let limit = Scope::ArenaRequests.default_limit().burst as usize;
+    let names = [
+        "arena-a", "arena-b", "arena-c", "arena-d", "arena-e", "arena-f", "arena-g",
+    ];
+    let mut names = names.iter();
+    let mut ask = async |code: &str| {
+        let args = json!({"name": names.next().expect("a name"), "pitch": "p"});
         let app = s.call(
             Method::POST,
             &ops,
@@ -1198,10 +1202,18 @@ async fn arena_requests_are_limited_per_account() {
             "request_arena",
             args.clone(),
             Err(json!({
-            "code": "name_taken", "message": "That name is taken."})),
+            "code": code, "message": "No.", "limit": "per_day"})),
         );
         let ((status, _), ()) = tokio::join!(app, zone);
         assert_eq!(status, StatusCode::CONFLICT);
+    };
+    // Names the zone will not take cost nothing; other refusals count.
+    for _ in 0..limit {
+        ask("name_taken").await;
+    }
+    ask("name_refused").await;
+    for _ in 0..limit {
+        ask("limit_reached").await;
     }
     let (status, answer) = s
         .call(

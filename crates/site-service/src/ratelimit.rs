@@ -136,6 +136,15 @@ impl RateLimiter {
         self.with_bucket(scope, key, true)
     }
 
+    /// Gives back one action taken from the bucket (one that turned out not to count).
+    pub fn give_back(&self, scope: Scope, key: &str) {
+        let burst = f64::from(self.limit(scope).burst);
+        let mut buckets = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(b) = buckets.get_mut(&(scope, key.to_owned())) {
+            b.tokens = (b.tokens + 1.0).min(burst);
+        }
+    }
+
     /// Whether an action would be allowed now, without taking it.
     pub fn check(&self, scope: Scope, key: &str) -> Result<(), RetryAfter> {
         self.with_bucket(scope, key, false)
