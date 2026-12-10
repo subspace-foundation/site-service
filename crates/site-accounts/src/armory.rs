@@ -1,0 +1,551 @@
+//! The Armory: what an account keeps on the site for itself. Nothing in it is public.
+//!
+//! This version keeps **game modes**: a mode is a `foundation.mode/1` JSON object, the shape the
+//! site's game mode wizard makes when it saves:
+//!
+//! ```json
+//! {
+//!   "format": "foundation.mode/1",
+//!   "name": "Fast duel",
+//!   "made_by": "Nova",
+//!   "feature": { "id": "foundation.duel", "version": "0.2.0" },
+//!   "settings": { "rounds": 3, "sudden_death": true },
+//!   "placed": { "map_sha256": "…64 hex…", "settings": { "arena_box": [10, 10, 40, 40] } }
+//! }
+//! ```
+//!
+//! - `name`: 1 to [`ITEM_NAME_MAX`] characters, no control characters; kept trimmed.
+//! - `made_by`: one of the account's own pilot names (any case; kept as the account spells it).
+//! - `feature`: the feature the mode configures, by the `feature-bundle` spec's id and version
+//!   rules. It need not be in the Hub's catalogue: zones also offer their operator's own modules.
+//! - `settings`: the owner settings that differ from the feature's defaults. Each key is 1 to 64
+//!   printable ASCII characters with no space; each value a string, a number, `true` or `false`,
+//!   or a list of numbers or of lists of numbers (a region, a path). The zone checks every value
+//!   again when the mode is installed, as it does for any owner install.
+//! - `placed` (optional): map-bound settings, with the SHA-256 of the map they were placed on, so
+//!   the wizard can tell whether they fit another arena's map.
+//!
+//! Anything else in the object, or a body over [`MODE_MAX_BYTES`], is refused. An account keeps
+//! at most [`MODES_PER_ACCOUNT`] modes; replacing one is not keeping a new one.
+
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+
+use crate::error::Error;
+use crate::store::ArmoryRow;
+use crate::{Accounts, PilotName, rules, secret};
+
+/// The format a game mode says it is.
+pub const MODE_FORMAT: &str = "foundation.mode/1";
+/// The most a game mode's JSON may be, in bytes.
+pub const MODE_MAX_BYTES: usize = 16 * 1024;
+/// The most game modes one account keeps.
+pub const MODES_PER_ACCOUNT: i64 = 100;
+/// The longest name an Armory item may have, in characters.
+pub const ITEM_NAME_MAX: usize = 48;
+/// The most settings a mode may hold (in `settings` and in `placed` each).
+const SETTINGS_MAX: usize = 200;
+/// The most numbers a list value may hold, all levels together.
+const LIST_MAX: usize = 512;
+
+/// What an Armory item is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A game mode (`foundation.mode/1`).
+    Mode,
+}
+
+impl Kind {
+    /// The kind's name, in the API and the database.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Mode => "mode",
+        }
+    }
+
+    /// The kind with this name.
+    pub fn parse(s: &str) -> Option<Kind> {
+        match s {
+            "mode" => Some(Kind::Mode),
+            _ => None,
+        }
+    }
+}
+
+/// The feature a game mode configures.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FeatureRef {
+    /// The feature id.
+    pub id: String,
+    /// Its version.
+    pub version: String,
+}
+
+/// An Armory item as its owner sees it in a list.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Item {
+    /// Its id.
+    pub id: String,
+    /// `mode`.
+    pub kind: &'static str,
+    /// Its name.
+    pub name: String,
+    /// The pilot name it is credited to.
+    pub made_by: String,
+    /// For a game mode, the feature it configures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature: Option<FeatureRef>,
+    /// Its length in bytes.
+    pub size: i64,
+    /// When it was first kept (Unix seconds).
+    pub created_at: i64,
+    /// When it last changed.
+    pub updated_at: i64,
+}
+
+/// An Armory item with what it holds.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ItemWithBody {
+    /// The item.
+    #[serde(flatten)]
+    pub item: Item,
+    /// For a game mode, its `foundation.mode/1` object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Value>,
+}
+
+/// A game mode that passed [`check_mode`]: the object to keep (with `name` trimmed and `made_by`
+/// as the account spells it) and the parts kept beside it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mode {
+    /// The object, as it is kept.
+    pub value: Value,
+    /// Its name.
+    pub name: String,
+    /// Its credit.
+    pub made_by: String,
+    /// Its feature.
+    pub feature: FeatureRef,
+}
+
+fn bad(why: impl Into<String>) -> Error {
+    Error::InvalidItem(why.into())
+}
+
+/// Checks a game mode's JSON for an account holding `names`.
+pub fn check_mode(bytes: &[u8], names: &[PilotName]) -> Result<Mode, Error> {
+    if bytes.len() > MODE_MAX_BYTES {
+        return Err(bad(format!(
+            "A game mode is at most {} KiB.",
+            MODE_MAX_BYTES / 1024
+        )));
+    }
+    let v: Value = serde_json::from_slice(bytes)
+        .map_err(|_| bad("That is not a game mode file: it is not JSON."))?;
+    let Value::Object(mut o) = v else {
+        return Err(bad("A game mode is a JSON object."));
+    };
+    if let Some(k) = o.keys().find(|k| {
+        !matches!(
+            k.as_str(),
+            "format" | "name" | "made_by" | "feature" | "settings" | "placed"
+        )
+    }) {
+        return Err(bad(format!("A game mode has no member \"{}\".", clip(k))));
+    }
+    if o.get("format").and_then(Value::as_str) != Some(MODE_FORMAT) {
+        return Err(bad(format!(
+            "A game mode says \"format\": \"{MODE_FORMAT}\"."
+        )));
+    }
+
+    let name = item_name(o.get("name").and_then(Value::as_str).unwrap_or(""))?;
+    let made_by = credit(o.get("made_by"), names)?;
+    let feature = feature(o.get("feature"))?;
+    match o.get("settings") {
+        Some(Value::Object(s)) => settings(s, "settings")?,
+        _ => {
+            return Err(bad(
+                "A game mode has \"settings\": an object, empty if none.",
+            ));
+        }
+    }
+    if let Some(p) = o.get("placed") {
+        placed(p)?;
+    }
+
+    o.insert("name".into(), Value::String(name.clone()));
+    o.insert("made_by".into(), Value::String(made_by.clone()));
+    Ok(Mode {
+        value: Value::Object(o),
+        name,
+        made_by,
+        feature,
+    })
+}
+
+/// Checks an item's name and returns it trimmed.
+pub fn item_name(input: &str) -> Result<String, Error> {
+    let n = input.trim();
+    let len = n.chars().count();
+    if len == 0 || len > ITEM_NAME_MAX {
+        return Err(bad(format!("A name is 1 to {ITEM_NAME_MAX} characters.")));
+    }
+    if n.chars().any(char::is_control) {
+        return Err(bad("A name has no control characters."));
+    }
+    Ok(n.to_owned())
+}
+
+fn credit(v: Option<&Value>, names: &[PilotName]) -> Result<String, Error> {
+    let want = v.and_then(Value::as_str).unwrap_or("").trim();
+    names
+        .iter()
+        .find(|n| rules::name_key(&n.name) == rules::name_key(want))
+        .map(|n| n.name.clone())
+        .ok_or_else(|| bad("\"made_by\" is one of your own pilot names."))
+}
+
+/// The `feature-bundle` id rule: 1 to 64 of `a`–`z`, `0`–`9`, `.`, `_`, `-`.
+fn feature_id_ok(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_".contains(&b))
+}
+
+/// `major.minor.patch`, each a number without a leading zero.
+fn version_ok(v: &str) -> bool {
+    let parts: Vec<&str> = v.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.len() <= 9
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && (p.len() == 1 || !p.starts_with('0'))
+        })
+}
+
+fn feature(v: Option<&Value>) -> Result<FeatureRef, Error> {
+    let Some(Value::Object(f)) = v else {
+        return Err(bad(
+            "A game mode names its \"feature\": {\"id\": …, \"version\": …}.",
+        ));
+    };
+    if f.keys().any(|k| k != "id" && k != "version") {
+        return Err(bad("\"feature\" holds only \"id\" and \"version\"."));
+    }
+    let id = f.get("id").and_then(Value::as_str).unwrap_or("");
+    if !feature_id_ok(id) {
+        return Err(bad(
+            "A feature id is 1 to 64 of a-z, 0-9, '.', '_' and '-'.",
+        ));
+    }
+    let version = f.get("version").and_then(Value::as_str).unwrap_or("");
+    if !version_ok(version) {
+        return Err(bad("A feature version is major.minor.patch, like 1.2.0."));
+    }
+    Ok(FeatureRef {
+        id: id.to_owned(),
+        version: version.to_owned(),
+    })
+}
+
+fn key_ok(k: &str) -> bool {
+    (1..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_graphic())
+}
+
+fn settings(s: &Map<String, Value>, what: &str) -> Result<(), Error> {
+    if s.len() > SETTINGS_MAX {
+        return Err(bad(format!(
+            "\"{what}\" holds at most {SETTINGS_MAX} settings."
+        )));
+    }
+    for (k, v) in s {
+        if !key_ok(k) {
+            return Err(bad(format!(
+                "A setting's name is 1 to 64 printable characters with no space; \"{}\" is not.",
+                clip(k)
+            )));
+        }
+        let ok = match v {
+            Value::String(_) | Value::Bool(_) => true,
+            Value::Number(n) => n.as_f64().is_some_and(f64::is_finite),
+            Value::Array(_) => list_ok(v, 0, &mut 0),
+            Value::Null | Value::Object(_) => false,
+        };
+        if !ok {
+            return Err(bad(format!(
+                "The setting \"{}\" is a text, a number, true or false, or a list of numbers.",
+                clip(k)
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A list of numbers, or a list of lists of numbers, with at most [`LIST_MAX`] numbers in all.
+fn list_ok(v: &Value, depth: usize, count: &mut usize) -> bool {
+    match v {
+        Value::Number(n) => {
+            *count += 1;
+            *count <= LIST_MAX && n.as_f64().is_some_and(f64::is_finite)
+        }
+        Value::Array(a) if depth < 2 => a.iter().all(|x| list_ok(x, depth + 1, count)),
+        _ => false,
+    }
+}
+
+fn placed(v: &Value) -> Result<(), Error> {
+    let Value::Object(p) = v else {
+        return Err(bad("\"placed\" is {\"map_sha256\": …, \"settings\": {…}}."));
+    };
+    if p.keys().any(|k| k != "map_sha256" && k != "settings") {
+        return Err(bad(
+            "\"placed\" holds only \"map_sha256\" and \"settings\".",
+        ));
+    }
+    let sha = p.get("map_sha256").and_then(Value::as_str).unwrap_or("");
+    if sha.len() != 64
+        || !sha
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(bad(
+            "\"placed\" names its map by \"map_sha256\": 64 lower-case hex digits.",
+        ));
+    }
+    match p.get("settings") {
+        Some(Value::Object(s)) => settings(s, "placed.settings"),
+        _ => Err(bad("\"placed\" has \"settings\": an object.")),
+    }
+}
+
+/// At most 32 characters of something a request said, for a message.
+fn clip(s: &str) -> String {
+    let mut out: String = s.chars().filter(|c| !c.is_control()).take(32).collect();
+    if s.chars().count() > 32 {
+        out.push('…');
+    }
+    out
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn item(row: &ArmoryRow) -> Item {
+    let feature = row.body.as_deref().and_then(|b| {
+        let v: Value = serde_json::from_str(b).ok()?;
+        let f = v.get("feature")?;
+        Some(FeatureRef {
+            id: f.get("id")?.as_str()?.to_owned(),
+            version: f.get("version")?.as_str()?.to_owned(),
+        })
+    });
+    Item {
+        id: row.id.clone(),
+        kind: Kind::parse(&row.kind).map_or("mode", Kind::name),
+        name: row.name.clone(),
+        made_by: row.made_by.clone(),
+        feature,
+        size: row.size,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    }
+}
+
+fn with_body(row: &ArmoryRow) -> ItemWithBody {
+    ItemWithBody {
+        item: item(row),
+        mode: row
+            .body
+            .as_deref()
+            .and_then(|b| serde_json::from_str(b).ok()),
+    }
+}
+
+fn mode_row(id: String, m: &Mode, now: i64) -> Result<ArmoryRow, Error> {
+    let body = serde_json::to_string(&m.value).map_err(|_| Error::Internal)?;
+    Ok(ArmoryRow {
+        id,
+        kind: Kind::Mode.name().into(),
+        name: m.name.clone(),
+        made_by: m.made_by.clone(),
+        feature_id: Some(m.feature.id.clone()),
+        size: body.len() as i64,
+        sha256: hex(&Sha256::digest(body.as_bytes())),
+        body: Some(body),
+        kept_from: None,
+        created_at: now,
+        updated_at: now,
+    })
+}
+
+impl Accounts {
+    /// The account's Armory items of `kind` (every kind when `None`), last changed first.
+    pub fn armory(&self, account_id: i64, kind: Option<Kind>) -> Result<Vec<Item>, Error> {
+        let mut db = self.db();
+        let tx = db.tx()?;
+        Ok(tx
+            .armory_items(account_id, kind.map(Kind::name))?
+            .iter()
+            .map(item)
+            .collect())
+    }
+
+    /// One of the account's Armory items, with what it holds. [`Error::NoSuchItem`] for an item
+    /// that is not the account's, the same as for one that does not exist.
+    pub fn armory_item(&self, account_id: i64, id: &str) -> Result<ItemWithBody, Error> {
+        let mut db = self.db();
+        let tx = db.tx()?;
+        let row = tx.armory_item(account_id, id)?.ok_or(Error::NoSuchItem)?;
+        Ok(with_body(&row))
+    }
+
+    /// Keeps a new game mode from its JSON.
+    pub fn save_mode(&self, account_id: i64, bytes: &[u8]) -> Result<ItemWithBody, Error> {
+        let id = secret::random_text(16)?;
+        let now = self.clock.now();
+        let mut db = self.db();
+        let tx = db.tx()?;
+        let mode = check_mode(bytes, &tx.names(account_id)?)?;
+        if tx.armory_count(account_id, Kind::Mode.name())? >= MODES_PER_ACCOUNT {
+            return Err(Error::ArmoryFull);
+        }
+        let row = mode_row(id, &mode, now)?;
+        tx.insert_armory_item(account_id, &row)?;
+        tx.commit()?;
+        Ok(with_body(&row))
+    }
+
+    /// Replaces one of the account's game modes with new JSON (a rename is a replace with a new
+    /// `name`). Its id and when it was first kept stay.
+    pub fn replace_mode(
+        &self,
+        account_id: i64,
+        id: &str,
+        bytes: &[u8],
+    ) -> Result<ItemWithBody, Error> {
+        let now = self.clock.now();
+        let mut db = self.db();
+        let tx = db.tx()?;
+        let old = tx.armory_item(account_id, id)?.ok_or(Error::NoSuchItem)?;
+        if old.kind != Kind::Mode.name() {
+            return Err(Error::NoSuchItem);
+        }
+        let mode = check_mode(bytes, &tx.names(account_id)?)?;
+        let row = ArmoryRow {
+            created_at: old.created_at,
+            kept_from: old.kept_from,
+            ..mode_row(old.id, &mode, now)?
+        };
+        if !tx.replace_armory_item(account_id, &row)? {
+            return Err(Error::NoSuchItem);
+        }
+        tx.commit()?;
+        Ok(with_body(&row))
+    }
+
+    /// Removes one of the account's Armory items.
+    pub fn remove_armory_item(&self, account_id: i64, id: &str) -> Result<(), Error> {
+        let mut db = self.db();
+        let tx = db.tx()?;
+        if !tx.delete_armory_item(account_id, id)? {
+            return Err(Error::NoSuchItem);
+        }
+        tx.commit()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names() -> Vec<PilotName> {
+        vec![PilotName {
+            name: "Nova".into(),
+            created_at: 0,
+        }]
+    }
+
+    fn mode(extra: &str) -> String {
+        format!(
+            r#"{{"format":"foundation.mode/1","name":" Fast duel ","made_by":"nova",
+               "feature":{{"id":"foundation.duel","version":"0.2.0"}},
+               "settings":{{"rounds":3,"sudden_death":true,"title":"Duel","box":[1,2,3,4],
+                            "route":[[1,2],[3,4]]}}{extra}}}"#
+        )
+    }
+
+    #[test]
+    fn a_good_mode_is_kept_trimmed_and_credited_as_the_account_spells_it() {
+        let m = check_mode(mode("").as_bytes(), &names()).expect("mode");
+        assert_eq!(m.name, "Fast duel");
+        assert_eq!(m.made_by, "Nova");
+        assert_eq!(m.value["made_by"], "Nova");
+        assert_eq!(m.feature.id, "foundation.duel");
+        let placed = format!(
+            r#","placed":{{"map_sha256":"{}","settings":{{"spawn":[5,5]}}}}"#,
+            "a".repeat(64)
+        );
+        assert!(check_mode(mode(&placed).as_bytes(), &names()).is_ok());
+    }
+
+    #[test]
+    fn bad_modes_are_refused_with_a_reason() {
+        let bad_cases = [
+            "not json".to_owned(),
+            "[1]".to_owned(),
+            mode(r#","extra":1"#),
+            mode("").replace("foundation.mode/1", "foundation.mode/2"),
+            mode("").replace("nova", "Vega"),
+            mode("").replace(" Fast duel ", ""),
+            mode("").replace(" Fast duel ", &"x".repeat(49)),
+            mode("").replace(" Fast duel ", "a\u{7}b"),
+            mode("").replace("foundation.duel", "Foundation.Duel"),
+            mode("").replace("0.2.0", "0.2"),
+            mode("").replace("0.2.0", "01.2.0"),
+            mode("").replace(r#""rounds":3"#, r#""rounds":null"#),
+            mode("").replace(r#""rounds":3"#, r#""rounds":{"a":1}"#),
+            mode("").replace(r#""rounds":3"#, r#""bad key":3"#),
+            mode("").replace(r#""rounds":3"#, r#""rounds":[[[1]]]"#),
+            mode("").replace(r#""rounds":3"#, r#""rounds":["a"]"#),
+            mode(r#","placed":{"map_sha256":"ABC","settings":{}}"#),
+            mode(r#","placed":{"map_sha256":"x","settings":{},"more":1}"#),
+            r#"{"format":"foundation.mode/1","name":"x","made_by":"Nova","feature":{"id":"a","version":"1.0.0"}}"#.to_string(),
+            r#"{"format":"foundation.mode/1","name":"x","made_by":"Nova","feature":{"id":"a","version":"1.0.0","x":1},"settings":{}}"#.to_string(),
+        ];
+        for b in bad_cases {
+            match check_mode(b.as_bytes(), &names()) {
+                Err(Error::InvalidItem(why)) => assert!(!why.is_empty(), "{b}"),
+                other => panic!("{b}: {other:?}"),
+            }
+        }
+        let big = mode("").replace("Duel", &"d".repeat(MODE_MAX_BYTES));
+        assert!(matches!(
+            check_mode(big.as_bytes(), &names()),
+            Err(Error::InvalidItem(_))
+        ));
+        let many: String = (0..=LIST_MAX)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let long_list = mode("").replace("[1,2,3,4]", &format!("[{many}]"));
+        assert!(check_mode(long_list.as_bytes(), &names()).is_err());
+    }
+
+    #[test]
+    fn versions_and_ids_follow_the_bundle_rules() {
+        for v in ["0.0.0", "1.2.3", "10.20.30"] {
+            assert!(version_ok(v), "{v}");
+        }
+        for v in ["1.2", "1.2.3.4", "a.b.c", "1.02.3", "", "1..3"] {
+            assert!(!version_ok(v), "{v}");
+        }
+        assert!(feature_id_ok("example.beacon-run_2"));
+        assert!(!feature_id_ok(&"a".repeat(65)));
+        assert!(!feature_id_ok("Up"));
+        assert!(!feature_id_ok(""));
+    }
+}

@@ -37,6 +37,12 @@ pub enum Error {
     UploadLimit(UploadLimit),
     /// The account has no upload of that name.
     NoSuchUpload,
+    /// An Armory item is not one the site keeps; the text says what is wrong with it.
+    InvalidItem(String),
+    /// The account keeps as many items of this kind as it may.
+    ArmoryFull,
+    /// The account keeps no item with that id.
+    NoSuchItem,
     /// Storage or hashing failed; details are in the log, not here.
     Internal,
 }
@@ -81,6 +87,9 @@ impl Error {
             Error::EmailSet => "email_set",
             Error::UploadLimit(_) => "limit_reached",
             Error::NoSuchUpload => "no_such_upload",
+            Error::InvalidItem(_) => "invalid_item",
+            Error::ArmoryFull => "armory_full",
+            Error::NoSuchItem => "no_such_item",
             Error::Internal => "internal",
         }
     }
@@ -89,7 +98,9 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::InvalidName(why) | Error::InvalidPassword(why) => f.write_str(why),
+            Error::InvalidName(why) | Error::InvalidPassword(why) | Error::InvalidItem(why) => {
+                f.write_str(why)
+            }
             Error::InvalidEmail => f.write_str("That does not look like an email address."),
             Error::NameTaken => f.write_str("That pilot name is taken."),
             Error::NameLimit => write!(
@@ -120,6 +131,13 @@ impl fmt::Display for Error {
                 f.write_str("The site has no room for more uploads just now. Try again later.")
             }
             Error::NoSuchUpload => f.write_str("You have no upload of that name."),
+            Error::ArmoryFull => write!(
+                f,
+                "Your Armory holds {} game modes, as many as an account keeps. Remove one you no \
+                 longer need first.",
+                crate::armory::MODES_PER_ACCOUNT
+            ),
+            Error::NoSuchItem => f.write_str("Your Armory has nothing with that id."),
             Error::Internal => f.write_str("Something went wrong on our side. Try again shortly."),
         }
     }

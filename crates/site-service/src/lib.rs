@@ -5,6 +5,7 @@
 //! the same origin, so the API needs no CORS and the session cookie can be `__Host-` prefixed.
 
 pub mod admin;
+mod armory;
 pub mod config;
 pub mod features;
 mod link;
@@ -199,6 +200,13 @@ pub fn router(state: AppState) -> Router {
                 .get(uploads::list),
         )
         .route("/api/me/uploads/{name}", delete(uploads::remove))
+        .route("/api/me/armory", get(armory::list).post(armory::save))
+        .route(
+            "/api/me/armory/{id}",
+            get(armory::read)
+                .put(armory::replace)
+                .delete(armory::remove),
+        )
         .route("/u/{name}", get(uploads::serve))
         .route("/link/v1", get(link::zone_socket))
         .route("/api/password/forgot", post(forgot))
@@ -272,7 +280,9 @@ impl From<Error> for ApiError {
             Error::UploadLimit(site_accounts::UploadLimit::Site) => {
                 StatusCode::INSUFFICIENT_STORAGE
             }
-            Error::NoSuchUpload => StatusCode::NOT_FOUND,
+            Error::NoSuchUpload | Error::NoSuchItem => StatusCode::NOT_FOUND,
+            Error::InvalidItem(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Error::ArmoryFull => StatusCode::CONFLICT,
             Error::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
         let mut out = Self::new(status, e.code(), e.to_string());

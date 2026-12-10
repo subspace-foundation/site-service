@@ -24,7 +24,8 @@ use crate::error::Error;
 ///   (`link_arenas`), zone-link 0.3.0. The `site-link` crate reads and writes them.
 /// - 6: what an owner write changed (`link_arena_events.change`, zone-link 0.4.0), and the files
 ///   owners upload for their arenas (`uploads`).
-pub const SCHEMA_VERSION: i64 = 9;
+/// - 10: each account's Armory (`armory_items`): the game modes it keeps.
+pub const SCHEMA_VERSION: i64 = 10;
 
 const SCHEMA_1: &str = "
 CREATE TABLE accounts (
@@ -256,6 +257,28 @@ ALTER TABLE link_zones ADD COLUMN play_url TEXT;
 /// lower case, in the order they were added; `NULL` when it has none.
 const SCHEMA_9: &str = "
 ALTER TABLE link_arenas ADD COLUMN comods TEXT;
+";
+
+/// Schema 10: an account's Armory, the things it keeps on the site (`crate::armory`). `kind` is
+/// `mode` (a `foundation.mode/1` game mode, kept in `body`); later kinds keep a file instead.
+/// `kept_from` names the shared item a kept copy came from, once the Foundry exists. The id is
+/// random, so it says nothing about the account or how many items there are.
+const SCHEMA_10: &str = "
+CREATE TABLE armory_items (
+    id         TEXT PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    made_by    TEXT NOT NULL,
+    feature_id TEXT,
+    body       TEXT,
+    size       INTEGER NOT NULL,
+    sha256     TEXT NOT NULL,
+    kept_from  TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX armory_items_account ON armory_items(account_id, kind, updated_at);
 ";
 
 const SCHEMA_4: &str = "
@@ -492,6 +515,12 @@ impl Store {
             tx.execute_batch("PRAGMA user_version = 9")?;
             tx.commit()?;
         }
+        if version < 10 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_10)?;
+            tx.execute_batch("PRAGMA user_version = 10")?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -514,6 +543,52 @@ pub struct Upload {
     pub sha256: String,
     /// When it was uploaded.
     pub created_at: i64,
+}
+
+/// One thing an account keeps in its Armory (schema 10), as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArmoryRow {
+    /// Its random id.
+    pub id: String,
+    /// What it is: `mode`.
+    pub kind: String,
+    /// Its name, as its owner gave it.
+    pub name: String,
+    /// The pilot name it is credited to.
+    pub made_by: String,
+    /// For a game mode, the feature it configures.
+    pub feature_id: Option<String>,
+    /// For a game mode, its `foundation.mode/1` JSON.
+    pub body: Option<String>,
+    /// The body's (or file's) length in bytes.
+    pub size: i64,
+    /// Its SHA-256, in lower-case hex.
+    pub sha256: String,
+    /// The shared item a kept copy came from.
+    pub kept_from: Option<String>,
+    /// When it was first kept.
+    pub created_at: i64,
+    /// When it last changed.
+    pub updated_at: i64,
+}
+
+const ARMORY_COLS: &str = "id, kind, name, made_by, feature_id, body, size, sha256, kept_from, \
+                           created_at, updated_at";
+
+fn armory_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ArmoryRow> {
+    Ok(ArmoryRow {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        name: r.get(2)?,
+        made_by: r.get(3)?,
+        feature_id: r.get(4)?,
+        body: r.get(5)?,
+        size: r.get(6)?,
+        sha256: r.get(7)?,
+        kept_from: r.get(8)?,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
+    })
 }
 
 /// A transaction on the store. Dropped without [`commit`](Tx::commit), it rolls back.
@@ -921,6 +996,99 @@ impl Tx<'_> {
         )? > 0)
     }
 
+    /// The account's Armory items of `kind` (all kinds when `None`), last changed first.
+    pub fn armory_items(
+        &self,
+        account_id: i64,
+        kind: Option<&str>,
+    ) -> Result<Vec<ArmoryRow>, Error> {
+        let mut st = self.0.prepare(&format!(
+            "SELECT {ARMORY_COLS} FROM armory_items
+             WHERE account_id = ?1 AND (?2 IS NULL OR kind = ?2)
+             ORDER BY updated_at DESC, created_at DESC, id"
+        ))?;
+        let rows = st.query_map(params![account_id, kind], armory_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// One of the account's Armory items, or `None` if it has none with that id.
+    pub fn armory_item(&self, account_id: i64, id: &str) -> Result<Option<ArmoryRow>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                &format!(
+                    "SELECT {ARMORY_COLS} FROM armory_items WHERE account_id = ?1 AND id = ?2"
+                ),
+                params![account_id, id],
+                armory_row,
+            )
+            .optional()?)
+    }
+
+    /// How many Armory items of `kind` the account keeps.
+    pub fn armory_count(&self, account_id: i64, kind: &str) -> Result<i64, Error> {
+        Ok(self.0.query_row(
+            "SELECT COUNT(*) FROM armory_items WHERE account_id = ?1 AND kind = ?2",
+            params![account_id, kind],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Keeps a new Armory item for the account.
+    pub fn insert_armory_item(&self, account_id: i64, row: &ArmoryRow) -> Result<(), Error> {
+        self.0.execute(
+            &format!(
+                "INSERT INTO armory_items (account_id, {ARMORY_COLS})
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+            ),
+            params![
+                account_id,
+                row.id,
+                row.kind,
+                row.name,
+                row.made_by,
+                row.feature_id,
+                row.body,
+                row.size,
+                row.sha256,
+                row.kept_from,
+                row.created_at,
+                row.updated_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Replaces what one of the account's Armory items holds (its id, kind, origin and creation
+    /// time stay). False if the account has no item with that id.
+    pub fn replace_armory_item(&self, account_id: i64, row: &ArmoryRow) -> Result<bool, Error> {
+        Ok(self.0.execute(
+            "UPDATE armory_items
+             SET name = ?3, made_by = ?4, feature_id = ?5, body = ?6, size = ?7, sha256 = ?8,
+                 updated_at = ?9
+             WHERE account_id = ?1 AND id = ?2",
+            params![
+                account_id,
+                row.id,
+                row.name,
+                row.made_by,
+                row.feature_id,
+                row.body,
+                row.size,
+                row.sha256,
+                row.updated_at
+            ],
+        )? > 0)
+    }
+
+    /// Removes one of the account's Armory items. False if it has none with that id.
+    pub fn delete_armory_item(&self, account_id: i64, id: &str) -> Result<bool, Error> {
+        Ok(self.0.execute(
+            "DELETE FROM armory_items WHERE account_id = ?1 AND id = ?2",
+            params![account_id, id],
+        )? > 0)
+    }
+
     /// Forgets the upload log before `before`.
     pub fn prune_upload_log(&self, before: i64) -> Result<(), Error> {
         self.0.execute(
@@ -1015,6 +1183,51 @@ mod tests {
     }
 
     #[test]
+    fn schema_10_keeps_accounts_and_adds_the_armory() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v9-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v9.db");
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).expect("new"));
+        {
+            // Back to a schema 9 database with an account.
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(
+                "DROP TABLE armory_items;
+                 PRAGMA user_version = 9;
+                 INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
+                 VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);",
+            )
+            .expect("v9 rows");
+        }
+        let mut s = Store::open(&path).expect("migrate");
+        let version: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("version");
+        assert_eq!(version, 10);
+        let tx = s.tx().expect("tx");
+        assert!(tx.armory_items(1, None).expect("armory").is_empty());
+        let row = ArmoryRow {
+            id: "x".into(),
+            kind: "mode".into(),
+            name: "Fast duel".into(),
+            made_by: "Nova".into(),
+            feature_id: Some("foundation.duel".into()),
+            body: Some("{}".into()),
+            size: 2,
+            sha256: "00".into(),
+            kept_from: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        tx.insert_armory_item(1, &row).expect("insert");
+        assert_eq!(tx.armory_item(1, "x").expect("read"), Some(row));
+        tx.commit().expect("commit");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn schema_9_keeps_arenas_and_adds_their_comods() {
         let dir = std::env::temp_dir().join(format!("site-accounts-v8-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
@@ -1026,6 +1239,7 @@ mod tests {
             let c = Connection::open(&path).expect("open");
             c.execute_batch(
                 "ALTER TABLE link_arenas DROP COLUMN comods;
+                 DROP TABLE armory_items;
                  PRAGMA user_version = 8;
                  INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
                  VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
@@ -1061,6 +1275,7 @@ mod tests {
             c.execute_batch(
                 "ALTER TABLE link_arenas DROP COLUMN comods;
                  ALTER TABLE link_zones DROP COLUMN play_url;
+                 DROP TABLE armory_items;
                  PRAGMA user_version = 7;
                  INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
                  VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
@@ -1096,6 +1311,7 @@ mod tests {
                  ALTER TABLE link_arenas DROP COLUMN comods;
                  ALTER TABLE link_zones DROP COLUMN play_url;
                  ALTER TABLE link_zones DROP COLUMN zone_name;
+                 DROP TABLE armory_items;
                  PRAGMA user_version = 6;
                  INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
                  VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
@@ -1152,6 +1368,7 @@ mod tests {
                  DROP TABLE uploads;
                  DROP TABLE upload_log;
                  ALTER TABLE link_arena_events DROP COLUMN change;
+                 DROP TABLE armory_items;
                  PRAGMA user_version = 5;
                  INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
                  VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
