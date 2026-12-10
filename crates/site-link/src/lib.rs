@@ -82,7 +82,9 @@ pub const FEATURE_OPS: &[&str] = &[
 /// `zonelink_arenas` (and `revive_arena` to an archived arena's owner). Since 0.4.0 the owner
 /// writes and `arena_content`, and since 0.6.0 the [`BOT_OPS`], which the zone allows an arena's
 /// owner in their own open arena and staff in any. Since 0.10.0 the [`COMOD_OPS`], which the
-/// zone allows the owner and staff, and a co-moderator removing themselves.
+/// zone allows the owner and staff, and a co-moderator removing themselves. And the
+/// [`OWNER_FEATURE_OPS`] of 0.5.0, which the zone allows an arena's owner (and since 0.10.0 its
+/// co-moderators `set_arena_feature_settings`) for the features its operator lists.
 pub const ARENA_OPS: &[&str] = &[
     "request_arena",
     "arena_status",
@@ -104,6 +106,17 @@ pub const ARENA_OPS: &[&str] = &[
     "set_bots",
     "add_arena_comod",
     "remove_arena_comod",
+    "install_arena_feature",
+    "set_arena_feature_settings",
+    "remove_arena_feature",
+];
+/// The owner feature ops of zone-link 0.5.0: a game mode or other feature added to, configured in
+/// or taken out of one owned arena. `install_arena_feature` fetches a bundle, so the site fills it
+/// in from its catalogue as for `install_feature`, and follows its stages.
+pub const OWNER_FEATURE_OPS: &[&str] = &[
+    "install_arena_feature",
+    "set_arena_feature_settings",
+    "remove_arena_feature",
 ];
 /// The bot ops of zone-link 0.6.0: an arena's headless bots, read and changed.
 pub const BOT_OPS: &[&str] = &["list_bots", "set_bots"];
@@ -113,7 +126,8 @@ pub const COMOD_OPS: &[&str] = &["add_arena_comod", "remove_arena_comod"];
 /// The owner writes of zone-link 0.4.0: an arena's owner (or staff) changing the arena itself.
 /// Since 0.6.0 `set_bots` too, and since 0.10.0 `add_arena_comod`, which the zone counts towards
 /// the same `WritesPerMinute`, so the site relays them under the same rules. (`remove_arena_comod`
-/// is not counted there, so that a co-moderator can always step down.)
+/// is not counted there, so that a co-moderator can always step down.) The [`OWNER_FEATURE_OPS`]
+/// count there too (zone-link 0.5.0).
 pub const OWNER_WRITES: &[&str] = &[
     "set_arena_settings",
     "set_arena_map",
@@ -122,6 +136,9 @@ pub const OWNER_WRITES: &[&str] = &[
     "set_arena_pack",
     "set_bots",
     "add_arena_comod",
+    "install_arena_feature",
+    "set_arena_feature_settings",
+    "remove_arena_feature",
 ];
 /// The arena ops that change a zone's records or an owned arena: `request_arena`, the staff ops
 /// and the owner writes.
@@ -173,7 +190,9 @@ pub fn changes_features(op: &str, args: &Map<String, Value>) -> bool {
 /// How long the site waits for `op`.
 pub fn timeout_for(op: &str) -> Duration {
     match op {
-        "check_feature" | "install_feature" | "update_feature" => FETCHING_TIMEOUT,
+        "check_feature" | "install_feature" | "update_feature" | "install_arena_feature" => {
+            FETCHING_TIMEOUT
+        }
         "configure_feature" | "remove_feature" => CHANGE_TIMEOUT,
         "set_arena_map" | "add_arena_file" | "set_arena_pack" => OWNER_FETCH_TIMEOUT,
         // The zone carries out arena changes one at a time, so one may wait its turn.
