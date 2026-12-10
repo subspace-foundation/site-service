@@ -19,6 +19,9 @@
 //!   held for [`NAME_HOLD_DAYS`] days, during which only its old account may take it back, so
 //!   nobody can pick it up at once and pass as its old holder.
 //!
+//! - **Armory**: the game modes an account keeps for itself on the site ([`armory`]). Nothing in
+//!   it is public.
+//!
 //! Nothing here says whether an email address has an account: sign-up, "resend the link" and
 //! "forgot password" answer the same way either way, and send the address's owner an email
 //! instead. Pilot names are public, so "that name is taken" is said plainly.
@@ -31,6 +34,7 @@
 //! address would answer more slowly than an unknown one. In production it is a [`QueuedMailer`]
 //! in front of the real one.
 
+pub mod armory;
 pub mod error;
 pub mod guest_names;
 pub mod mail;

@@ -60,6 +60,8 @@ pub enum Scope {
     OwnerWrites,
     /// Files uploaded by one account (besides its daily and storage limits).
     Uploads,
+    /// Armory changes (save, replace, remove) by one signed-in account.
+    Armory,
 }
 
 /// A limit: `burst` actions at once, refilled evenly over `per_secs`.
@@ -92,6 +94,7 @@ impl Scope {
             Scope::PublicArenas => l(60, 60),
             Scope::OwnerWrites => l(60, 3600),
             Scope::Uploads => l(10, 600),
+            Scope::Armory => l(60, 3600),
         }
     }
 }

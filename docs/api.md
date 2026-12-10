@@ -73,6 +73,11 @@ Times are Unix seconds.
 | `POST /api/me/uploads?kind=map\|file\|pack` | the file itself as the body | `201 {name, kind, url, size, sha256, created_at, expires_at}`: kept for an owner write to name by `url` and `sha256` (see [Owner uploads](#owner-uploads)). Needs the site's `Origin` and an arena the account owns. `403 not_an_owner`, `413 too_large`, `422 invalid_file` (not a file of that kind), `429 limit_reached` (`error.detail.limit` `"per_day"`), `409 limit_reached` (`"storage"`), `507 limit_reached` (`"site"`); `404 not_found` when the site takes no uploads |
 | `GET /api/me/uploads` | | `200 {uploads: [...], limits: {map, file, pack, per_day, storage, keep_days}}`, newest first |
 | `DELETE /api/me/uploads/{name}` | | `204`; `404 no_such_upload` if the account has none of that name. A zone that fetched it keeps its copy |
+| `GET /api/me/armory[?kind=mode]` | | `200 {items: [{id, kind, name, made_by, feature, size, created_at, updated_at}], limits: {modes, mode_bytes, name_chars, format}}`: the account's [Armory](#armory), last changed first, without bodies. `400 bad_request` for another `kind` |
+| `POST /api/me/armory` | a `foundation.mode/1` game mode | `201` the item with its `mode`. `422 invalid_item` (the message says what is wrong), `409 armory_full`, `413 too_large` |
+| `GET /api/me/armory/{id}` | | `200` the item with its `mode`; `404 no_such_item` for an item that is not the account's, as for one that does not exist |
+| `PUT /api/me/armory/{id}` | a `foundation.mode/1` game mode | `200` the item: it now holds this mode (a rename is a replace with a new `name`); its `id` and `created_at` stay. Errors as for `POST`, and `404 no_such_item` |
+| `DELETE /api/me/armory/{id}` | | `204`; `404 no_such_item` |
 | `GET /u/{name}` | | Public. An upload, only ever as a download (see [Owner uploads](#owner-uploads)); `404` for any other name |
 | `GET /api/zones/{zone_id}/arena-log[?after=&arena=]` | | Public, no session. `200 {events: [{seq, at, arena, kind, owner, by, reason, change?}]}`: the linked zone's arena log as the site has it, events with `seq` above `after` (default 0), of `arena` only if given, oldest first, at most 200. `400 bad_request` for an unknown query member or a name that is not an arena name |
 | `POST /api/me/game-pass` | `{name}`, a pilot name the account holds | `200 {name, pass, expires_at}`: a 22-character single-use password for that name, valid 60 seconds, for logging in to a zone on the central biller |
@@ -114,6 +119,7 @@ Token buckets, per client address (IPv6: per /64) and per target:
 | Arena staff ops relayed | account and zone | 60 an hour |
 | Owner writes relayed | account and zone | 60 an hour |
 | Uploads | account | 10 per 10 minutes (and 30 a day, 40 MiB kept) |
+| Armory changes (save, replace, remove) | account | 60 an hour (reads are not limited) |
 | Public arena directory, list and log reads | client address | 60 a minute, shared |
 
 Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not count against the
@@ -461,3 +467,35 @@ required; `module`, `requires` and `uses.scope` (default both scopes) are as in 
 the page as it is. An entry that breaks these rules, or repeats an `id` and `version`, is left
 out and logged. The file is read again when it changes; one that cannot be read keeps the last
 good list.
+
+## Armory
+
+An account's Armory holds what it keeps on the site for itself. Nothing in it is public, and an
+item that is not the caller's answers `404 no_such_item`, as one that does not exist. This
+version keeps **game modes**, as the game mode wizard saves them:
+
+```json
+{
+  "format": "foundation.mode/1",
+  "name": "Fast duel",
+  "made_by": "Nova",
+  "feature": {"id": "foundation.duel", "version": "0.2.0"},
+  "settings": {"rounds": 3, "sudden_death": true},
+  "placed": {"map_sha256": "<64 hex digits>", "settings": {"arena_box": [10, 10, 40, 40]}}
+}
+```
+
+| Member | Rule |
+|---|---|
+| `format` | `"foundation.mode/1"`. |
+| `name` | 1 to 48 characters, no control characters; kept trimmed. |
+| `made_by` | One of the account's own pilot names, in any case; kept as the account spells it. |
+| `feature` | `{id, version}`: the feature the mode configures, by the `feature-bundle` id (1 to 64 of `a`-`z`, `0`-`9`, `.`, `_`, `-`) and version (`major.minor.patch`) rules. It need not be in the Hub's catalogue: zones also offer their operator's own modules. |
+| `settings` | The owner settings that differ from the feature's defaults, at most 200. A key is 1 to 64 printable characters with no space; a value is a string, a number, `true` or `false`, or a list of numbers or of lists of numbers (a region, a path), at most 512 numbers. |
+| `placed` | Optional. Map-bound settings (`settings`, as above) and the SHA-256 of the map they were placed on (`map_sha256`, lower-case hex), so a page can tell whether they fit another arena's map. |
+
+Nothing else may be in the object, and it is at most 16 KiB. The site checks the shape only: the
+zone checks every setting again when the mode is installed, as for any owner install. An
+account keeps at most 100 modes; replacing one does not count as keeping another. Item ids are
+16 random base64url characters and say nothing about the account. Removing an account removes
+its Armory.
