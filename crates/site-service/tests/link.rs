@@ -30,6 +30,8 @@ struct Site {
     app: Router,
     addr: SocketAddr,
     session: String,
+    /// A second account's session, with no zone of its own.
+    other: String,
 }
 
 impl Drop for Site {
@@ -59,6 +61,10 @@ async fn site_with(tag: &str, with_link: bool, features: Option<(Value, u32)>) -
         .last_token("nova@example.org", mail::CONFIRM_PATH)
         .expect("link");
     let session = accounts.verify_email(&t).expect("verify").token;
+    let other = accounts
+        .sign_up_without_email("Vega", "battery staple")
+        .expect("sign up")
+        .token;
     let mut limits = RateLimiter::new(clock.clone());
     if let Some((_, n)) = &features {
         limits = limits.with_limit(
@@ -97,16 +103,27 @@ async fn site_with(tag: &str, with_link: bool, features: Option<(Value, u32)>) -
         app,
         addr,
         session,
+        other,
     }
 }
 
 impl Site {
     async fn call(&self, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        self.call_as(&self.session, method, path, body).await
+    }
+
+    async fn call_as(
+        &self,
+        session: &str,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let mut b = Request::builder()
             .method(method)
             .uri(path)
             .header(header::ORIGIN, ORIGIN)
-            .header(header::COOKIE, format!("{COOKIE}={}", self.session));
+            .header(header::COOKIE, format!("{COOKIE}={session}"));
         let mut req = match body {
             Some(v) => {
                 b = b.header(header::CONTENT_TYPE, "application/json");
@@ -605,7 +622,17 @@ async fn an_install_is_filled_in_from_the_catalogue_and_its_stages_arrive_as_eve
             ),
             "the site filled in the bundle from its list"
         );
-        for stage in proto::STAGES {
+        // Repeated and backward stages are dropped: each reaches the page once, in order.
+        for stage in [
+            "fetching",
+            "fetching",
+            "checking",
+            "fetching",
+            "installing",
+            "checking",
+            "starting",
+            "starting",
+        ] {
             send(
                 &mut ws,
                 Frame::Progress {
@@ -725,6 +752,102 @@ async fn an_install_is_filled_in_from_the_catalogue_and_its_stages_arrive_as_eve
         answer["error"]["detail"]["by"],
         json!(["example.round-mode"])
     );
+
+    // Only the spec's members pass, and a detail too large is dropped, saying so.
+    for (extra, huge) in [(true, false), (false, true)] {
+        let app = s.call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "remove_feature", "args": {"id": "example.shop"}})),
+        );
+        let zone = async {
+            let Frame::Req { id, .. } = next_frame(&mut ws).await else {
+                panic!("req");
+            };
+            let mut e = proto::ErrorObj::new("in_use", "Another feature needs it.");
+            e.detail.insert("stage".into(), Value::Null);
+            if extra {
+                e.detail
+                    .insert("padding".into(), json!("x".repeat(100_000)));
+            }
+            if huge {
+                let by: Vec<String> = (0..64)
+                    .map(|n| format!("example.{n}-{}", "y".repeat(200)))
+                    .collect();
+                e.detail.insert("by".into(), json!(by));
+            }
+            send(
+                &mut ws,
+                Frame::Res {
+                    id,
+                    ok: None,
+                    error: Some(e),
+                },
+            )
+            .await;
+        };
+        let ((status, answer), ()) = tokio::join!(app, zone);
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        let d = &answer["error"]["detail"];
+        if extra {
+            assert_eq!(d, &json!({"stage": null}), "only the spec's members");
+        } else {
+            assert_eq!(d, &json!({"omitted": true}), "over the cap");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_feature_op_needs_the_account_s_own_zone_binding_and_the_site_s_origin() {
+    let s = site_with("feature-auth", true, Some((catalogue(), 20))).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    let install = json!({"op": "install_feature", "args": {
+        "id": "example.round-mode", "version": "0.2.0", "scope": "zone"}});
+
+    // Another account cannot reach a zone it has nothing in.
+    let (status, answer) = s
+        .call_as(&s.other, Method::POST, &ops, Some(install.clone()))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+    assert_eq!(answer["error"]["code"], "not_found");
+
+    // That account binds a player there; the owner cannot act as that binding.
+    let (_, code) = s
+        .call_as(
+            &s.other,
+            Method::POST,
+            "/api/me/link-codes",
+            Some(json!({"kind": "bind"})),
+        )
+        .await;
+    send(
+        &mut ws,
+        Frame::Bind {
+            reference: "b1".into(),
+            code: proto::normalize_code(code["code"].as_str().expect("code")).expect("code"),
+            name: "Vega".into(),
+        },
+    )
+    .await;
+    let Frame::Bound { binding, .. } = next_frame(&mut ws).await else {
+        panic!("bound");
+    };
+    let mut as_theirs = install.clone();
+    as_theirs["binding"] = json!(binding);
+    let (status, answer) = s.call(Method::POST, &ops, Some(as_theirs)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["error"]["code"], "no_binding");
+
+    // A change from another site is refused before it reaches the zone.
+    let (status, _, body) = s
+        .post_raw(&ops, install, &[("origin", "https://elsewhere.example")])
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("bad_origin"), "{body}");
+    let quiet =
+        tokio::time::timeout(std::time::Duration::from_millis(200), next_frame(&mut ws)).await;
+    assert!(quiet.is_err(), "nothing was relayed");
 }
 
 #[tokio::test]
@@ -794,7 +917,7 @@ async fn the_catalogue_is_marked_for_what_the_zone_can_run() {
     let (mut ws, zone_id) = s.linked_zone().await;
     let path = format!("/api/me/zones/{zone_id}/catalogue");
 
-    for reports in [true, false] {
+    for (reports, sees) in [(true, true), (false, true), (true, false)] {
         let app = s.call(Method::GET, &path, None);
         let zone = async {
             let Frame::Req { id, op, .. } = next_frame(&mut ws).await else {
@@ -821,27 +944,49 @@ async fn the_catalogue_is_marked_for_what_the_zone_can_run() {
                 panic!("req");
             };
             assert_eq!(op, "list_features");
-            let list = json!({"blocked": false, "features": [
-                {"id": "example.round-mode", "version": "0.1.0"}]});
-            send(
-                &mut ws,
-                Frame::Res {
-                    id,
-                    ok: ok(list),
-                    error: None,
-                },
-            )
-            .await;
+            if sees {
+                let list = json!({"blocked": false, "features": [
+                    {"id": "example.round-mode", "version": "0.1.0"}]});
+                send(
+                    &mut ws,
+                    Frame::Res {
+                        id,
+                        ok: ok(list),
+                        error: None,
+                    },
+                )
+                .await;
+            } else {
+                let e = proto::ErrorObj::new("forbidden", "No feature rights here.");
+                send(
+                    &mut ws,
+                    Frame::Res {
+                        id,
+                        ok: None,
+                        error: Some(e),
+                    },
+                )
+                .await;
+            }
         };
         let ((status, body), ()) = tokio::join!(app, zone);
         assert_eq!(status, StatusCode::OK, "{body}");
         let f = &body["features"];
         assert_eq!(f[0]["id"], "example.round-mode");
-        assert_eq!(f[0]["installed"], "0.1.0");
         assert_eq!(
             f[0]["name"], "Round mode",
             "the list's own members are kept"
         );
+        if !sees {
+            // The catalogue still comes, with what is installed unknown.
+            assert_eq!(body["installed_known"], false, "{body}");
+            assert_eq!(body["blocked"], Value::Null);
+            assert_eq!(f[0]["installed"], Value::Null);
+            assert_eq!(f[0]["runnable"], Value::Null);
+            continue;
+        }
+        assert_eq!(body["installed_known"], true);
+        assert_eq!(f[0]["installed"], "0.1.0");
         if reports {
             assert_eq!(f[0]["runnable"], true, "{body}");
             assert_eq!(f[1]["runnable"], false, "{body}");

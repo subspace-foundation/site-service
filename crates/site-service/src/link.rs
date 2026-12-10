@@ -89,12 +89,63 @@ impl From<LinkError> for ApiError {
                 let message: String = z.message.chars().take(300).collect();
                 let mut e = ApiError::new(status, "zone_error", message);
                 e.zone_code = Some(z.code);
-                e.zone_detail = Some(z.detail);
+                e.zone_detail = Some(bounded_detail(z.detail));
                 return e;
             }
         };
         ApiError::new(status, code, message)
     }
+}
+
+/// The members of a feature op's error the site passes on (spec "Errors of the feature ops").
+const DETAIL_MEMBERS: &[&str] = &[
+    "stage",
+    "rolled_back",
+    "arena",
+    "check",
+    "unmet",
+    "settings",
+    "by",
+];
+/// The most of a zone's error detail the site passes on, serialized.
+pub(crate) const DETAIL_MAX: usize = 4096;
+
+/// A value from a zone cut to size: text to 300 characters, lists to 64 items, objects to 16
+/// members, three levels deep.
+fn clamp(v: Value, depth: u8) -> Value {
+    match v {
+        Value::String(s) if s.chars().count() > 300 => Value::String(s.chars().take(300).collect()),
+        Value::Array(a) if depth > 0 => Value::Array(
+            a.into_iter()
+                .take(64)
+                .map(|x| clamp(x, depth - 1))
+                .collect(),
+        ),
+        Value::Object(o) if depth > 0 => Value::Object(
+            o.into_iter()
+                .take(16)
+                .map(|(k, x)| (k.chars().take(64).collect(), clamp(x, depth - 1)))
+                .collect(),
+        ),
+        Value::Array(_) | Value::Object(_) => Value::Null,
+        v => v,
+    }
+}
+
+/// The spec's members of a zone's error, each cut to size, and nothing else. Over
+/// [`DETAIL_MAX`] in all, they are dropped and `omitted` says so.
+fn bounded_detail(detail: Map<String, Value>) -> Map<String, Value> {
+    let kept: Map<String, Value> = detail
+        .into_iter()
+        .filter(|(k, _)| DETAIL_MEMBERS.contains(&k.as_str()))
+        .map(|(k, v)| (k, clamp(v, 3)))
+        .collect();
+    if serde_json::to_string(&kept).map_or(usize::MAX, |s| s.len()) > DETAIL_MAX {
+        let mut m = Map::new();
+        m.insert("omitted".into(), json!(true));
+        return m;
+    }
+    kept
 }
 
 // --- the WebSocket ----------------------------------------------------------------------------
@@ -395,12 +446,14 @@ pub(crate) async fn op(
     }
     // The zone has the request; its stages and answer go to the page as they come. The op goes
     // on if the page goes away: the zone decides, and the result is in list_features.
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
+    // At most one event per stage and the last, so the channel never fills; a page that reads
+    // slowly loses nothing.
+    let (tx, rx) = tokio::sync::mpsc::channel::<Event>(proto::STAGES.len() + 1);
     tokio::spawn(async move {
         let progress = tx.clone();
         let res = link
             .answer_with_progress(call, move |stage| {
-                let _ = progress.send(
+                let _ = progress.try_send(
                     Event::default()
                         .event("progress")
                         .data(json!({ "stage": stage }).to_string()),
@@ -415,7 +468,7 @@ pub(crate) async fn op(
                 .event("failed")
                 .data(json!({ "error": ApiError::from(e).body() }).to_string()),
         };
-        let _ = tx.send(last);
+        let _ = tx.send(last).await;
         // `tx` drops here, and the stream ends after the last event.
     });
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
@@ -476,21 +529,34 @@ pub(crate) async fn catalogue_for_zone(
         .get("scopes")
         .and_then(Value::as_array)
         .is_some_and(|s| s.iter().any(|x| x == "features"));
-    let (installed, blocked) = if has_features {
-        let l = link
+    // A binding may read zone_info and still not see the zone's features (no feature rights
+    // there): the catalogue is then given with what is installed unknown.
+    let (installed, blocked, known) = if has_features {
+        match link
             .request(acct.id, &zone_id, binding, "list_features", Map::new())
-            .await?;
-        (
-            l.get("features")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
-            l.get("blocked").and_then(Value::as_bool).unwrap_or(false),
-        )
+            .await
+        {
+            Ok(l) => (
+                l.get("features")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+                l.get("blocked").and_then(Value::as_bool),
+                true,
+            ),
+            Err(LinkError::Zone(z)) if matches!(z.code.as_str(), "forbidden" | "scope_denied") => {
+                (Vec::new(), None, false)
+            }
+            Err(e) => return Err(e.into()),
+        }
     } else {
-        (Vec::new(), false)
+        (Vec::new(), Some(false), true)
     };
-    let facts = zone_facts(&info, &installed);
+    let facts = if known {
+        zone_facts(&info, &installed)
+    } else {
+        None
+    };
     let entries = cat.entries();
     let list: Vec<Value> = entries
         .iter()
@@ -501,7 +567,12 @@ pub(crate) async fn catalogue_for_zone(
                 .find(|f| f.get("id").and_then(Value::as_str) == Some(e.id.as_str()))
                 .and_then(|f| f.get("version").cloned());
             v["installed"] = have.unwrap_or(Value::Null);
-            let (runnable, why): (Value, Value) = if !has_features {
+            let (runnable, why): (Value, Value) = if !known {
+                (
+                    Value::Null,
+                    json!("Your player in this zone cannot see which features it has."),
+                )
+            } else if !has_features {
                 (
                     json!(false),
                     json!("The zone does not take feature operations from the site."),
@@ -540,7 +611,9 @@ pub(crate) async fn catalogue_for_zone(
             v
         })
         .collect();
-    Ok(Json(json!({ "features": list, "blocked": blocked })))
+    Ok(Json(
+        json!({ "features": list, "blocked": blocked, "installed_known": known }),
+    ))
 }
 
 /// Runs a link call (SQLite) on a blocking thread.

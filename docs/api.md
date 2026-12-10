@@ -66,8 +66,8 @@ Times are Unix seconds.
 | `GET /api/me/zones` | | `200 {zones: [{zone_id, owner, online, software, ops, scopes, linked_at, seen_at, bindings: [{binding, name, bound_at}]}]}`: zones the account linked or has a player bound in |
 | `DELETE /api/me/zones/{zone_id}` | | `204`; the owner revokes the zone (it hears `revoked` and is refused after) |
 | `DELETE /api/me/bindings/{binding}` | | `204`; the site stops using this binding |
-| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log` (spec `zone-link` 0.2.1; see [Feature operations](#feature-operations)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the error's other members (`stage`, `rolled_back`, `unmet`, ...) in `error.detail`; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
-| `GET /api/me/zones/{zone_id}/catalogue[?binding=]` | | `200 {features: [...], blocked}`: the Foundation's feature catalogue, each entry marked for this zone (see [Feature operations](#feature-operations)) |
+| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log` (spec `zone-link` 0.2.1; see [Feature operations](#feature-operations)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
+| `GET /api/me/zones/{zone_id}/catalogue[?binding=]` | | `200 {features: [...], blocked, installed_known}`: the Foundation's feature catalogue, each entry marked for this zone (see [Feature operations](#feature-operations)) |
 | `POST /api/me/game-pass` | `{name}`, a pilot name the account holds | `200 {name, pass, expires_at}`: a 22-character single-use password for that name, valid 60 seconds, for logging in to a zone on the central biller |
 | `POST /api/password/forgot` | `{login}`: a pilot name, or an email address if it holds an `@` (older pages may send `{email}`; never both) | `202 {"status": "check_email"}`, whether or not an account holds the name or address. The link goes to the account's own address. A name is only checked for length (3 to 19 characters, `invalid_name`) |
 | `POST /api/password/reset` | `{token, password}` | `200 {account, expires_at}`; every other session ends, signs in |
@@ -157,7 +157,7 @@ data: {"ok":{"feature":{...}}}
 ```
 
 Stages are `fetching`, `checking`, `installing` and `starting`, in that order, each at most once
-(a stage may be missing). The stream ends with one `done` (`{ok}`, the zone's result) or one
+(a stage may be missing): the site drops a stage the zone repeats or sends out of order. The stream ends with one `done` (`{ok}`, the zone's result) or one
 `failed` (`{error}`, as in a JSON answer, with `error.detail.stage` saying where it stopped) and
 then closes. A page that goes away does not stop the op.
 
@@ -174,7 +174,9 @@ then closes. A page that goes away does not stop the op.
 | `reason` | A sentence for the page when `runnable` is not `true`, or `null`. |
 
 `blocked` is `list_features`'s (the zone must be recovered before any change). A zone without the
-`features` scope has every entry `runnable` `false`.
+`features` scope has every entry `runnable` `false`. When the zone refuses `list_features` to the
+account's binding (it has no feature rights there), the catalogue still comes, with
+`installed_known` `false`, `blocked` `null`, and every entry `installed` and `runnable` `null`.
 
 The site resolves from `zone_info`'s `server_api`, `capabilities` (`{name: version}`) and
 `modules` (`{module_id: feature_id or null}`), which a zone sends with the `features` scope from

@@ -210,7 +210,9 @@ pub type Answer = Result<Map<String, Value>, ErrorObj>;
 /// One request waiting for its `res`, and where its `progress` stages go.
 struct Waiting {
     answer: oneshot::Sender<Answer>,
-    progress: Option<mpsc::UnboundedSender<String>>,
+    progress: Option<mpsc::Sender<String>>,
+    /// The last stage passed on, as its place in [`proto::STAGES`].
+    stage: Option<usize>,
 }
 
 type Pending = HashMap<String, Waiting>;
@@ -222,9 +224,9 @@ pub struct Call {
     id: String,
     timeout: Duration,
     answer: oneshot::Receiver<Answer>,
-    /// The stages the zone reports, in order (`fetching`, `checking`, `installing`, `starting`).
-    /// Closes when the answer comes.
-    pub progress: mpsc::UnboundedReceiver<String>,
+    /// The stages the zone reports, each at most once and in order (`fetching`, `checking`,
+    /// `installing`, `starting`). Closes when the answer comes.
+    pub progress: mpsc::Receiver<String>,
 }
 
 /// A connected, ready zone.
@@ -467,12 +469,14 @@ impl Link {
         l.next_req += 1;
         let id = format!("r{}", l.next_req);
         let (tx, rx) = oneshot::channel();
-        let (ptx, prx) = mpsc::unbounded_channel();
+        // Each stage is passed on at most once, so the channel holds them all.
+        let (ptx, prx) = mpsc::channel(proto::STAGES.len());
         l.pending.insert(
             id.clone(),
             Waiting {
                 answer: tx,
                 progress: Some(ptx),
+                stage: None,
             },
         );
         let timeout = timeout_for(op);
@@ -1044,15 +1048,20 @@ impl ZoneSession {
                 true
             }
             Frame::Progress { id, stage } => {
-                // A stage for a request this connection has in flight; any other is ignored, as
-                // a site ignores a frame it does not know.
-                if let Some(tx) = lock(&self.link.live)
-                    .get_mut(zone_id)
-                    .filter(|l| l.conn == self.conn)
-                    .and_then(|l| l.pending.get(&id))
-                    .and_then(|w| w.progress.as_ref())
+                // A stage for a request this connection has in flight, later than the last one
+                // passed on; any other is ignored, as a site ignores a frame it does not know.
+                let at = proto::STAGES.iter().position(|s| *s == stage);
+                let mut live = lock(&self.link.live);
+                if let (Some(at), Some(w)) = (
+                    at,
+                    live.get_mut(zone_id)
+                        .filter(|l| l.conn == self.conn)
+                        .and_then(|l| l.pending.get_mut(&id)),
+                ) && w.stage.is_none_or(|last| at > last)
+                    && let Some(tx) = &w.progress
                 {
-                    let _ = tx.send(stage);
+                    w.stage = Some(at);
+                    let _ = tx.try_send(stage);
                 }
                 true
             }
