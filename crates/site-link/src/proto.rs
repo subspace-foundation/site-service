@@ -714,6 +714,41 @@ pub fn change_summary(change: &Map<String, Value>) -> Value {
                 }
             }
         }
+        // The control ops (zone-link 0.16.0): counts and flags only, never the invite list or
+        // the messages' text.
+        "privacy" => {
+            let privacy = change
+                .get("privacy")
+                .and_then(Value::as_str)
+                .filter(|p| ["open", "invite", "hidden"].contains(p));
+            if let Some(p) = privacy {
+                out.insert("privacy".into(), p.into());
+            }
+            if let Some(n) = change
+                .get("invited")
+                .and_then(Value::as_u64)
+                .filter(|n| *n <= 1000)
+            {
+                out.insert("invited".into(), n.into());
+            }
+        }
+        "restart" => {
+            // When the restart is set for, or `null` when one was cancelled.
+            let at = change.get("at").and_then(Value::as_u64);
+            out.insert("at".into(), at.map_or(Value::Null, Value::from));
+        }
+        "messages" => {
+            if let Some(g) = change.get("greeting").and_then(Value::as_bool) {
+                out.insert("greeting".into(), g.into());
+            }
+            if let Some(n) = change
+                .get("timed")
+                .and_then(Value::as_u64)
+                .filter(|n| *n <= 16)
+            {
+                out.insert("timed".into(), n.into());
+            }
+        }
         _ => {}
     }
     let v = Value::Object(out);

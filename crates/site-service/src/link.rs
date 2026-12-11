@@ -103,6 +103,10 @@ impl From<LinkError> for ApiError {
                     // not let owners use, or another version than the one installed.
                     "not_for_owners" => StatusCode::UNPROCESSABLE_ENTITY,
                     "wrong_version" => StatusCode::CONFLICT,
+                    // The control ops' refusals (zone-link 0.16.0): a restart time out of range,
+                    // or no restart to cancel.
+                    "bad_time" => StatusCode::UNPROCESSABLE_ENTITY,
+                    "no_restart" => StatusCode::CONFLICT,
                     _ => StatusCode::BAD_GATEWAY,
                 };
                 // The zone's own words, kept short; `zone_error` marks where they came from.
@@ -128,9 +132,12 @@ const DETAIL_MEMBERS: &[&str] = &[
     "by",
     // `limit_reached` says which limit: "per_player", "per_day", "per_minute" or "files", and
     // since zone-link 0.5.0 "features" or "arenas", since 0.6.0 "bots", "bots_per_player" or
-    // "matches", and since 0.10.0 "comods".
+    // "matches", since 0.10.0 "comods", and since 0.16.0 "invites", "messages", "message_secs"
+    // or "restarts".
     "limit",
-    // A `set_bots` refusal says which of its changes, from 0 (zone-link 0.6.0).
+    // A `set_bots` refusal says which of its changes, from 0 (zone-link 0.6.0); since 0.16.0
+    // `unknown_player` says which name of `invited`, and `limit_reached` "message_secs" which
+    // timed message.
     "index",
     // `bad_value` says which setting.
     "section",
