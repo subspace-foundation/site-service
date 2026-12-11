@@ -624,25 +624,36 @@ pub(crate) async fn serve_armory(
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    if !host.eq_ignore_ascii_case(&up.host) || !is_armory_name(&name) {
+    if !host.eq_ignore_ascii_case(&up.host) {
         return crate::not_found().await.into_response();
     }
-    let n = name.clone();
-    let live = run(&st, move |a| a.armory_file_live(&n))
+    match armory_download(&st, &name).await {
+        Some(res) => res,
+        None => crate::not_found().await.into_response(),
+    }
+}
+
+/// An Armory file something still names, as a download; `None` when there is none by that name
+/// (or no uploads at all). `/a/{name}` serves it on the uploads host, and the Armory and Foundry
+/// `/file` routes on the site's own.
+pub(crate) async fn armory_download(st: &AppState, name: &str) -> Option<Response> {
+    let up = uploads(st).ok()?;
+    if !is_armory_name(name) {
+        return None;
+    }
+    let n = name.to_owned();
+    if !run(st, move |a| a.armory_file_live(&n))
         .await
-        .unwrap_or(false);
-    let path = up.armory_dir().join(&name);
-    let bytes = match live {
-        true => tokio::task::spawn_blocking(move || std::fs::read(path))
-            .await
-            .ok()
-            .and_then(Result::ok),
-        false => None,
-    };
-    let Some(bytes) = bytes else {
-        return crate::not_found().await.into_response();
-    };
-    download(&name, bytes)
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let path = up.armory_dir().join(name);
+    let bytes = tokio::task::spawn_blocking(move || std::fs::read(path))
+        .await
+        .ok()?
+        .ok()?;
+    Some(download(name, bytes))
 }
 
 /// A file as a download that no browser shows as a page.

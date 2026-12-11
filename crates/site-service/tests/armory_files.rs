@@ -537,3 +537,309 @@ async fn armory_files_count_against_the_site_cap_with_owner_uploads() {
     );
     assert_eq!(s.on_disk().len(), 1, "nothing is left behind");
 }
+
+/// Checks `a` is `bytes` as the download `/a/` gives.
+fn assert_download(a: &Answer, bytes: &[u8], what: &str) {
+    assert_eq!(a.status, StatusCode::OK, "{what}: {}", a.message());
+    assert_eq!(a.bytes, bytes, "{what}");
+    assert_eq!(
+        a.headers[header::CONTENT_TYPE],
+        "application/octet-stream",
+        "{what}"
+    );
+    assert!(
+        a.headers[header::CONTENT_DISPOSITION]
+            .to_str()
+            .expect("disposition")
+            .starts_with("attachment"),
+        "{what}"
+    );
+    assert_eq!(
+        a.headers[header::X_CONTENT_TYPE_OPTIONS],
+        "nosniff",
+        "{what}"
+    );
+    assert_eq!(
+        a.headers[header::CONTENT_SECURITY_POLICY],
+        "default-src 'none'; sandbox",
+        "{what}"
+    );
+}
+
+#[tokio::test]
+async fn a_file_s_bytes_are_read_on_the_site_s_own_origin_by_its_owner_and_while_shared() {
+    let s = site(uploads::SITE_MAX);
+    let body = map(5);
+    let item = s.keep_file(&s.nova, "map", "nova", body.clone()).await;
+    let id = item["id"].as_str().expect("id").to_owned();
+    let own = format!("/api/me/armory/{id}/file");
+
+    // The owner's route: the same bytes and headers as /a/ on the uploads host.
+    let a = s
+        .send(Method::GET, &own, Some(&s.nova), None, Vec::new())
+        .await;
+    assert_download(&a, &body, "own");
+    let at_a = s.file(item["url"].as_str().expect("url")).await;
+    assert_eq!(at_a.bytes, a.bytes);
+    // Another account, no session, an unknown id and a game mode.
+    let a = s
+        .send(Method::GET, &own, Some(&s.vega), None, Vec::new())
+        .await;
+    assert_eq!(
+        (a.status, a.code().as_str()),
+        (StatusCode::NOT_FOUND, "no_such_item")
+    );
+    let a = s.send(Method::GET, &own, None, None, Vec::new()).await;
+    assert_eq!(a.status, StatusCode::UNAUTHORIZED);
+    let a = s
+        .send(
+            Method::GET,
+            "/api/me/armory/AAAAAAAAAAAAAAAA/file",
+            Some(&s.nova),
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        (a.status, a.code().as_str()),
+        (StatusCode::NOT_FOUND, "no_such_item")
+    );
+    let mode = json!({"format": "foundation.mode/1", "name": "Duel", "made_by": "Nova",
+        "feature": {"id": "foundation.duel", "version": "0.2.0"}, "settings": {"rounds": 3}});
+    let m = s
+        .send(
+            Method::POST,
+            "/api/me/armory",
+            Some(&s.nova),
+            None,
+            mode.to_string().into_bytes(),
+        )
+        .await;
+    assert_eq!(m.status, StatusCode::CREATED, "{}", m.message());
+    let mid = m.json()["id"].as_str().expect("id").to_owned();
+    let a = s
+        .send(
+            Method::GET,
+            &format!("/api/me/armory/{mid}/file"),
+            Some(&s.nova),
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        (a.status, a.code().as_str()),
+        (StatusCode::NOT_FOUND, "no_such_item")
+    );
+
+    // The Foundry's route: public while the file is shared.
+    let share = |item: &str| format!("/api/me/armory/{item}/share");
+    let shared = s
+        .send(Method::POST, &share(&id), Some(&s.nova), None, Vec::new())
+        .await;
+    assert_eq!(shared.status, StatusCode::OK, "{}", shared.message());
+    let fid = shared.json()["fid"].as_str().expect("fid").to_owned();
+    let public = format!("/api/foundry/{fid}/file");
+    let a = s.send(Method::GET, &public, None, None, Vec::new()).await;
+    assert_download(&a, &body, "shared");
+    let a = s
+        .send(
+            Method::GET,
+            "/api/foundry/AAAAAAAAAAAAAAAA/file",
+            None,
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        (a.status, a.code().as_str()),
+        (StatusCode::NOT_FOUND, "not_shared")
+    );
+    let ms = s
+        .send(Method::POST, &share(&mid), Some(&s.nova), None, Vec::new())
+        .await;
+    assert_eq!(ms.status, StatusCode::OK, "{}", ms.message());
+    let mfid = ms.json()["fid"].as_str().expect("fid").to_owned();
+    let a = s
+        .send(
+            Method::GET,
+            &format!("/api/foundry/{mfid}/file"),
+            None,
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        (a.status, a.code().as_str()),
+        (StatusCode::NOT_FOUND, "not_shared"),
+        "a game mode"
+    );
+
+    // Under review (three open reports) it is hidden; shared again and taken down, it is gone.
+    let accounts = s.state.accounts();
+    for (i, name) in ["Orion", "Lyra", "Rhea"].into_iter().enumerate() {
+        let t = accounts
+            .sign_up_without_email(name, &format!("long password {i}"))
+            .expect("sign up")
+            .token;
+        let who = accounts.account_for_session(&t).expect("account").id;
+        accounts.report(who, &fid, "spam", "").expect("report");
+    }
+    let a = s.send(Method::GET, &public, None, None, Vec::new()).await;
+    assert_eq!(
+        (a.status, a.code().as_str()),
+        (StatusCode::NOT_FOUND, "not_shared"),
+        "under review"
+    );
+    let unshared = s
+        .send(Method::DELETE, &share(&id), Some(&s.nova), None, Vec::new())
+        .await;
+    assert_eq!(unshared.status, StatusCode::NO_CONTENT);
+    let a = s.send(Method::GET, &public, None, None, Vec::new()).await;
+    assert_eq!(
+        (a.status, a.code().as_str()),
+        (StatusCode::NOT_FOUND, "not_shared"),
+        "unshared"
+    );
+    let again = s
+        .send(Method::POST, &share(&id), Some(&s.nova), None, Vec::new())
+        .await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.message());
+    let fid = again.json()["fid"].as_str().expect("fid").to_owned();
+    let public = format!("/api/foundry/{fid}/file");
+    let a = s.send(Method::GET, &public, None, None, Vec::new()).await;
+    assert_download(&a, &body, "shared again");
+    let staff = accounts.account_for_session(&s.vega).expect("vega").id;
+    accounts
+        .take_down(staff, &fid, "Not theirs to share.", false)
+        .expect("take down");
+    let a = s.send(Method::GET, &public, None, None, Vec::new()).await;
+    assert_eq!(
+        (a.status, a.code().as_str()),
+        (StatusCode::NOT_FOUND, "not_shared"),
+        "taken down"
+    );
+    // The owner still reads their own.
+    let a = s
+        .send(Method::GET, &own, Some(&s.nova), None, Vec::new())
+        .await;
+    assert_download(&a, &body, "own, after the takedown");
+}
+
+#[tokio::test]
+async fn any_item_is_renamed_and_a_shared_snapshot_keeps_its_name_until_shared_again() {
+    let s = site(uploads::SITE_MAX);
+    let item = s.keep_file(&s.nova, "map", "nova", map(2)).await;
+    let id = item["id"].as_str().expect("id").to_owned();
+    let path = format!("/api/me/armory/{id}");
+    let rename = |name: &str| json!({ "name": name }).to_string().into_bytes();
+    let shared = s
+        .send(
+            Method::POST,
+            &format!("{path}/share"),
+            Some(&s.nova),
+            None,
+            Vec::new(),
+        )
+        .await;
+    let fid = shared.json()["fid"].as_str().expect("fid").to_owned();
+
+    let a = s
+        .send(
+            Method::PATCH,
+            &path,
+            Some(&s.nova),
+            None,
+            rename("  Pit, new  "),
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::OK, "{}", a.message());
+    assert_eq!(a.json()["name"], "Pit, new");
+    assert_eq!(a.json()["file"], item["file"], "the same file");
+    let snap = s
+        .send(
+            Method::GET,
+            &format!("/api/foundry/{fid}"),
+            None,
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(snap.json()["name"], "Mine", "the snapshot keeps its name");
+
+    // A game mode's JSON gets the new name too.
+    let mode = json!({"format": "foundation.mode/1", "name": "Duel", "made_by": "Nova",
+        "feature": {"id": "foundation.duel", "version": "0.2.0"}, "settings": {"rounds": 3}});
+    let m = s
+        .send(
+            Method::POST,
+            "/api/me/armory",
+            Some(&s.nova),
+            None,
+            mode.to_string().into_bytes(),
+        )
+        .await;
+    let mid = m.json()["id"].as_str().expect("id").to_owned();
+    let a = s
+        .send(
+            Method::PATCH,
+            &format!("/api/me/armory/{mid}"),
+            Some(&s.nova),
+            None,
+            rename("Duel, best of five"),
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::OK, "{}", a.message());
+    assert_eq!(a.json()["name"], "Duel, best of five");
+    let read = s
+        .send(
+            Method::GET,
+            &format!("/api/me/armory/{mid}"),
+            Some(&s.nova),
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(read.json()["name"], "Duel, best of five");
+    assert_eq!(
+        read.json()["mode"]["name"],
+        "Duel, best of five",
+        "{}",
+        read.json()
+    );
+    assert_eq!(read.json()["mode"]["settings"], json!({"rounds": 3}));
+
+    // Bad names, someone else's item, an unknown member.
+    for bad in ["", "   ", &"x".repeat(49), "tab\there"] {
+        let a = s
+            .send(Method::PATCH, &path, Some(&s.nova), None, rename(bad))
+            .await;
+        assert_eq!(
+            (a.status, a.code().as_str()),
+            (StatusCode::UNPROCESSABLE_ENTITY, "invalid_item"),
+            "{bad:?}"
+        );
+    }
+    let a = s
+        .send(
+            Method::PATCH,
+            &path,
+            Some(&s.vega),
+            None,
+            rename("Mine now"),
+        )
+        .await;
+    assert_eq!(
+        (a.status, a.code().as_str()),
+        (StatusCode::NOT_FOUND, "no_such_item")
+    );
+    let a = s
+        .send(
+            Method::PATCH,
+            &path,
+            Some(&s.nova),
+            None,
+            br#"{"name": "A", "kind": "map"}"#.to_vec(),
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+}

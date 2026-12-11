@@ -211,14 +211,17 @@ pub fn router(state: AppState) -> Router {
             "/api/me/armory/{id}",
             get(armory::read)
                 .put(armory::replace)
+                .patch(armory::rename)
                 .delete(armory::remove),
         )
+        .route("/api/me/armory/{id}/file", get(armory::file))
         .route(
             "/api/me/armory/{id}/share",
             post(foundry::share).delete(foundry::unshare),
         )
         .route("/api/foundry", get(foundry::list))
         .route("/api/foundry/{fid}", get(foundry::view))
+        .route("/api/foundry/{fid}/file", get(foundry::file))
         .route("/api/foundry/{fid}/keep", post(foundry::keep))
         .route("/api/foundry/{fid}/report", post(foundry::report))
         .route("/api/admin/foundry/reports", get(foundry::reports))

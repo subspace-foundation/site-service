@@ -145,6 +145,27 @@ pub(crate) async fn view(
     Ok(Json(crate::armory::with_urls(&st, json!(item))))
 }
 
+/// `GET /api/foundry/{fid}/file`: a shared file's bytes on the site's own origin, for previews.
+/// The same download as `/a/{file}`; `404 not_shared` for a game mode, as for an item that is not
+/// shared, is under review or was taken down.
+pub(crate) async fn file(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    ip: ClientIp,
+    Path(fid): Path<String>,
+) -> ApiResult<Response> {
+    take_all(&st, &[(Scope::PublicFoundry, &ip.key())])?;
+    if !is_id(&fid) {
+        return Err(Error::NotShared.into());
+    }
+    let me = viewer(&st, &headers).await.map(|a| a.id);
+    let item = run(&st, move |a| a.foundry_view(&fid, me)).await?;
+    let name = item.file.ok_or(Error::NotShared)?;
+    crate::uploads::armory_download(&st, &name)
+        .await
+        .ok_or_else(|| Error::NotShared.into())
+}
+
 // --- signed in ---------------------------------------------------------------------------------
 
 /// `POST /api/foundry/{fid}/keep`: keeps a copy in the account's Armory. `201` with the copy.

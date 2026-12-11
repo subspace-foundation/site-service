@@ -78,11 +78,14 @@ Times are Unix seconds.
 | `POST /api/me/armory` | a `foundation.mode/1` game mode | `201` the item with its `mode`. `422 invalid_item` (the message says what is wrong), `409 armory_full`, `413 too_large` |
 | `GET /api/me/armory/{id}` | | `200` the item with its `mode`; `404 no_such_item` for an item that is not the account's, as for one that does not exist |
 | `PUT /api/me/armory/{id}` | a `foundation.mode/1` game mode | `200` the item: it now holds this mode (a rename is a replace with a new `name`); its `id` and `created_at` stay. Errors as for `POST`, and `404 no_such_item` |
+| `PATCH /api/me/armory/{id}` | `{name}` | `200` the item, renamed: any kind (a game mode's `name` in its `mode` too). The name is 1 to 48 characters, no control characters, kept trimmed; a shared snapshot keeps the old name until the item is shared again. `422 invalid_item`, `404 no_such_item`, `400 bad_request` for another member |
+| `GET /api/me/armory/{id}/file` | | `200` a file item's bytes on the site's own origin, with the download headers of `/a/` (see [Armory files](#armory-files)); `404 no_such_item` for a game mode, as for an item that is not the account's |
 | `DELETE /api/me/armory/{id}` | | `204`; `404 no_such_item`. It also stops sharing the item |
 | `POST /api/me/armory/{id}/share` | | `200 {fid, state, reason?, shared_at, updated_at}`: shares the item in the [Foundry](#foundry), or shares it again. `404 no_such_item`, `422 invalid_item` (not credited to one of the account's own names), `409 taken_down`, `409 shared_full`, `429 share_limit` |
 | `DELETE /api/me/armory/{id}/share` | | `204`: stops sharing it. `404 no_such_item`, `404 not_shared` |
 | `GET /api/foundry[?kind=mode&feature=&page=]` | | Public. `200 {items: [{fid, kind, name, made_by, feature, size, shared_at, updated_at, mine?, kept?}], page, next, per_page}`: newest share first. `400 bad_request` for another kind, a feature that is not a feature id, or a page below 1 |
 | `GET /api/foundry/{fid}` | | Public. `200` the item with its `mode`; `404 not_shared` |
+| `GET /api/foundry/{fid}/file` | | Public. `200` a shared file's bytes on the site's own origin, with the download headers of `/a/`; `404 not_shared` for a game mode, as for an item that is not shared, is under review or was taken down. Limited as `GET /api/foundry/{fid}` |
 | `POST /api/foundry/{fid}/keep` | | `201` the copy, now in the account's Armory. `404 not_shared`, `409 own_item`, `409 already_kept`, `409 armory_full` |
 | `POST /api/foundry/{fid}/report` | `{reason, note?}` | `202 {status: "reported"}`. `422 invalid_report`, `404 not_shared`, `409 own_item`, `409 already_reported` |
 | `GET /api/admin/foundry/reports` | | Admins only. `200 {items: [{item, owner_id, reports: [{rid, fid, account_id, reason, note, created_at}]}], reasons}` |
@@ -585,7 +588,13 @@ client that uses a file checks it again.
   and the free-space floor; bytes the site already keeps take no more room. Uploads are Armory
   changes for the rate limit.
 - **Serving.** `GET /a/{name}` answers only on the upload host (`SITE_UPLOADS_URL`'s; the path
-  is that URL's with `/a` for its last part), with the same download headers as `/u/`.
+  is that URL's with `/a` for its last part), with the same download headers as `/u/`. That
+  stays for zones and downloads: with `Cross-Origin-Resource-Policy: same-origin` and no CORS,
+  the site's own pages can neither `fetch` it nor show it in an `<img>`.
+- **On the site's origin.** For previews and the map editor, the site's pages read a file's
+  bytes from `GET /api/me/armory/{id}/file` (the account's own) and `GET /api/foundry/{fid}/file`
+  (a shared one), same-origin, with the same download headers.
+- **Rename.** `PATCH /api/me/armory/{id}` with `{name}` renames a file as it does a game mode.
 - **Add to my arena.** A map's `url` and `sha256` are what an owner's map write names, so a map
   in the Armory needs no fresh upload; the zone fetches and checks it as for any owner write.
 - A file is not replaced: `PUT /api/me/armory/{id}` is for game modes, and answers

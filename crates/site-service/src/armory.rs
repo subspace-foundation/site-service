@@ -302,6 +302,49 @@ pub(crate) async fn upload_file(
     Ok((StatusCode::CREATED, Json(item_json(&st, item)?)).into_response())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Rename {
+    name: String,
+}
+
+/// `PATCH /api/me/armory/{id} {name}`: renames an item of any kind. A shared snapshot keeps its
+/// old name until the item is shared again.
+pub(crate) async fn rename(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(item): Path<String>,
+    body: Result<Json<Rename>, JsonRejection>,
+) -> ApiResult<Json<Value>> {
+    let Json(Rename { name }) = body.map_err(ApiError::bad_request)?;
+    let id = writer(&st, &headers).await?;
+    if !is_item_id(&item) {
+        return Err(site_accounts::Error::NoSuchItem.into());
+    }
+    let item = run(&st, move |a| a.rename_armory_item(id, &item, &name)).await?;
+    Ok(Json(item_json(&st, item)?))
+}
+
+/// `GET /api/me/armory/{id}/file`: a file item's bytes on the site's own origin, so its pages
+/// can preview it and open a map in the editor. The same download as `/a/{file}`, which stays
+/// for zones; `404 no_such_item` for a game mode, as for an item that is not the account's.
+pub(crate) async fn file(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(item): Path<String>,
+) -> ApiResult<Response> {
+    let acct = session_account(&st, &headers).await?;
+    if !is_item_id(&item) {
+        return Err(site_accounts::Error::NoSuchItem.into());
+    }
+    let id = acct.id;
+    let found = run(&st, move |a| a.armory_item(id, &item)).await?;
+    let name = found.item.file.ok_or(site_accounts::Error::NoSuchItem)?;
+    crate::uploads::armory_download(&st, &name)
+        .await
+        .ok_or_else(|| site_accounts::Error::NoSuchItem.into())
+}
+
 /// `DELETE /api/me/armory/{id}`: removes an item.
 pub(crate) async fn remove(
     State(st): State<AppState>,
