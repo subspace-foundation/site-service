@@ -648,6 +648,57 @@ impl Accounts {
         Ok(out)
     }
 
+    /// Renames one of the account's Armory items, of any kind. A game mode's JSON gets the new
+    /// `name` too, checked again as a replace is. Its id, contents and when it was first kept
+    /// stay; a shared snapshot keeps the old name until the item is shared again.
+    pub fn rename_armory_item(
+        &self,
+        account_id: i64,
+        id: &str,
+        name: &str,
+    ) -> Result<ItemWithBody, Error> {
+        let name = item_name(name)?;
+        let now = self.clock.now();
+        let mut db = self.db();
+        let tx = db.tx()?;
+        let old = tx.armory_item(account_id, id)?.ok_or(Error::NoSuchItem)?;
+        let row = if old.kind == Kind::Mode.name() {
+            let mut v: Value = old
+                .body
+                .as_deref()
+                .and_then(|b| serde_json::from_str(b).ok())
+                .ok_or(Error::Internal)?;
+            v["name"] = Value::String(name);
+            let bytes = serde_json::to_vec(&v).map_err(|_| Error::Internal)?;
+            // A kept copy may keep its maker's credit, as for a replace.
+            let mut names = tx.names(account_id)?;
+            names.push(PilotName {
+                name: old.made_by.clone(),
+                created_at: 0,
+            });
+            let mode = check_mode(&bytes, &names)?;
+            ArmoryRow {
+                created_at: old.created_at,
+                kept_from: old.kept_from.clone(),
+                ..mode_row(old.id.clone(), &mode, now)?
+            }
+        } else {
+            ArmoryRow {
+                name,
+                updated_at: now,
+                ..old
+            }
+        };
+        if !tx.replace_armory_item(account_id, &row)? {
+            return Err(Error::NoSuchItem);
+        }
+        let shared = shared_by_armory(&tx, account_id)?.remove(&row.id);
+        tx.commit()?;
+        let mut out = with_body(&row);
+        out.item.shared = shared;
+        Ok(out)
+    }
+
     /// Removes one of the account's Armory items.
     pub fn remove_armory_item(&self, account_id: i64, id: &str) -> Result<(), Error> {
         let mut db = self.db();
