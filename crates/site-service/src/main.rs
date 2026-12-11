@@ -119,8 +119,19 @@ async fn serve() -> Result<(), String> {
         tracing::info!("owner uploads kept in {}, served at {url}", dir.display());
     }
     if let Some(path) = &cfg.features {
-        state = state.with_catalogue(Arc::new(site_service::features::Catalogue::new(path)));
-        tracing::info!("feature catalogue from {}", path.display());
+        // Bundles in plain HTTP only for a test stack: a site that is itself on loopback.
+        let loopback = site_service::features::is_loopback_origin(&cfg.public_origin);
+        state = state.with_catalogue(Arc::new(
+            site_service::features::Catalogue::new(path).loopback_urls(loopback),
+        ));
+        if loopback {
+            tracing::info!(
+                "feature catalogue from {}; the site is on loopback, so bundle URLs may be loopback http:// too",
+                path.display()
+            );
+        } else {
+            tracing::info!("feature catalogue from {}", path.display());
+        }
     }
 
     #[cfg(unix)]
