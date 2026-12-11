@@ -13,6 +13,7 @@ mod link;
 pub mod mailers;
 pub mod names;
 pub mod ratelimit;
+pub mod sheets;
 pub mod uploads;
 
 use std::convert::Infallible;
@@ -203,6 +204,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/uploads/{name}", delete(uploads::remove))
         .route("/api/me/armory", get(armory::list).post(armory::save))
         .route(
+            "/api/me/armory/files",
+            post(armory::upload_file).layer(DefaultBodyLimit::max(sheets::FILE_MAX)),
+        )
+        .route(
             "/api/me/armory/{id}",
             get(armory::read)
                 .put(armory::replace)
@@ -223,6 +228,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/admin/foundry/{fid}/takedown", post(foundry::takedown))
         .route("/u/{name}", get(uploads::serve))
+        .route("/a/{name}", get(uploads::serve_armory))
         .route("/link/v1", get(link::zone_socket))
         .route("/api/password/forgot", post(forgot))
         .route("/api/password/reset", post(reset))

@@ -227,9 +227,11 @@ impl Site {
     }
 
     fn files(&self) -> Vec<String> {
+        // Files only: Armory files have their own sub-folder.
         let mut v: Vec<String> = std::fs::read_dir(self.dir.join("uploads"))
             .expect("dir")
             .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         v.sort();
