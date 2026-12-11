@@ -105,7 +105,7 @@ Every trusted zone gets its own biller password, so revoking one zone touches no
   about 186 random bits), shown once by `site-service biller-zone trust <zone-id>`. Being random
   and long, it is stored as its SHA-256, which lets the biller find the zone by it;
 - oss-biller's `BillerConfig::zones` is the lookup the engine calls with the password a
-  connecting zone sends (oss-server#9170).
+  connecting zone sends (oss-server#87).
 
 ## Threads and storage
 
@@ -115,7 +115,7 @@ checks run on the biller thread, not under any lock the HTTP side holds.
 
 ## Order of work
 
-1. Done: oss-server's `UserStore` trait and per-zone passwords in oss-biller (oss-server#9170).
+1. Done: oss-server's `UserStore` trait and per-zone passwords in oss-biller (oss-server#87).
 2. Done: the biller tables (schema 2), `site-biller`'s `UserStore` over them, and the biller
    thread behind `SITE_BILLER_LISTEN`, off by default. oss-biller is a path dependency on a sibling
    oss-server checkout pinned by `oss-server.rev`.
