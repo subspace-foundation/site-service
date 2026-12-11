@@ -448,7 +448,9 @@ then closes. A page that goes away does not stop the op.
 
 `blocked` is `list_features`'s (the zone must be recovered before any change). A zone without the
 `features` scope has every entry `runnable` `false`. When the zone refuses `list_features` to the
-account's binding (it has no feature rights there), the catalogue still comes, with
+account's binding (it has no feature rights there: `forbidden` or `scope_denied`, or
+`owner_route_removed` for an arena's owner when the zone's `OwnerMay` is `listed`), the catalogue
+still comes, with
 `installed_known` `false`, `blocked` `null`, and every entry `installed` and `runnable` `null`.
 
 The site resolves from `zone_info`'s `server_api`, `capabilities` (`{name: version}`) and

@@ -919,7 +919,15 @@ async fn the_catalogue_is_marked_for_what_the_zone_can_run() {
     let (mut ws, zone_id) = s.linked_zone().await;
     let path = format!("/api/me/zones/{zone_id}/catalogue");
 
-    for (reports, sees) in [(true, true), (false, true), (true, false)] {
+    // A binding with no feature rights there is refused list_features: `forbidden`, or since
+    // zone-link 0.5.0 `owner_route_removed` for an arena's owner when the zone lets owners add
+    // only the features it lists.
+    for (reports, sees, refusal) in [
+        (true, true, ""),
+        (false, true, ""),
+        (true, false, "forbidden"),
+        (true, false, "owner_route_removed"),
+    ] {
         let app = s.call(Method::GET, &path, None);
         let zone = async {
             let Frame::Req { id, op, .. } = next_frame(&mut ws).await else {
@@ -959,7 +967,7 @@ async fn the_catalogue_is_marked_for_what_the_zone_can_run() {
                 )
                 .await;
             } else {
-                let e = proto::ErrorObj::new("forbidden", "No feature rights here.");
+                let e = proto::ErrorObj::new(refusal, "No feature rights here.");
                 send(
                     &mut ws,
                     Frame::Res {
@@ -981,7 +989,7 @@ async fn the_catalogue_is_marked_for_what_the_zone_can_run() {
         );
         if !sees {
             // The catalogue still comes, with what is installed unknown.
-            assert_eq!(body["installed_known"], false, "{body}");
+            assert_eq!(body["installed_known"], false, "{refusal}: {body}");
             assert_eq!(body["blocked"], Value::Null);
             assert_eq!(f[0]["installed"], Value::Null);
             assert_eq!(f[0]["runnable"], Value::Null);
