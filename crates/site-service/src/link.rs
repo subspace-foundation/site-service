@@ -620,7 +620,9 @@ pub(crate) async fn catalogue_for_zone(
         .and_then(Value::as_array)
         .is_some_and(|s| s.iter().any(|x| x == "features"));
     // A binding may read zone_info and still not see the zone's features (no feature rights
-    // there): the catalogue is then given with what is installed unknown.
+    // there): the catalogue is then given with what is installed unknown. An arena's owner is
+    // refused with `owner_route_removed` when the zone lets owners add only the features it lists
+    // (zone-link 0.5.0); they add one with the owner feature ops, from this same catalogue.
     let (installed, blocked, known) = if has_features {
         match link
             .request(acct.id, &zone_id, binding, "list_features", Map::new())
@@ -634,7 +636,12 @@ pub(crate) async fn catalogue_for_zone(
                 l.get("blocked").and_then(Value::as_bool),
                 true,
             ),
-            Err(LinkError::Zone(z)) if matches!(z.code.as_str(), "forbidden" | "scope_denied") => {
+            Err(LinkError::Zone(z))
+                if matches!(
+                    z.code.as_str(),
+                    "forbidden" | "scope_denied" | "owner_route_removed"
+                ) =>
+            {
                 (Vec::new(), None, false)
             }
             Err(e) => return Err(e.into()),
