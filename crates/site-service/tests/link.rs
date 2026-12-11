@@ -1205,6 +1205,25 @@ async fn every_arena_op_is_relayed_for_the_account_s_binding() {
             json!({"name": "duel-pit", "id": "example.round-mode"}),
             json!({"arena": "duel-pit", "removed": "example.round-mode"}),
         ),
+        // The control ops (zone-link 0.16.0).
+        ("arena_controls", json!({"name": "duel-pit"}), controls()),
+        (
+            "set_arena_privacy",
+            json!({"name": "duel-pit", "privacy": "invite", "invited": ["Rhea"]}),
+            controls(),
+        ),
+        (
+            "restart_arena",
+            json!({"name": "duel-pit", "at": 1_800_000_600_u64}),
+            controls(),
+        ),
+        ("cancel_restart", json!({"name": "duel-pit"}), controls()),
+        (
+            "set_arena_messages",
+            json!({"name": "duel-pit", "greeting": "Welcome.",
+                   "timed": [{"text": "Flags at 10.", "every": 600}]}),
+            controls(),
+        ),
     ];
     assert_eq!(cases.len() + 1, site_link::ARENA_OPS.len());
     for (op, args, result) in cases {
@@ -1574,6 +1593,163 @@ async fn owner_writes_come_only_from_the_site_and_the_zone_s_refusals_reach_the_
     }
 }
 
+/// What the control ops answer for duel-pit: its controls (zone-link 0.16.0).
+fn controls() -> Value {
+    json!({"arena": "duel-pit", "privacy": "invite", "invited": ["rhea"],
+           "restart_at": null, "greeting": "Welcome.",
+           "timed": [{"text": "Flags at 10.", "every": 600}]})
+}
+
+#[tokio::test]
+async fn control_ops_come_only_from_the_site_and_their_refusals_reach_the_page() {
+    let s = site("control-ops", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    let name = json!({"name": "duel-pit"});
+
+    // The four that change an arena need the site's Origin; arena_controls only reads.
+    for op in [
+        "set_arena_privacy",
+        "restart_arena",
+        "cancel_restart",
+        "set_arena_messages",
+    ] {
+        let (status, _, body) = s.post_raw(&ops, json!({"op": op, "args": name}), &[]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{op}: {body}");
+        assert!(body.contains("bad_origin"), "{body}");
+    }
+    // An op the site does not know is refused before the zone hears of it.
+    let (status, body) = s
+        .call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "set_arena_weather", "args": name})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "unknown_op", "{body}");
+    let quiet =
+        tokio::time::timeout(std::time::Duration::from_millis(200), next_frame(&mut ws)).await;
+    assert!(quiet.is_err(), "nothing was relayed");
+    let app = s.post_raw(&ops, json!({"op": "arena_controls", "args": name}), &[]);
+    let zone = answer_one(&mut ws, "arena_controls", name.clone(), Ok(controls()));
+    let ((status, _, body), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Each refusal keeps its code, a fitting status, and `limit` and `index` when it has them.
+    let cases = [
+        (
+            "set_arena_privacy",
+            "forbidden",
+            None,
+            None,
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "set_arena_privacy",
+            "unknown_player",
+            None,
+            Some(2),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "set_arena_privacy",
+            "limit_reached",
+            Some("invites"),
+            None,
+            StatusCode::CONFLICT,
+        ),
+        (
+            "set_arena_privacy",
+            "wrong_state",
+            None,
+            None,
+            StatusCode::CONFLICT,
+        ),
+        (
+            "set_arena_messages",
+            "limit_reached",
+            Some("messages"),
+            None,
+            StatusCode::CONFLICT,
+        ),
+        (
+            "set_arena_messages",
+            "limit_reached",
+            Some("message_secs"),
+            Some(1),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "restart_arena",
+            "limit_reached",
+            Some("restarts"),
+            None,
+            StatusCode::CONFLICT,
+        ),
+        (
+            "restart_arena",
+            "limit_reached",
+            Some("per_minute"),
+            None,
+            StatusCode::CONFLICT,
+        ),
+        (
+            "restart_arena",
+            "bad_time",
+            None,
+            None,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "restart_arena",
+            "not_running",
+            None,
+            None,
+            StatusCode::CONFLICT,
+        ),
+        (
+            "cancel_restart",
+            "no_restart",
+            None,
+            None,
+            StatusCode::CONFLICT,
+        ),
+        (
+            "arena_controls",
+            "not_found",
+            None,
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+    ];
+    for (op, code, limit, index, status) in cases {
+        let mut error = json!({"code": code, "message": "No."});
+        if let Some(l) = limit {
+            error["limit"] = json!(l);
+        }
+        if let Some(i) = index {
+            error["index"] = json!(i);
+        }
+        let app = s.call(Method::POST, &ops, Some(json!({"op": op, "args": name})));
+        let zone = answer_one(&mut ws, op, name.clone(), Err(error));
+        let ((got, answer), ()) = tokio::join!(app, zone);
+        assert_eq!(got, status, "{op} {code}: {answer}");
+        assert_eq!(answer["error"]["code"], "zone_error");
+        assert_eq!(answer["error"]["zone_code"], code, "{answer}");
+        assert_eq!(
+            answer["error"]["detail"].get("limit"),
+            limit.map(|l| json!(l)).as_ref(),
+            "{answer}"
+        );
+        assert_eq!(
+            answer["error"]["detail"].get("index"),
+            index.map(|i| json!(i)).as_ref(),
+            "{answer}"
+        );
+    }
+}
+
 /// What `list_bots` (and `set_bots`) answers for duel-pit with these bots, all playing.
 fn bot_list(names: &[&str]) -> Value {
     let bots: Vec<Value> = names
@@ -1759,6 +1935,32 @@ async fn owner_writes_are_limited_per_account_and_zone_apart_from_staff_ops() {
             .await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{op}: {answer}");
     }
+    // The control ops that change an arena count with them too (zone-link 0.16.0);
+    // arena_controls only reads, and is not counted.
+    for op in [
+        "set_arena_privacy",
+        "restart_arena",
+        "cancel_restart",
+        "set_arena_messages",
+    ] {
+        let (status, answer) = s
+            .call(
+                Method::POST,
+                &ops,
+                Some(json!({"op": op, "args": {"name": "duel-pit"}})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{op}: {answer}");
+    }
+    let name = json!({"name": "duel-pit"});
+    let app = s.call(
+        Method::POST,
+        &ops,
+        Some(json!({"op": "arena_controls", "args": name})),
+    );
+    let zone = answer_one(&mut ws, "arena_controls", name.clone(), Ok(controls()));
+    let ((status, _), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK);
     // Staff ops have their own bucket.
     let approve = json!({"name": "duel-pit"});
     let app = s.call(
@@ -1828,6 +2030,18 @@ async fn records_carry_the_pitch_and_changes_are_logged_as_their_summary_only() 
         ),
         // A kind the site does not know (zone-link 0.6.0 keeps `what` open): kept, as its kind.
         changed(8, json!({"what": "weather", "rain": "not in the spec"})),
+        // The control ops (zone-link 0.16.0): counts and flags, never names or text.
+        changed(
+            9,
+            json!({"what": "privacy", "privacy": "invite", "invited": 3,
+                   "names": ["secret"]}),
+        ),
+        changed(10, json!({"what": "restart", "at": 1_800_000_600_u64})),
+        changed(11, json!({"what": "restart", "at": null})),
+        changed(
+            12,
+            json!({"what": "messages", "greeting": true, "timed": 2, "text": "secret"}),
+        ),
     ] {
         send(&mut ws, f).await;
     }
@@ -1855,7 +2069,7 @@ async fn records_carry_the_pitch_and_changes_are_logged_as_their_summary_only() 
 
     let (_, log) = s.public(&format!("/api/zones/{zone_id}/arena-log")).await;
     let events = log["events"].as_array().expect("events");
-    assert_eq!(events.len(), 8, "{log}");
+    assert_eq!(events.len(), 12, "{log}");
     assert_eq!(
         events[0].get("change"),
         None,
@@ -1884,6 +2098,19 @@ async fn records_carry_the_pitch_and_changes_are_logged_as_their_summary_only() 
                "matches": [{"team": 0, "size": 2}]})
     );
     assert_eq!(events[7]["change"], json!({"what": "weather"}));
+    assert_eq!(
+        events[8]["change"],
+        json!({"what": "privacy", "privacy": "invite", "invited": 3})
+    );
+    assert_eq!(
+        events[9]["change"],
+        json!({"what": "restart", "at": 1_800_000_600_u64})
+    );
+    assert_eq!(events[10]["change"], json!({"what": "restart", "at": null}));
+    assert_eq!(
+        events[11]["change"],
+        json!({"what": "messages", "greeting": true, "timed": 2})
+    );
     let text = log.to_string();
     for gone in ["extra", "not in the spec", "secret", "url"] {
         assert!(!text.contains(gone), "{gone} in {text}");
