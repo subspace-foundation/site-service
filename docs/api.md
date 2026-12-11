@@ -505,7 +505,11 @@ The Hub builds the catalogue; the site reads only this much of it:
 ```
 
 `id`, `version`, `url` (`https://`), `sha256` and `signature` (at most 512 characters) are
-required; `module`, `requires` and `uses.scope` (default both scopes) are as in the bundle's
+required. When `SITE_PUBLIC_ORIGIN` is itself `http://` on this machine (the host written exactly
+`localhost`, `127.0.0.1` or `[::1]`, with an optional port: a test stack), `url` may also be
+`http://` on one of those hosts, with an optional port and a path, as a zone's `[Features] Sources`
+takes a loopback source (oss-server docs/zone-link.md); a site on any other origin takes
+`https://` only; `module`, `requires` and `uses.scope` (default both scopes) are as in the bundle's
 `feature.toml`. Any other member (a name, a summary, the publisher's key, `[uses]`) is passed to
 the page as it is. An entry that breaks these rules, or repeats an `id` and `version`, is left
 out and logged. The file is read again when it changes; one that cannot be read keeps the last

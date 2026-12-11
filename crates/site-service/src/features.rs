@@ -84,10 +84,45 @@ fn is_hex64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// What follows `http://` and a loopback host written exactly `localhost`, `127.0.0.1` or
+/// `[::1]`, and an optional `:port`: the rule oss-server's `[Features] Sources` and
+/// `[ZoneLink] Site` use for a loopback source. `None` for anything else.
+fn after_loopback_host(s: &str) -> Option<&str> {
+    let rest = s.strip_prefix("http://")?;
+    let rest = ["localhost", "127.0.0.1", "[::1]"]
+        .iter()
+        .find_map(|h| rest.strip_prefix(h))?;
+    match rest.strip_prefix(':') {
+        None => Some(rest),
+        Some(port) => {
+            let digits = port.bytes().take_while(u8::is_ascii_digit).count();
+            let ok = (1..=5).contains(&digits)
+                && port[..digits]
+                    .parse::<u32>()
+                    .is_ok_and(|p| (1..=65535).contains(&p));
+            ok.then(|| &port[digits..])
+        }
+    }
+}
+
+/// Whether `origin` (a scheme and host, like `SITE_PUBLIC_ORIGIN`) is an `http://` origin on
+/// this machine: `http://localhost:8490`, `http://127.0.0.1` or `http://[::1]:80`. A site
+/// served there is a test stack, whose Hub may serve bundles in plain HTTP on loopback.
+pub fn is_loopback_origin(origin: &str) -> bool {
+    after_loopback_host(origin.trim_end_matches('/')) == Some("")
+}
+
+/// Whether `url` is an `http://` URL on a loopback host, with a path.
+fn is_loopback_url(url: &str) -> bool {
+    after_loopback_host(url).is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// Reads `features.json`: `{"format": 1, "features": [entry, ...]}`. An entry the site cannot
 /// use (a member missing, a hash that is not one, a URL that is not `https://`) is left out and
-/// logged, so one bad entry does not take the catalogue down.
-pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
+/// logged, so one bad entry does not take the catalogue down. With `loopback_urls` (a site
+/// served on loopback itself, see [`is_loopback_origin`]) a URL may also be `http://` on
+/// `localhost`, `127.0.0.1` or `[::1]`, as a zone fetches from a loopback source.
+pub fn parse(text: &str, loopback_urls: bool) -> Result<Vec<Entry>, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
     if v.get("format").and_then(Value::as_u64) != Some(1) {
         return Err("format is not 1".into());
@@ -110,7 +145,7 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
             }
         };
         if !is_hex64(&r.sha256)
-            || !r.url.starts_with("https://")
+            || !(r.url.starts_with("https://") || (loopback_urls && is_loopback_url(&r.url)))
             || r.signature.len() > 512
             || out.iter().any(|o| o.id == r.id && o.version == r.version)
         {
@@ -138,16 +173,27 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
 /// The catalogue, read from a file and read again when the file changes.
 pub struct Catalogue {
     path: PathBuf,
+    /// Whether an entry's URL may be loopback `http://` ([`parse`]).
+    loopback_urls: bool,
     cache: Mutex<Option<(SystemTime, Arc<Vec<Entry>>)>>,
 }
 
 impl Catalogue {
     /// A catalogue read from `path` (the Hub's built `features/features.json`).
+    /// Its entries' URLs must be `https://`.
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
+            loopback_urls: false,
             cache: Mutex::new(None),
         }
+    }
+
+    /// Takes loopback `http://` URLs too (`on`), for a site served on loopback itself: set it
+    /// from [`is_loopback_origin`] of the site's own origin, never for a public site.
+    pub fn loopback_urls(mut self, on: bool) -> Self {
+        self.loopback_urls = on;
+        self
     }
 
     /// The entries now. A file that cannot be read or parsed keeps the last good list (empty at
@@ -162,7 +208,7 @@ impl Catalogue {
         {
             return list.clone();
         }
-        match read(&self.path) {
+        match read(&self.path, self.loopback_urls) {
             Ok(list) => {
                 let list = Arc::new(list);
                 if let Some(m) = mtime {
@@ -188,8 +234,11 @@ impl Catalogue {
     }
 }
 
-fn read(path: &Path) -> Result<Vec<Entry>, String> {
-    parse(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)
+fn read(path: &Path, loopback_urls: bool) -> Result<Vec<Entry>, String> {
+    parse(
+        &std::fs::read_to_string(path).map_err(|e| e.to_string())?,
+        loopback_urls,
+    )
 }
 
 // ---- resolving (spec `feature-bundle`, "Resolving against a zone") ----------------------------
@@ -361,15 +410,111 @@ mod tests {
             entry(json!({})), // listed twice
             json!({"id": "x"}),
         ]);
-        let got = parse(&text).unwrap();
+        let got = parse(&text, false).unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].scope, ["arena"]);
-        assert!(parse("{\"format\": 2, \"features\": []}").is_err());
+        assert!(parse("{\"format\": 2, \"features\": []}", false).is_err());
+    }
+
+    /// site-service#56: a site served on loopback takes bundle URLs on loopback `http://`, as a
+    /// zone does (oss-server#257); a public site takes `https://` only.
+    #[test]
+    fn loopback_urls_only_when_asked() {
+        let good = [
+            "http://localhost/features/files/x.zip",
+            "http://localhost:8490/features/files/x.zip",
+            "http://127.0.0.1:8490/x.zip",
+            "http://[::1]:65535/x.zip",
+        ];
+        let bad = [
+            "http://example.org/x.zip",
+            "http://localhost.example.org/x.zip",
+            "http://localhost@example.org/x.zip",
+            "http://127.0.0.2/x.zip",
+            "http://127.0.0.1.example.org/x.zip",
+            "http://[::2]/x.zip",
+            "http://LOCALHOST/x.zip",
+            "http://localhost:0/x.zip",
+            "http://localhost:65536/x.zip",
+            "http://localhost:/x.zip",
+            "http://localhost:84a/x.zip",
+            "http://localhost",
+            "http://localhost:8490",
+            "http://localhostx/x.zip",
+        ];
+        let versions = |urls: &[&str]| -> Vec<Value> {
+            urls.iter()
+                .enumerate()
+                .map(|(i, u)| entry(json!({"version": format!("0.{i}.0"), "url": u})))
+                .collect()
+        };
+        let https = entry(json!({"version": "9.0.0"}));
+        let mut all = versions(&good);
+        all.push(https.clone());
+        let text = list(all);
+        assert_eq!(
+            parse(&text, false).unwrap().len(),
+            1,
+            "a public site: https only"
+        );
+        assert_eq!(parse(&text, true).unwrap().len(), good.len() + 1);
+        let mut all = versions(&bad);
+        all.push(https);
+        let text = list(all);
+        let got = parse(&text, true).unwrap();
+        assert_eq!(
+            got.len(),
+            1,
+            "{:?}",
+            got.iter().map(|e| &e.url).collect::<Vec<_>>()
+        );
+        assert!(got[0].url.starts_with("https://"));
+    }
+
+    #[test]
+    fn a_loopback_origin_is_http_on_this_machine() {
+        for o in [
+            "http://localhost",
+            "http://localhost:8490",
+            "http://localhost:8490/",
+            "http://127.0.0.1:80",
+            "http://[::1]:8490",
+        ] {
+            assert!(is_loopback_origin(o), "{o}");
+        }
+        for o in [
+            "https://localhost:8490",
+            "https://example.org",
+            "http://example.org",
+            "http://localhost.example.org",
+            "http://127.0.0.2:8490",
+            "http://localhost:8490/path",
+            "http://localhost:99999",
+        ] {
+            assert!(!is_loopback_origin(o), "{o}");
+        }
+    }
+
+    #[test]
+    fn a_catalogue_takes_loopback_urls_only_when_set() {
+        let dir = std::env::temp_dir().join(format!("site-56-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("features.json");
+        std::fs::write(
+            &path,
+            list(vec![entry(
+                json!({"url": "http://localhost:8490/features/files/x.zip"}),
+            )]),
+        )
+        .unwrap();
+        assert!(Catalogue::new(&path).entries().is_empty());
+        assert_eq!(Catalogue::new(&path).loopback_urls(true).entries().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn resolving_lists_every_reason() {
-        let e = &parse(&list(vec![entry(json!({}))])).unwrap()[0];
+        let e = &parse(&list(vec![entry(json!({}))]), false).unwrap()[0];
         let mut zone = ZoneFacts {
             server_api: "0.5.0".into(),
             ..ZoneFacts::default()
