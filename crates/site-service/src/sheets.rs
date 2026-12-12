@@ -1,5 +1,5 @@
 //! What an Armory file is, from its bytes: a map, a tileset, a graphic the size of a stock sheet,
-//! or a banner. The kind the request names must be the kind the bytes are; a good file of
+//! a banner, or a map object. The kind the request names must be the kind the bytes are; a good file of
 //! another kind is refused with what it is ("This is a tileset, not a map.").
 //!
 //! - **map**: a `.lvl`, as for owner uploads: an optional `BM` tileset, then whole tiles.
@@ -7,6 +7,9 @@
 //! - **banner**: a 12×8, 8-bit BMP.
 //! - **graphic**: a BMP or PNG exactly the size of one of the stock sheets in [`SHEETS`]. Where
 //!   sheets share a size, the request names which (`sheet`).
+//! - **mapobject**: a BMP or PNG of any size up to [`MAP_OBJECT_SIDE`] on each side, at most
+//!   1 MiB: an image a zone places on a map (an LVZ image). Only asked for by name: an image that
+//!   fits a stock sheet is still a map object when the request says so.
 //!
 //! Only the headers are read: nothing is decoded. A browser draws previews itself, and a zone or
 //! client that uses a file checks it again.
@@ -83,6 +86,8 @@ pub const SHEETS: &[Sheet] = &[
 pub const TILESET: (u32, u32) = (304, 160);
 /// A banner's size.
 pub const BANNER: (u32, u32) = (12, 8);
+/// The longest side a map object may have.
+pub const MAP_OBJECT_SIDE: u32 = 1024;
 
 /// The most a file of this kind may be.
 pub fn max(kind: Kind) -> usize {
@@ -91,6 +96,7 @@ pub fn max(kind: Kind) -> usize {
         Kind::Tileset => 64 * 1024,
         // A 12×8, 8-bit BMP with a full 256-colour palette is 1,174 bytes.
         Kind::Banner => 2 * 1024,
+        Kind::MapObject => 1024 * 1024,
         Kind::Mode => 0,
     }
 }
@@ -228,7 +234,7 @@ fn found(b: &[u8]) -> Result<Found, Refused> {
         .map_err(|_| {
             refuse(
                 "invalid_file",
-                "This is not a map, a tileset, a graphic or a banner.",
+                "This is not a map, a tileset, a graphic, a banner or a map object.",
             )
         })
 }
@@ -261,6 +267,7 @@ fn a(kind: Kind) -> &'static str {
         Kind::Tileset => "a tileset",
         Kind::Graphic => "a graphic",
         Kind::Banner => "a banner",
+        Kind::MapObject => "a map object",
         Kind::Mode => "a game mode",
     }
 }
@@ -286,6 +293,21 @@ pub fn check(want: Kind, sheet: Option<&str>, bytes: &[u8]) -> Result<Checked, R
         Found::Image(i) => i,
     };
     let (w, h) = (image.width, image.height);
+    let extension = if image.png { "png" } else { "bmp" };
+    if want == Kind::MapObject {
+        if w > MAP_OBJECT_SIDE || h > MAP_OBJECT_SIDE {
+            return Err(refuse(
+                "invalid_file",
+                format!(
+                    "A map object is at most {MAP_OBJECT_SIDE}×{MAP_OBJECT_SIDE}; this image is {w}×{h}."
+                ),
+            ));
+        }
+        return Ok(Checked {
+            extension,
+            sheet: None,
+        });
+    }
     let is = kind_of(&image);
     if is != Some(want) {
         let msg = match (is, want) {
@@ -301,7 +323,6 @@ pub fn check(want: Kind, sheet: Option<&str>, bytes: &[u8]) -> Result<Checked, R
         };
         return Err(refuse("wrong_kind", msg));
     }
-    let extension = if image.png { "png" } else { "bmp" };
     match want {
         Kind::Tileset | Kind::Banner if image.bits != 8 => Err(refuse(
             "invalid_file",
@@ -423,6 +444,37 @@ mod tests {
     }
 
     #[test]
+    fn a_map_object_is_any_image_up_to_1024_on_a_side() {
+        let ok = |b: &[u8]| check(Kind::MapObject, None, b).expect("accepted");
+        assert_eq!(ok(&png(48, 48)).extension, "png");
+        assert_eq!(ok(&png(1024, 1024)).extension, "png");
+        assert_eq!(ok(&bmp(37, 5, 24)).extension, "bmp");
+        // An image the size of a stock sheet is a map object when the request says so.
+        assert_eq!(ok(&png(160, 208)).sheet, None);
+        assert_eq!(
+            code(check(Kind::MapObject, None, &png(1025, 16))),
+            (
+                "invalid_file",
+                "A map object is at most 1024×1024; this image is 1025×16.".into()
+            )
+        );
+        assert_eq!(
+            code(check(Kind::MapObject, None, &map(None))).1,
+            "This is a map, not a map object."
+        );
+        assert_eq!(
+            code(check(Kind::MapObject, Some("bombs"), &png(160, 208))).1,
+            "Only a graphic names a sheet."
+        );
+        assert_eq!(max(Kind::MapObject), 1024 * 1024);
+        // An image a map object may be is not taken for one when another kind is asked for.
+        assert_eq!(
+            code(check(Kind::Graphic, None, &png(48, 48))).0,
+            "wrong_kind"
+        );
+    }
+
+    #[test]
     fn a_good_file_of_another_kind_is_refused_with_what_it_is() {
         let cases: &[(Kind, Vec<u8>, &str)] = &[
             (Kind::Map, bmp(304, 160, 8), "This is a tileset, not a map."),
@@ -533,7 +585,7 @@ mod tests {
         assert_eq!(code(check(Kind::Graphic, None, &huge)).0, "invalid_file");
         assert_eq!(
             code(check(Kind::Map, None, b"<html>")).1,
-            "This is not a map, a tileset, a graphic or a banner."
+            "This is not a map, a tileset, a graphic, a banner or a map object."
         );
         assert_eq!(
             code(check(Kind::Map, None, &[0, 0, 0, 0])).0,

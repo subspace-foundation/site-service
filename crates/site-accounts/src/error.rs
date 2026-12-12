@@ -55,6 +55,8 @@ pub enum Error {
     ShareDaily,
     /// The account shares as many items as an account may.
     SharedFull,
+    /// The item was made by a provider whose terms do not allow sharing its output (named).
+    ProviderTerms(String),
     /// The account already has an open report on that item.
     AlreadyReported,
     /// A report or takedown reason breaks a rule; the text says which.
@@ -114,6 +116,7 @@ impl Error {
             Error::TakenDown => "taken_down",
             Error::ShareDaily => "share_limit",
             Error::SharedFull => "shared_full",
+            Error::ProviderTerms(_) => "provider_terms",
             Error::AlreadyReported => "already_reported",
             Error::InvalidReport(_) => "invalid_report",
             Error::NoSuchReport => "no_such_report",
@@ -181,6 +184,11 @@ impl fmt::Display for Error {
                 f,
                 "You share {} items, as many as an account may. Stop sharing one first.",
                 crate::foundry::SHARED_PER_ACCOUNT
+            ),
+            Error::ProviderTerms(p) => write!(
+                f,
+                "This was made with {p}, whose terms do not allow sharing what it makes. It can \
+                 stay in your Armory."
             ),
             Error::AlreadyReported => {
                 f.write_str("You have reported that already. Staff will look at it.")

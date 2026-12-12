@@ -71,6 +71,7 @@ async fn serve() -> Result<(), String> {
         }
     }
     .map_err(|e| format!("opening the database: {e}"))?;
+    accounts.set_share_blocked(cfg.share_blocked.clone());
     // The central biller, on its own thread and UDP socket, over the same database file.
     let biller = match (cfg.biller_listen, &cfg.database) {
         (Some(addr), Some(path)) => {

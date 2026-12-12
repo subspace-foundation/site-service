@@ -73,15 +73,15 @@ Times are Unix seconds.
 | `POST /api/me/uploads?kind=map\|file\|pack` | the file itself as the body | `201 {name, kind, url, size, sha256, created_at, expires_at}`: kept for an owner write to name by `url` and `sha256` (see [Owner uploads](#owner-uploads)). Needs the site's `Origin` and an arena the account owns. `403 not_an_owner`, `413 too_large`, `422 invalid_file` (not a file of that kind), `429 limit_reached` (`error.detail.limit` `"per_day"`), `409 limit_reached` (`"storage"`), `507 limit_reached` (`"site"`); `404 not_found` when the site takes no uploads |
 | `GET /api/me/uploads` | | `200 {uploads: [...], limits: {map, file, pack, per_day, storage, keep_days}}`, newest first |
 | `DELETE /api/me/uploads/{name}` | | `204`; `404 no_such_upload` if the account has none of that name. A zone that fetched it keeps its copy |
-| `GET /api/me/armory[?kind=]` | | `200 {items: [{id, kind, name, made_by, feature?, file?, url?, sha256?, sheet?, size, created_at, updated_at, kept_from?, shared?}], limits: {modes, mode_bytes, name_chars, format, files, file_bytes, file_max}}`: the account's [Armory](#armory), last changed first, without bodies. `kind` is `mode`, `map`, `tileset`, `graphic` or `banner`; `400 bad_request` for another |
-| `POST /api/me/armory/files?kind=&name=&made_by=[&sheet=]` | the file itself as the body | `201` the item, with `file`, `url` and `sha256`: a map, tileset, graphic or banner kept in the Armory (see [Armory files](#armory-files)). Needs the site's `Origin`. `422 wrong_kind` (a good file of another kind: the message says what it is), `422 which_sheet` (a graphic whose size fits several stock sheets, without `sheet`), `422 invalid_file`, `422 invalid_item` (name or credit), `413 too_large`, `409 armory_full`, `507 limit_reached` (`"site"`); `404 not_found` when the site takes no uploads |
+| `GET /api/me/armory[?kind=]` | | `200 {items: [{id, kind, name, made_by, feature?, file?, url?, sha256?, sheet?, credit?, size, created_at, updated_at, kept_from?, shared?}], limits: {modes, mode_bytes, name_chars, format, files, file_bytes, file_max, prompt_chars}}`: the account's [Armory](#armory), last changed first, without bodies. `kind` is `mode`, `map`, `tileset`, `graphic`, `banner` or `mapobject`; `400 bad_request` for another |
+| `POST /api/me/armory/files?kind=&name=&made_by=[&sheet=][&credit=]` | the file itself as the body | `201` the item, with `file`, `url`, `sha256` and `credit` if given: a map, tileset, graphic, banner or map object kept in the Armory (see [Armory files](#armory-files)). `credit` is how it was made, a JSON object in the query (see [Credits](#credits)). Needs the site's `Origin`. `422 wrong_kind` (a good file of another kind: the message says what it is), `422 which_sheet` (a graphic whose size fits several stock sheets, without `sheet`), `422 invalid_file`, `422 invalid_item` (name, `made_by` or `credit`), `413 too_large`, `409 armory_full`, `507 limit_reached` (`"site"`); `404 not_found` when the site takes no uploads |
 | `POST /api/me/armory` | a `foundation.mode/1` game mode | `201` the item with its `mode`. `422 invalid_item` (the message says what is wrong), `409 armory_full`, `413 too_large` |
 | `GET /api/me/armory/{id}` | | `200` the item with its `mode`; `404 no_such_item` for an item that is not the account's, as for one that does not exist |
 | `PUT /api/me/armory/{id}` | a `foundation.mode/1` game mode | `200` the item: it now holds this mode (a rename is a replace with a new `name`); its `id` and `created_at` stay. Errors as for `POST`, and `404 no_such_item` |
 | `PATCH /api/me/armory/{id}` | `{name}` | `200` the item, renamed: any kind (a game mode's `name` in its `mode` too). The name is 1 to 48 characters, no control characters, kept trimmed; a shared snapshot keeps the old name until the item is shared again. `422 invalid_item`, `404 no_such_item`, `400 bad_request` for another member |
 | `GET /api/me/armory/{id}/file` | | `200` a file item's bytes on the site's own origin, with the download headers of `/a/` (see [Armory files](#armory-files)); `404 no_such_item` for a game mode, as for an item that is not the account's |
 | `DELETE /api/me/armory/{id}` | | `204`; `404 no_such_item`. It also stops sharing the item |
-| `POST /api/me/armory/{id}/share` | | `200 {fid, state, reason?, shared_at, updated_at}`: shares the item in the [Foundry](#foundry), or shares it again. `404 no_such_item`, `422 invalid_item` (not credited to one of the account's own names), `409 taken_down`, `409 shared_full`, `429 share_limit` |
+| `POST /api/me/armory/{id}/share` | | `200 {fid, state, reason?, shared_at, updated_at}`: shares the item in the [Foundry](#foundry), or shares it again. `404 no_such_item`, `422 invalid_item` (not credited to one of the account's own names), `409 provider_terms` (its `credit` names a provider whose terms do not allow sharing: see [Credits](#credits)), `409 taken_down`, `409 shared_full`, `429 share_limit` |
 | `DELETE /api/me/armory/{id}/share` | | `204`: stops sharing it. `404 no_such_item`, `404 not_shared` |
 | `GET /api/foundry[?kind=mode&feature=&page=]` | | Public. `200 {items: [{fid, kind, name, made_by, feature, size, shared_at, updated_at, mine?, kept?}], page, next, per_page}`: newest share first. `400 bad_request` for another kind, a feature that is not a feature id, or a page below 1 |
 | `GET /api/foundry/{fid}` | | Public. `200` the item with its `mode`; `404 not_shared` |
@@ -567,6 +567,7 @@ a tileset, not a map.").
 | `tileset` | A 304×160, 8-bit BMP. | 64 KiB |
 | `graphic` | A BMP or PNG exactly the size of a stock sheet, below. The item's `sheet` names which. | 2 MiB |
 | `banner` | A 12×8, 8-bit BMP. A full 256-colour palette makes one 1,174 bytes. | 2 KiB |
+| `mapobject` | A BMP or PNG of any size up to 1024×1024: an image a zone places on a map (an LVZ image, such as an escort beacon). Only when the upload asks for it: an image the size of a stock sheet is a map object if `kind=mapobject`. | 1 MiB |
 
 The stock sheets a graphic can stand in for (pixel size, frame size): `ships` 360×1152 (36×36),
 `ship1` to `ship8` 360×144 (36×36), `bullets` 20×50 (5×5), `bombs` 160×208 (16×16), `mines`
@@ -603,7 +604,29 @@ client that uses a file checks it again.
   in the Armory needs no fresh upload; the zone fetches and checks it as for any owner write.
 - A file is not replaced: `PUT /api/me/armory/{id}` is for game modes, and answers
   `422 invalid_item` for a file. The Foundry routes work for every kind; a shared file's listing
-  has its `file`, `url`, `sha256` and `sheet`.
+  has its `file`, `url`, `sha256`, `sheet` and `credit`.
+
+### Credits
+
+A file may say how it was made, with `credit` in the upload's query: a JSON object,
+percent-encoded. It is kept with the item (a rename keeps it), copied into the shared snapshot
+when the item is shared, and into every copy kept from the Foundry. An item uploaded without one
+has no `credit`.
+
+| Member | |
+|---|---|
+| `source` | Required. `procedural` (a generator, from a seed), `picture` (from a picture the maker drew or loaded), `model` (rendered from a 3D model), `prompt` (an image service, from a prompt) or `restyle` (an image service's restyle of a picture). |
+| `provider` | The service or generator, as a short id such as `pixellab`, `tripo` or `shiplab`: 1 to 32 of `a`–`z`, `0`–`9`, `.`, `_`, `-`. Required for `prompt` and `restyle`. |
+| `model` | The model or generator version: 1 to 64 characters, no control characters. |
+| `prompt` | The prompt it was given: at most 500 characters (`limits.prompt_chars`), no control characters but line breaks; kept trimmed, and dropped when empty. |
+| `made_at` | When it was made, in Unix seconds. |
+
+Any other member, or a credit that breaks a rule, is `422 invalid_item`, checked before the file
+is read. Whether a provider's output may be shared is the site's call: a provider named in
+`SITE_SHIPLAB_SHARE_BLOCKED` (provider ids separated by commas; none by default) has terms that
+do not allow it, and sharing such a file is `409 provider_terms`. It still may be kept in the
+Armory. The list is for a provider whose terms change; the services the site uses today allow
+sharing what they made for a paying account.
 
 ## Foundry
 

@@ -30,7 +30,7 @@ use crate::error::Error;
 ///   staff takedowns (`foundry_takedowns`).
 /// - 12: Armory files (`armory_files`: maps, tilesets, graphics and banners, one per SHA-256),
 ///   and the `file` and `sheet` an Armory item or shared snapshot of a file kind names.
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 
 const SCHEMA_1: &str = "
 CREATE TABLE accounts (
@@ -302,6 +302,13 @@ ALTER TABLE foundry_items ADD COLUMN file TEXT;
 ALTER TABLE foundry_items ADD COLUMN sheet TEXT;
 CREATE INDEX armory_items_file ON armory_items(file);
 CREATE INDEX foundry_items_file ON foundry_items(file);
+";
+
+/// Schema 13: how an Armory file was made (`crate::armory::Credit`, as JSON), kept with the item
+/// and with its shared snapshot; `NULL` when its uploader did not say.
+const SCHEMA_13: &str = "
+ALTER TABLE armory_items ADD COLUMN credit TEXT;
+ALTER TABLE foundry_items ADD COLUMN credit TEXT;
 ";
 
 /// Schema 11: the Foundry (`crate::foundry`). A shared item is a snapshot of an Armory item: its
@@ -615,6 +622,12 @@ impl Store {
             tx.execute_batch("PRAGMA user_version = 12")?;
             tx.commit()?;
         }
+        if version < 13 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_13)?;
+            tx.execute_batch("PRAGMA user_version = 13")?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -668,6 +681,8 @@ pub struct ArmoryRow {
     pub file: Option<String>,
     /// For a graphic, the stock sheet it replaces.
     pub sheet: Option<String>,
+    /// For a file kind, how it was made (a `Credit` as JSON), if its uploader said.
+    pub credit: Option<String>,
 }
 
 /// A shared item in the Foundry (schema 11), as stored.
@@ -705,11 +720,13 @@ pub struct FoundryRow {
     pub file: Option<String>,
     /// For a graphic, the stock sheet it replaces.
     pub sheet: Option<String>,
+    /// How it was made, as the Armory item said when it was shared.
+    pub credit: Option<String>,
 }
 
 const FOUNDRY_COLS: &str = "fid, account_id, armory_id, kind, name, made_by, feature_id, body, \
                             size, sha256, shared_at, updated_at, taken_down_at, takedown_reason, \
-                            file, sheet";
+                            file, sheet, credit";
 
 fn foundry_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FoundryRow> {
     Ok(FoundryRow {
@@ -729,6 +746,7 @@ fn foundry_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FoundryRow> {
         takedown_reason: r.get(13)?,
         file: r.get(14)?,
         sheet: r.get(15)?,
+        credit: r.get(16)?,
     })
 }
 
@@ -753,7 +771,7 @@ pub struct ReportRow {
 pub const REPORTS_TO_HIDE: i64 = 3;
 
 const ARMORY_COLS: &str = "id, kind, name, made_by, feature_id, body, size, sha256, kept_from, \
-                           created_at, updated_at, file, sheet";
+                           created_at, updated_at, file, sheet, credit";
 
 fn armory_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ArmoryRow> {
     Ok(ArmoryRow {
@@ -770,6 +788,7 @@ fn armory_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ArmoryRow> {
         updated_at: r.get(10)?,
         file: r.get(11)?,
         sheet: r.get(12)?,
+        credit: r.get(13)?,
     })
 }
 
@@ -1222,7 +1241,7 @@ impl Tx<'_> {
         self.0.execute(
             &format!(
                 "INSERT INTO armory_items (account_id, {ARMORY_COLS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
             ),
             params![
                 account_id,
@@ -1238,7 +1257,8 @@ impl Tx<'_> {
                 row.created_at,
                 row.updated_at,
                 row.file,
-                row.sheet
+                row.sheet,
+                row.credit
             ],
         )?;
         Ok(())
@@ -1306,7 +1326,7 @@ impl Tx<'_> {
                      WHERE r.fid = foundry_items.fid AND r.state = 'open')
              FROM foundry_items WHERE account_id = ?1"
         ))?;
-        let rows = st.query_map(params![account_id], |r| Ok((foundry_row(r)?, r.get(16)?)))?;
+        let rows = st.query_map(params![account_id], |r| Ok((foundry_row(r)?, r.get(17)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -1358,13 +1378,14 @@ impl Tx<'_> {
         self.0.execute(
             &format!(
                 "INSERT INTO foundry_items ({FOUNDRY_COLS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                         ?17)
                  ON CONFLICT(fid) DO UPDATE SET
                     name = excluded.name, made_by = excluded.made_by,
                     feature_id = excluded.feature_id, body = excluded.body,
                     size = excluded.size, sha256 = excluded.sha256,
                     updated_at = excluded.updated_at, file = excluded.file,
-                    sheet = excluded.sheet"
+                    sheet = excluded.sheet, credit = excluded.credit"
             ),
             params![
                 row.fid,
@@ -1382,7 +1403,8 @@ impl Tx<'_> {
                 row.taken_down_at,
                 row.takedown_reason,
                 row.file,
-                row.sheet
+                row.sheet,
+                row.credit
             ],
         )?;
         Ok(())
@@ -1706,6 +1728,46 @@ mod tests {
     }
 
     #[test]
+    fn schema_13_keeps_armory_files_and_adds_credits() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v12-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v12.db");
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).expect("new"));
+        {
+            // Back to a schema 12 database with an account and a kept file.
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(
+                "ALTER TABLE armory_items DROP COLUMN credit;
+                 ALTER TABLE foundry_items DROP COLUMN credit;
+                 PRAGMA user_version = 12;
+                 INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
+                 VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
+                 INSERT INTO armory_items (id, account_id, kind, name, made_by, size, sha256,
+                                           created_at, updated_at, file)
+                 VALUES ('x', 1, 'banner', 'Flag', 'Nova', 2, '00', 1, 1, 'f.bmp');",
+            )
+            .expect("v12 rows");
+        }
+        let mut s = Store::open(&path).expect("migrate");
+        let version: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("version");
+        assert_eq!(version, SCHEMA_VERSION);
+        let tx = s.tx().expect("tx");
+        let items = tx.armory_items(1, None).expect("armory");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].file.as_deref(), Some("f.bmp"));
+        assert_eq!(
+            items[0].credit, None,
+            "what was kept before says nothing of how"
+        );
+        drop(tx);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn schema_12_keeps_the_foundry_and_adds_armory_files() {
         let dir = std::env::temp_dir().join(format!("site-accounts-v11-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
@@ -1716,7 +1778,9 @@ mod tests {
             // Back to a schema 11 database with an account and a kept mode.
             let c = Connection::open(&path).expect("open");
             c.execute_batch(
-                "DROP INDEX armory_items_file;
+                "ALTER TABLE armory_items DROP COLUMN credit;
+                 ALTER TABLE foundry_items DROP COLUMN credit;
+                 DROP INDEX armory_items_file;
                  DROP INDEX foundry_items_file;
                  ALTER TABLE armory_items DROP COLUMN file;
                  ALTER TABLE armory_items DROP COLUMN sheet;
@@ -1759,7 +1823,9 @@ mod tests {
             // Back to a schema 10 database with an account and a kept mode.
             let c = Connection::open(&path).expect("open");
             c.execute_batch(
-                "DROP INDEX armory_items_file;
+                "ALTER TABLE armory_items DROP COLUMN credit;
+                 ALTER TABLE foundry_items DROP COLUMN credit;
+                 DROP INDEX armory_items_file;
                  DROP INDEX foundry_items_file;
                  ALTER TABLE armory_items DROP COLUMN file;
                  ALTER TABLE armory_items DROP COLUMN sheet;
@@ -1838,6 +1904,7 @@ mod tests {
             updated_at: 1,
             file: None,
             sheet: None,
+            credit: Some(r#"{"source":"procedural"}"#.into()),
         };
         tx.insert_armory_item(1, &row).expect("insert");
         assert_eq!(tx.armory_item(1, "x").expect("read"), Some(row));

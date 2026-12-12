@@ -1,4 +1,4 @@
-//! Armory files over HTTP: maps, tilesets, graphics and banners are checked from their bytes and
+//! Armory files over HTTP: maps, tilesets, graphics, banners and map objects are checked from their bytes and
 //! kept once per content; they are served under `/a/` on the uploads host only, as downloads;
 //! shared snapshots and kept copies name the same file, and the tidy removes files nothing names.
 
@@ -842,4 +842,243 @@ async fn any_item_is_renamed_and_a_shared_snapshot_keeps_its_name_until_shared_a
         )
         .await;
     assert_eq!(a.status, StatusCode::BAD_REQUEST);
+}
+
+/// `s` with everything but unreserved characters percent-encoded, for a query value.
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_credit_is_kept_shared_and_copied_with_the_file() {
+    let s = site(uploads::SITE_MAX);
+    let credit = r#"{"provider":"pixellab","model":"pixflux","prompt":"  a red interceptor, top down  ","made_at":1799999000,"source":"prompt"}"#;
+    let a = s
+        .put(
+            &s.nova,
+            &format!("kind=graphic&name=Red&made_by=Nova&credit={}", enc(credit)),
+            png(160, 208),
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::CREATED, "{}", a.message());
+    let want = json!({
+        "provider": "pixellab",
+        "model": "pixflux",
+        "prompt": "a red interceptor, top down",
+        "made_at": 1799999000,
+        "source": "prompt",
+    });
+    assert_eq!(a.json()["credit"], want, "kept, the prompt trimmed");
+    let id = a.json()["id"].as_str().expect("id").to_owned();
+    let read = s
+        .send(
+            Method::GET,
+            &format!("/api/me/armory/{id}"),
+            Some(&s.nova),
+            None,
+            Vec::new(),
+        )
+        .await
+        .json();
+    assert_eq!(read["credit"], want, "read back");
+    // A rename keeps it.
+    let renamed = s
+        .send(
+            Method::PATCH,
+            &format!("/api/me/armory/{id}"),
+            Some(&s.nova),
+            None,
+            br#"{"name":"Redder"}"#.to_vec(),
+        )
+        .await
+        .json();
+    assert_eq!(renamed["credit"], want);
+    // The shared snapshot and a kept copy carry it.
+    let shared = s
+        .send(
+            Method::POST,
+            &format!("/api/me/armory/{id}/share"),
+            Some(&s.nova),
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(shared.status, StatusCode::OK, "{}", shared.message());
+    let fid = shared.json()["fid"].as_str().expect("fid").to_owned();
+    let listed = s
+        .send(
+            Method::GET,
+            "/api/foundry?kind=graphic",
+            None,
+            None,
+            Vec::new(),
+        )
+        .await
+        .json();
+    assert_eq!(listed["items"][0]["credit"], want);
+    let kept = s
+        .send(
+            Method::POST,
+            &format!("/api/foundry/{fid}/keep"),
+            Some(&s.vega),
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(kept.status, StatusCode::CREATED, "{}", kept.message());
+    assert_eq!(kept.json()["credit"], want);
+    // Without a credit, an item says nothing of how it was made.
+    let plain = s
+        .keep_file(&s.nova, "banner", "Nova", bmp(12, 8, 8, 3))
+        .await;
+    assert!(plain.get("credit").is_none());
+}
+
+#[tokio::test]
+async fn a_bad_credit_is_refused_before_the_upload_is_read() {
+    let s = site(uploads::SITE_MAX);
+    let long = format!(r#"{{"source":"picture","prompt":"{}"}}"#, "x".repeat(501));
+    for (credit, why) in [
+        ("not json", "A credit is a JSON object"),
+        (r#"{"provider":"pixellab"}"#, "A credit is a JSON object"),
+        (r#"{"source":"magic"}"#, "A credit is a JSON object"),
+        (
+            r#"{"source":"picture","colour":"red"}"#,
+            "A credit is a JSON object",
+        ),
+        (r#"{"source":"prompt"}"#, "names the provider"),
+        (
+            r#"{"source":"model","provider":"Tripo 3D"}"#,
+            "provider is 1 to 32",
+        ),
+        (long.as_str(), "at most 500 characters"),
+        (r#"{"source":"procedural","made_at":-1}"#, "Unix time"),
+    ] {
+        let a = s
+            .put(
+                &s.nova,
+                &format!("kind=graphic&name=Red&made_by=Nova&credit={}", enc(credit)),
+                png(160, 208),
+            )
+            .await;
+        assert_eq!(a.status, StatusCode::UNPROCESSABLE_ENTITY, "{credit}");
+        assert_eq!(a.code(), "invalid_item", "{credit}");
+        assert!(a.message().contains(why), "{credit}: {}", a.message());
+    }
+    // Exactly 500 characters is fine, and a procedural credit needs no provider.
+    let ok = format!(
+        r#"{{"source":"procedural","prompt":"{}"}}"#,
+        "x".repeat(500)
+    );
+    let a = s
+        .put(
+            &s.nova,
+            &format!("kind=graphic&name=Red&made_by=Nova&credit={}", enc(&ok)),
+            png(160, 208),
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::CREATED, "{}", a.message());
+    assert!(s.on_disk().len() == 1, "nothing refused was written");
+}
+
+#[tokio::test]
+async fn a_map_object_is_any_image_up_to_1024_and_1_mib() {
+    let s = site(uploads::SITE_MAX);
+    let item = s.keep_file(&s.nova, "mapobject", "Nova", png(48, 64)).await;
+    assert_eq!(item["kind"], "mapobject");
+    assert!(item["file"].as_str().expect("file").ends_with(".png"));
+    let item = s
+        .keep_file(&s.nova, "mapobject", "Nova", bmp(37, 5, 24, 9))
+        .await;
+    assert!(item["file"].as_str().expect("file").ends_with(".bmp"));
+    let big = s
+        .put(
+            &s.nova,
+            "kind=mapobject&name=Big&made_by=Nova",
+            png(2048, 16),
+        )
+        .await;
+    assert_eq!(big.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(big.code(), "invalid_file");
+    assert_eq!(
+        big.message(),
+        "A map object is at most 1024×1024; this image is 2048×16."
+    );
+    // 1 MiB and a byte: refused from its length before it is read.
+    let heavy = bmp(1000, 350, 24, 1);
+    assert!(heavy.len() > 1024 * 1024);
+    let a = s
+        .put(&s.nova, "kind=mapobject&name=Heavy&made_by=Nova", heavy)
+        .await;
+    assert_eq!(a.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let list = s
+        .send(
+            Method::GET,
+            "/api/me/armory?kind=mapobject",
+            Some(&s.nova),
+            None,
+            Vec::new(),
+        )
+        .await
+        .json();
+    assert_eq!(list["items"].as_array().expect("items").len(), 2);
+    assert_eq!(list["limits"]["file_max"]["mapobject"], 1024 * 1024);
+    assert_eq!(list["limits"]["prompt_chars"], 500);
+}
+
+#[tokio::test]
+async fn a_provider_the_site_blocks_is_kept_but_not_shared() {
+    let s = site(uploads::SITE_MAX);
+    s.state.accounts().set_share_blocked(vec!["acme".into()]);
+    let keep = |provider: &'static str| {
+        let credit = format!(r#"{{"provider":"{provider}","source":"prompt"}}"#);
+        let s = &s;
+        async move {
+            let a = s
+                .put(
+                    &s.nova,
+                    &format!(
+                        "kind=mapobject&name=Beacon&made_by=Nova&credit={}",
+                        enc(&credit)
+                    ),
+                    png(32, 32 + provider.len() as u32),
+                )
+                .await;
+            assert_eq!(a.status, StatusCode::CREATED, "{}", a.message());
+            a.json()["id"].as_str().expect("id").to_owned()
+        }
+    };
+    let blocked = keep("acme").await;
+    let a = s
+        .send(
+            Method::POST,
+            &format!("/api/me/armory/{blocked}/share"),
+            Some(&s.nova),
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::CONFLICT);
+    assert_eq!(a.code(), "provider_terms");
+    assert!(a.message().contains("acme"), "{}", a.message());
+    // Others share as before, Tripo among them.
+    let fine = keep("tripo").await;
+    let a = s
+        .send(
+            Method::POST,
+            &format!("/api/me/armory/{fine}/share"),
+            Some(&s.nova),
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(a.status, StatusCode::OK, "{}", a.message());
 }

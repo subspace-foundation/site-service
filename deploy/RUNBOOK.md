@@ -64,6 +64,7 @@ SITE_TRUST_PROXY=1                 # the proxy below is on the same host and set
 | `SITE_UPLOADS` | (off) | Folder for owner uploads (maps, level files, cosmetic packs for owned arenas; made if missing). Needs `SITE_UPLOADS_URL`. Keep it outside the public site's folder and off any static server: only the service serves it, as downloads. |
 | `SITE_UPLOADS_URL` | (off) | Public base the uploads are served under, on a host other than the site's, for example `https://files.example.org/u`. Route that host's `/u/` (and nothing else) to the service's `/u/`, passing the `Host` header on: `/u/` answers only that host. Zones list the host in `[Arenas] Sources` to fetch from it. |
 | `SITE_UPLOADS_MAX` | `2G` | The most all uploads together may hold (`K`, `M`, `G`: powers of 1024). Past it, or with less than 1 GiB free on the folder's disk, uploads are refused until old ones expire. |
+| `SITE_SHIPLAB_SHARE_BLOCKED` | (none) | Provider ids, separated by commas, whose output the Foundry does not share because their terms do not allow it (`409 provider_terms`). Such files still may be kept in the Armory. See "Credits" in `docs/api.md`. |
 | `SITE_BILLER_LISTEN` | (off) | UDP `address:port` for the central biller, for example `0.0.0.0:1850`. Needs `SITE_DATABASE` to be a file. See "The central biller". |
 | `RUST_LOG` | `info` | Log filter. |
 
