@@ -37,6 +37,7 @@
 //! in front of the real one.
 
 pub mod armory;
+pub mod armory_sets;
 pub mod error;
 pub mod foundry;
 pub mod guest_names;

@@ -43,6 +43,8 @@ pub enum Error {
     ArmoryFull,
     /// The account keeps no item with that id.
     NoSuchItem,
+    /// The account has no Armory set with that id.
+    NoSuchSet,
     /// No shared item has that id, or it is not in the listing (taken down, or under review).
     NotShared,
     /// The account shared that item itself.
@@ -110,6 +112,7 @@ impl Error {
             Error::InvalidItem(_) => "invalid_item",
             Error::ArmoryFull => "armory_full",
             Error::NoSuchItem => "no_such_item",
+            Error::NoSuchSet => "no_such_set",
             Error::NotShared => "not_shared",
             Error::OwnItem => "own_item",
             Error::AlreadyKept => "already_kept",
@@ -169,6 +172,7 @@ impl fmt::Display for Error {
                 crate::armory::MODES_PER_ACCOUNT
             ),
             Error::NoSuchItem => f.write_str("Your Armory has nothing with that id."),
+            Error::NoSuchSet => f.write_str("You have no set with that id."),
             Error::NotShared => f.write_str("Nothing with that id is shared in the Foundry."),
             Error::OwnItem => f.write_str("That is one you shared yourself."),
             Error::AlreadyKept => f.write_str("You already keep a copy of that in your Armory."),

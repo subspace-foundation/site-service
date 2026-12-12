@@ -30,7 +30,11 @@ use crate::error::Error;
 ///   staff takedowns (`foundry_takedowns`).
 /// - 12: Armory files (`armory_files`: maps, tilesets, graphics and banners, one per SHA-256),
 ///   and the `file` and `sheet` an Armory item or shared snapshot of a file kind names.
-pub const SCHEMA_VERSION: i64 = 13;
+/// - 13: how an Armory file was made (`credit`).
+/// - 14: what an account wears from its Armory (`armory_slots`), its sets (`armory_sets`,
+///   `armory_set_items`), the icons a single-icon item holds (`armory_cells`) and the single-icon
+///   items it wears (`armory_patches`); see `crate::armory_sets`.
+pub const SCHEMA_VERSION: i64 = 14;
 
 const SCHEMA_1: &str = "
 CREATE TABLE accounts (
@@ -309,6 +313,45 @@ CREATE INDEX foundry_items_file ON foundry_items(file);
 const SCHEMA_13: &str = "
 ALTER TABLE armory_items ADD COLUMN credit TEXT;
 ALTER TABLE foundry_items ADD COLUMN credit TEXT;
+";
+
+/// Schema 14: wearing Armory items (`crate::armory_sets`). A slot is a ship (`slot` = `ship`,
+/// `ship` 1 to 8) or a sheet kind (`slot` = the stock sheet's name, or `banner`), for every ship
+/// (`ship` 0) or, for the kinds a ship's own shots wear, for one ship. An item is in at most one
+/// set, at `pos` (the order it was put in). Removing an item takes it out of every slot, set and
+/// worn patch; removing a set leaves its items, outside any set.
+const SCHEMA_14: &str = "
+CREATE TABLE armory_slots (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    slot       TEXT NOT NULL,
+    ship       INTEGER NOT NULL,
+    item_id    TEXT NOT NULL REFERENCES armory_items(id) ON DELETE CASCADE,
+    PRIMARY KEY (account_id, slot, ship)
+);
+CREATE INDEX armory_slots_item ON armory_slots(item_id);
+CREATE TABLE armory_sets (
+    id         TEXT PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX armory_sets_account ON armory_sets(account_id, created_at);
+CREATE TABLE armory_set_items (
+    item_id TEXT PRIMARY KEY REFERENCES armory_items(id) ON DELETE CASCADE,
+    set_id  TEXT NOT NULL REFERENCES armory_sets(id) ON DELETE CASCADE,
+    pos     INTEGER NOT NULL
+);
+CREATE INDEX armory_set_items_set ON armory_set_items(set_id, pos);
+CREATE TABLE armory_cells (
+    item_id TEXT PRIMARY KEY REFERENCES armory_items(id) ON DELETE CASCADE,
+    cells   TEXT NOT NULL
+);
+CREATE TABLE armory_patches (
+    item_id    TEXT PRIMARY KEY REFERENCES armory_items(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    pos        INTEGER NOT NULL
+);
+CREATE INDEX armory_patches_account ON armory_patches(account_id, pos);
 ";
 
 /// Schema 11: the Foundry (`crate::foundry`). A shared item is a snapshot of an Armory item: its
@@ -626,6 +669,12 @@ impl Store {
             let tx = self.db.transaction()?;
             tx.execute_batch(SCHEMA_13)?;
             tx.execute_batch("PRAGMA user_version = 13")?;
+            tx.commit()?;
+        }
+        if version < 14 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_14)?;
+            tx.execute_batch("PRAGMA user_version = 14")?;
             tx.commit()?;
         }
         Ok(())
@@ -1624,6 +1673,167 @@ impl Tx<'_> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    // ---- wearing Armory items (schema 14, `crate::armory_sets`) ----
+
+    /// The account's slots: (slot, ship, item id), in a stable order.
+    pub fn armory_slots(&self, account_id: i64) -> Result<Vec<(String, i64, String)>, Error> {
+        let mut st = self.0.prepare(
+            "SELECT slot, ship, item_id FROM armory_slots WHERE account_id = ?1 ORDER BY slot, ship",
+        )?;
+        let rows = st.query_map(params![account_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Puts `item_id` on a slot, replacing what was there.
+    pub fn put_armory_slot(
+        &self,
+        account_id: i64,
+        slot: &str,
+        ship: i64,
+        item_id: &str,
+    ) -> Result<(), Error> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO armory_slots (account_id, slot, ship, item_id) VALUES (?1, ?2, ?3, ?4)",
+            params![account_id, slot, ship, item_id],
+        )?;
+        Ok(())
+    }
+
+    /// Empties a slot. False if it was empty.
+    pub fn clear_armory_slot(&self, account_id: i64, slot: &str, ship: i64) -> Result<bool, Error> {
+        Ok(self.0.execute(
+            "DELETE FROM armory_slots WHERE account_id = ?1 AND slot = ?2 AND ship = ?3",
+            params![account_id, slot, ship],
+        )? > 0)
+    }
+
+    /// The account's sets: (id, name, created at), oldest first.
+    pub fn armory_sets(&self, account_id: i64) -> Result<Vec<(String, String, i64)>, Error> {
+        let mut st = self.0.prepare(
+            "SELECT id, name, created_at FROM armory_sets WHERE account_id = ?1 ORDER BY created_at, rowid",
+        )?;
+        let rows = st.query_map(params![account_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Where the account's items stand in its sets: (set id, item id, place), in set order.
+    pub fn armory_set_items(&self, account_id: i64) -> Result<Vec<(String, String, i64)>, Error> {
+        let mut st = self.0.prepare(
+            "SELECT m.set_id, m.item_id, m.pos FROM armory_set_items m
+             JOIN armory_sets s ON s.id = m.set_id
+             WHERE s.account_id = ?1 ORDER BY m.set_id, m.pos, m.item_id",
+        )?;
+        let rows = st.query_map(params![account_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Adds a set.
+    pub fn insert_armory_set(
+        &self,
+        account_id: i64,
+        id: &str,
+        name: &str,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.0.execute(
+            "INSERT INTO armory_sets (id, account_id, name, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![id, account_id, name, now],
+        )?;
+        Ok(())
+    }
+
+    /// Renames one of the account's sets. False if it has none with that id.
+    pub fn rename_armory_set(&self, account_id: i64, id: &str, name: &str) -> Result<bool, Error> {
+        Ok(self.0.execute(
+            "UPDATE armory_sets SET name = ?3 WHERE account_id = ?1 AND id = ?2",
+            params![account_id, id, name],
+        )? > 0)
+    }
+
+    /// Removes one of the account's sets (its items stay, in no set). False if it has none with that id.
+    pub fn delete_armory_set(&self, account_id: i64, id: &str) -> Result<bool, Error> {
+        Ok(self.0.execute(
+            "DELETE FROM armory_sets WHERE account_id = ?1 AND id = ?2",
+            params![account_id, id],
+        )? > 0)
+    }
+
+    /// Puts an item at the end of a set, out of any other.
+    pub fn put_in_armory_set(&self, set_id: &str, item_id: &str) -> Result<(), Error> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO armory_set_items (item_id, set_id, pos)
+             VALUES (?2, ?1, (SELECT COALESCE(MAX(pos), 0) + 1 FROM armory_set_items WHERE set_id = ?1))",
+            params![set_id, item_id],
+        )?;
+        Ok(())
+    }
+
+    /// Takes an item out of whatever set it is in. False if it was in none.
+    pub fn take_out_of_armory_set(&self, item_id: &str) -> Result<bool, Error> {
+        Ok(self.0.execute(
+            "DELETE FROM armory_set_items WHERE item_id = ?1",
+            params![item_id],
+        )? > 0)
+    }
+
+    /// The account's single-icon items: (item id, cells as kept, "13,23").
+    pub fn armory_cells(&self, account_id: i64) -> Result<Vec<(String, String)>, Error> {
+        let mut st = self.0.prepare(
+            "SELECT c.item_id, c.cells FROM armory_cells c JOIN armory_items i ON i.id = c.item_id
+             WHERE i.account_id = ?1 ORDER BY c.item_id",
+        )?;
+        let rows = st.query_map(params![account_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Sets the cells an item holds, or makes it a whole sheet again with `None`.
+    pub fn set_armory_cells(&self, item_id: &str, cells: Option<&str>) -> Result<(), Error> {
+        match cells {
+            Some(c) => self.0.execute(
+                "INSERT OR REPLACE INTO armory_cells (item_id, cells) VALUES (?1, ?2)",
+                params![item_id, c],
+            )?,
+            None => self.0.execute(
+                "DELETE FROM armory_cells WHERE item_id = ?1",
+                params![item_id],
+            )?,
+        };
+        Ok(())
+    }
+
+    /// The single-icon items the account wears, in the order they were put on (later on top).
+    pub fn armory_patches(&self, account_id: i64) -> Result<Vec<String>, Error> {
+        let mut st = self.0.prepare(
+            "SELECT item_id FROM armory_patches WHERE account_id = ?1 ORDER BY pos, item_id",
+        )?;
+        let rows = st.query_map(params![account_id], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Wears a single-icon item on top of the others.
+    pub fn wear_armory_patch(&self, account_id: i64, item_id: &str) -> Result<(), Error> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO armory_patches (item_id, account_id, pos)
+             VALUES (?2, ?1, (SELECT COALESCE(MAX(pos), 0) + 1 FROM armory_patches WHERE account_id = ?1))",
+            params![account_id, item_id],
+        )?;
+        Ok(())
+    }
+
+    /// Takes off a worn single-icon item. False if it was not worn.
+    pub fn take_off_armory_patch(&self, account_id: i64, item_id: &str) -> Result<bool, Error> {
+        Ok(self.0.execute(
+            "DELETE FROM armory_patches WHERE account_id = ?1 AND item_id = ?2",
+            params![account_id, item_id],
+        )? > 0)
+    }
+
     /// How many file items the account keeps, and their bytes together.
     pub fn armory_file_use(&self, account_id: i64) -> Result<(i64, i64), Error> {
         Ok(self.0.query_row(
@@ -1697,6 +1907,11 @@ impl Tx<'_> {
 
 #[cfg(test)]
 mod tests {
+    /// Drops schema 14's tables, as the first step back to an older database.
+    const DROP_14: &str = "DROP TABLE IF EXISTS armory_patches; DROP TABLE IF EXISTS armory_cells;
+                           DROP TABLE IF EXISTS armory_set_items; DROP TABLE IF EXISTS armory_sets;
+                           DROP TABLE IF EXISTS armory_slots;";
+
     use super::*;
 
     #[test]
@@ -1737,6 +1952,7 @@ mod tests {
         {
             // Back to a schema 12 database with an account and a kept file.
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "ALTER TABLE armory_items DROP COLUMN credit;
                  ALTER TABLE foundry_items DROP COLUMN credit;
@@ -1777,6 +1993,7 @@ mod tests {
         {
             // Back to a schema 11 database with an account and a kept mode.
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "ALTER TABLE armory_items DROP COLUMN credit;
                  ALTER TABLE foundry_items DROP COLUMN credit;
@@ -1822,6 +2039,7 @@ mod tests {
         {
             // Back to a schema 10 database with an account and a kept mode.
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "ALTER TABLE armory_items DROP COLUMN credit;
                  ALTER TABLE foundry_items DROP COLUMN credit;
@@ -1870,6 +2088,7 @@ mod tests {
         {
             // Back to a schema 9 database with an account.
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "DROP TABLE armory_items;
                  DROP TABLE armory_files;
@@ -1923,6 +2142,7 @@ mod tests {
         {
             // Back to a schema 8 database with an owned arena.
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "ALTER TABLE link_arenas DROP COLUMN comods;
                  DROP TABLE armory_items;
@@ -1963,6 +2183,7 @@ mod tests {
         {
             // Back to a schema 7 database with a named zone.
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "ALTER TABLE link_arenas DROP COLUMN comods;
                  ALTER TABLE link_zones DROP COLUMN play_url;
@@ -2001,6 +2222,7 @@ mod tests {
         {
             // Back to a schema 6 database with an owned arena.
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "DROP TABLE link_arena_players;
                  DROP INDEX link_arenas_directory;
@@ -2060,6 +2282,7 @@ mod tests {
         {
             // Back to a schema 5 database with an event in its log.
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "DROP TABLE link_arena_players;
                  DROP INDEX link_arenas_directory;
@@ -2121,6 +2344,7 @@ mod tests {
         {
             let c = Connection::open(&path).expect("open");
             c.execute_batch(SCHEMA_1).expect("schema 1");
+            c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "PRAGMA user_version = 1;
                  INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
@@ -2154,6 +2378,7 @@ mod tests {
             c.execute_batch(SCHEMA_1).expect("1");
             c.execute_batch(SCHEMA_2).expect("2");
             c.execute_batch(SCHEMA_3).expect("3");
+            c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "PRAGMA user_version = 3;
                  INSERT INTO accounts (id, email, email_key, email_verified_at, password_hash,

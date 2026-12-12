@@ -23,7 +23,7 @@ use crate::{ApiError, ApiResult, AppState, run, session_account, sheets, take_al
 
 /// Whether `id` could be an item id (16 base64url characters), so nothing else reaches the
 /// database.
-fn is_item_id(id: &str) -> bool {
+pub(crate) fn is_item_id(id: &str) -> bool {
     id.len() == 16
         && id
             .bytes()
@@ -75,7 +75,7 @@ fn item_json(st: &AppState, item: impl serde::Serialize) -> ApiResult<Value> {
 }
 
 /// The account a write is for, after its bucket is taken.
-async fn writer(st: &AppState, headers: &HeaderMap) -> ApiResult<i64> {
+pub(crate) async fn writer(st: &AppState, headers: &HeaderMap) -> ApiResult<i64> {
     let acct = session_account(st, headers).await?;
     take_all(st, &[(Scope::Armory, &acct.id.to_string())])?;
     Ok(acct.id)
