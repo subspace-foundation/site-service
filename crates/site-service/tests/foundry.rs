@@ -162,6 +162,7 @@ fn mode(name: &str, by: &str) -> Value {
         "made_by": by,
         "feature": {"id": "foundation.duel", "version": "0.2.0"},
         "settings": {"rounds": 3},
+        "graphics": {"flag": {"from": "mine", "id": "AbCdEfGh12345678", "name": "Gold flag"}},
     })
 }
 
@@ -234,6 +235,11 @@ async fn an_owner_shares_anyone_browses_and_stopping_hides_it() {
         )
         .await;
     assert_eq!(one.body["mode"]["settings"]["rounds"], 3);
+    assert_eq!(
+        one.body["mode"]["graphics"]["flag"],
+        json!({"from": "mine", "id": "AbCdEfGh12345678", "name": "Gold flag"}),
+        "a share carries the graphics picks as they are"
+    );
     assert_eq!(one.body["mine"], true);
 
     let a = s
@@ -274,6 +280,18 @@ async fn a_member_keeps_a_copy_once_and_sharing_needs_their_own_credit() {
     assert_eq!(a.body["made_by"], "Nova");
     assert_eq!(a.body["kept_from"], fid.as_str());
     let copy = a.body["id"].as_str().expect("id").to_owned();
+    let read = s
+        .send(
+            Method::GET,
+            &format!("/api/me/armory/{copy}"),
+            Some(&s.vega),
+            None,
+        )
+        .await;
+    assert_eq!(
+        read.body["mode"]["graphics"]["flag"]["name"], "Gold flag",
+        "a kept copy too"
+    );
     let a = s.send(Method::POST, &keep, Some(&s.vega), None).await;
     assert_eq!((a.status, a.code()), (StatusCode::CONFLICT, "already_kept"));
     let list = s

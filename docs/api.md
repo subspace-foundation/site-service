@@ -542,7 +542,8 @@ version keeps **game modes**, as the game mode wizard saves them:
   "made_by": "Nova",
   "feature": {"id": "foundation.duel", "version": "0.2.0"},
   "settings": {"rounds": 3, "sudden_death": true},
-  "placed": {"map_sha256": "<64 hex digits>", "settings": {"arena_box": [10, 10, 40, 40]}}
+  "placed": {"map_sha256": "<64 hex digits>", "settings": {"arena_box": [10, 10, 40, 40]}},
+  "graphics": {"flag": {"from": "mine", "id": "<an Armory item id>", "name": "Gold flag"}}
 }
 ```
 
@@ -554,6 +555,7 @@ version keeps **game modes**, as the game mode wizard saves them:
 | `feature` | `{id, version}`: the feature the mode configures, by the `feature-bundle` id (1 to 64 of `a`-`z`, `0`-`9`, `.`, `_`, `-`) and version (`major.minor.patch`) rules. It need not be in the Hub's catalogue: zones also offer their operator's own modules. |
 | `settings` | The owner settings that differ from the feature's defaults, at most 200. A key is 1 to 64 printable characters with no space; a value is a string, a number, `true` or `false`, or a list of numbers or of lists of numbers (a region, a path), at most 512 numbers. |
 | `placed` | Optional. Map-bound settings (`settings`, as above) and the SHA-256 of the map they were placed on (`map_sha256`, lower-case hex), so a page can tell whether they fit another arena's map. |
+| `graphics` | Optional. The owner's pick for each graphics slot of the mode's bundle (the flag, the Escort beacon: the site's slot table says which a bundle has), at most 8, by slot id (1 to 32 of `a`-`z`, `0`-`9`, `_`, `-`). A pick is `{"from": "stock"}` (the slot's stock picture, or the game's own), or `{"from": "mine" \| "foundry", "id", "name"}`: a file in the owner's Armory or a Foundry share, by its id (1 to 64 of `A`-`Z`, `a`-`z`, `0`-`9`, `_`, `-`), with an optional `name` of at most 48 characters and no control characters, shown on the pick. Nothing else may be in a pick. The site doesn't check that the file exists or fits the slot: that is checked when the mode is applied. A Foundry share and a kept copy carry the picks as they are. |
 
 Nothing else may be in the object, and it is at most 16 KiB. The site checks the shape only: the
 zone checks every setting again when the mode is installed, as for any owner install. An
