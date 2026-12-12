@@ -577,7 +577,9 @@ The stock sheets a graphic can stand in for (pixel size, frame size): `ships` 36
 `repel` 480×192 (96×96), `shield` 160×16 (16×16), `super` 160×16 (16×16), `powerb` 160×48
 (16×16), `goal` 144×32 (16×16), `flag` 160×32 (16×16), `warppnt` 160×16 (16×16), `wall` 160×32
 (16×16), `over1` 240×32 (16×16), `over2` 320×96 (32×32), `over3` 240×32 (16×16), `over4`
-480×192 (96×96), `over5` 320×480 (80×80), `gradient` 14×8. Where sheets share a size
+480×192 (96×96), `over5` 320×480 (80×80), `gradient` 14×8, and the screen and HUD sheets: `engyfont` 160×24 (16×24, the
+energy digits), `hlthbar` 232×28 (116×28), `icons` 234×144 (26×24), `icondoor` 132×26 (11×13),
+`tallfont` 384×192 (8×12) and `colors` 128×40 (one frame). Where sheets share a size
 (`ship1`–`ship8`; `prizes`, `shield`, `super`, `warppnt`; `flag`, `wall`; `over1`, `over3`;
 `repel`, `over4`), the upload names one with `sheet`, or is refused with `which_sheet` and the
 names that fit. Only the headers are read: previews are the browser's own work, and a zone or

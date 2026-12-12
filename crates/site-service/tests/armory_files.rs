@@ -1082,3 +1082,23 @@ async fn a_provider_the_site_blocks_is_kept_but_not_shared() {
         .await;
     assert_eq!(a.status, StatusCode::OK, "{}", a.message());
 }
+
+#[tokio::test]
+async fn the_hud_sheets_and_energy_digits_are_kept_as_graphics() {
+    let s = site(uploads::SITE_MAX);
+    for (body, sheet, ext) in [
+        (png(160, 24), "engyfont", "png"),
+        (bmp(384, 192, 8, 2), "tallfont", "bmp"),
+        (png(232, 28), "hlthbar", "png"),
+        (png(234, 144), "icons", "png"),
+        (png(132, 26), "icondoor", "png"),
+        (png(128, 40), "colors", "png"),
+    ] {
+        let item = s.keep_file(&s.nova, "graphic", "Nova", body).await;
+        assert_eq!(item["sheet"], sheet);
+        assert!(
+            item["file"].as_str().expect("file").ends_with(ext),
+            "{sheet}"
+        );
+    }
+}
