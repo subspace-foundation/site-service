@@ -83,6 +83,17 @@ Times are Unix seconds.
 | `DELETE /api/me/armory/{id}` | | `204`; `404 no_such_item`. It also stops sharing the item |
 | `POST /api/me/armory/{id}/share` | | `200 {fid, state, reason?, shared_at, updated_at}`: shares the item in the [Foundry](#foundry), or shares it again. `404 no_such_item`, `422 invalid_item` (not credited to one of the account's own names), `409 provider_terms` (its `credit` names a provider whose terms do not allow sharing: see [Credits](#credits)), `409 taken_down`, `409 shared_full`, `429 share_limit` |
 | `DELETE /api/me/armory/{id}/share` | | `204`: stops sharing it. `404 no_such_item`, `404 not_shared` |
+| `GET /api/me/armory/slots` | | `200 {slots: [{slot, ship, item}], patches: [{item, cells}], cells: {id: [n]}, rules: {per_ship, ships}}`: what the account [wears](#wearing-armory-items) |
+| `PUT /api/me/armory/slots` | `{slot, ship, item}` | `200` as `GET`: `item` (an id, or `null` to empty the slot) on `slot` for `ship`. `422 invalid_item` (the message says why: the wrong sheet for the slot, a ship number the slot doesn't take, a kind that isn't worn), `404 no_such_item` |
+| `PUT /api/me/armory/{id}/cells` | `{cells}` | `200` as `GET /api/me/armory/slots`: the icons an item of the `icons` sheet holds (cell numbers 0 to 53; `null` or all 54 for the whole sheet). It is taken off wherever it was worn. `422 invalid_item`, `404 no_such_item` |
+| `POST /api/me/armory/{id}/wear` | | `200` as `GET /api/me/armory/slots`: wears a single-icon item over the icons sheet, taking off any worn one holding one of its cells. `422 invalid_item` (a whole sheet), `404 no_such_item` |
+| `POST /api/me/armory/{id}/off` | | `200` as `GET /api/me/armory/slots`: takes a worn single-icon item off. `422 invalid_item` (not worn), `404 no_such_item` |
+| `GET /api/me/armory/sets` | | `200 {sets: [{id, name, created_at, items: [id]}], limits: {sets, name_chars}}`: the account's sets, oldest first, items in the order they were put in |
+| `POST /api/me/armory/sets` | `{name}` | `201` the new, empty set. `422 invalid_item` (the name, or 50 sets already) |
+| `PATCH /api/me/armory/sets/{id}` | `{name}` | `200` the set, renamed. `422 invalid_item`, `404 no_such_set` |
+| `DELETE /api/me/armory/sets/{id}` | | `204`; its items stay in the Armory, in no set. `404 no_such_set` |
+| `PUT /api/me/armory/sets/{id}/items` | `{item, in}` | `200` the set: with `in: true` the item goes at its end (out of any other set); with `in: false` it comes out. `422 invalid_item` (not in this set), `404 no_such_set`, `404 no_such_item` |
+| `POST /api/me/armory/sets/{id}/apply` | `{ships?, preview?}` | `200 {steps: [{item, name, slot, ship, over, replaces, same}], skipped: [{item, name, why}], applied}`: wears the set (see [Wearing Armory items](#wearing-armory-items)), or with `preview: true` only says what it would do. `ships` maps a ship item's id to its ship (1 to 8, or 0 to leave it out). `422 invalid_item` (two ships on one ship: nothing changes), `404 no_such_set` |
 | `GET /api/foundry[?kind=mode&feature=&page=]` | | Public. `200 {items: [{fid, kind, name, made_by, feature, size, shared_at, updated_at, mine?, kept?}], page, next, per_page}`: newest share first. `400 bad_request` for another kind, a feature that is not a feature id, or a page below 1 |
 | `GET /api/foundry/{fid}` | | Public. `200` the item with its `mode`; `404 not_shared` |
 | `GET /api/foundry/{fid}/file` | | Public. `200` a shared file's bytes on the site's own origin, with the download headers of `/a/`; `404 not_shared` for a game mode, as for an item that is not shared, is under review or was taken down. Limited as `GET /api/foundry/{fid}` |
@@ -629,6 +640,32 @@ is read. Whether a provider's output may be shared is the site's call: a provide
 do not allow it, and sharing such a file is `409 provider_terms`. It still may be kept in the
 Armory. The list is for a provider whose terms change; the services the site uses today allow
 sharing what they made for a paying account.
+
+## Wearing Armory items
+
+What an account wears from its Armory in place of the stock graphics: the website's previews
+show it (a client may read it later; no zone does yet). Every write needs the site's `Origin`
+and counts against the Armory rate limit.
+
+- **Slots.** A slot is `ship` (with `ship` 1 to 8) or a sheet kind: the name of a stock sheet, or
+  `banner`. A ship slot takes a graphic kept as any of `ship1` to `ship8` (all eight have the
+  same layout); a sheet kind takes a graphic of that sheet (or a banner, for `banner`). The kinds
+  a ship's own shots wear (`bullets`, `bombs`, `mines`, `shrapnel`) hold one item for every ship
+  (`ship` 0) and one for each ship over it; every other kind holds one, with `ship` 0. The sheet
+  of all eight ships (`ships`), maps, tilesets, game modes and map objects are not worn.
+- **Single icons.** An item of the HUD icons sheet (`icons`: 26×24 cells, 9 to a row, 54 in all,
+  numbered from the top left) may hold only some of its cells. It is not put on a slot: worn, it
+  goes over whatever icons sheet is in use and changes only its cells. Any number are worn at
+  once; wearing one takes off any worn one that holds one of the same cells, so each cell has one
+  answer. Later ones are on top.
+- **Sets.** Named groups of an account's items ("Money": coins as bullets, bags as bombs); an item
+  is in at most one set. Applying a set wears each item: a ship on the ship chosen for it (at first
+  ships 1, 2, 3… in set order), any other graphic on its kind for every ship, the set's first of a
+  kind winning; single icons last, over the sheet, the first holding a cell winning. Items that
+  can't be worn, or lose to an earlier one, are listed in `skipped` with why. Each step says what
+  it `replaces` (by id) and whether it is the `same` as what is worn now.
+- Removing an item takes it off every slot, out of its set and off the worn icons. Removing a set
+  keeps its items.
 
 ## Foundry
 

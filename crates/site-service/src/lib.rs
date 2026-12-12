@@ -6,6 +6,7 @@
 
 pub mod admin;
 mod armory;
+mod armory_slots;
 pub mod config;
 pub mod features;
 mod foundry;
@@ -26,7 +27,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -216,6 +217,26 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/me/armory/{id}/file", get(armory::file))
         .route(
+            "/api/me/armory/slots",
+            get(armory_slots::slots).put(armory_slots::put_slot),
+        )
+        .route(
+            "/api/me/armory/sets",
+            get(armory_slots::sets).post(armory_slots::new_set),
+        )
+        .route(
+            "/api/me/armory/sets/{id}",
+            patch(armory_slots::rename_set).delete(armory_slots::remove_set),
+        )
+        .route(
+            "/api/me/armory/sets/{id}/items",
+            put(armory_slots::put_item),
+        )
+        .route("/api/me/armory/sets/{id}/apply", post(armory_slots::apply))
+        .route("/api/me/armory/{id}/cells", put(armory_slots::put_cells))
+        .route("/api/me/armory/{id}/wear", post(armory_slots::wear))
+        .route("/api/me/armory/{id}/off", post(armory_slots::off))
+        .route(
             "/api/me/armory/{id}/share",
             post(foundry::share).delete(foundry::unshare),
         )
@@ -304,9 +325,11 @@ impl From<Error> for ApiError {
             Error::UploadLimit(site_accounts::UploadLimit::Site) => {
                 StatusCode::INSUFFICIENT_STORAGE
             }
-            Error::NoSuchUpload | Error::NoSuchItem | Error::NotShared | Error::NoSuchReport => {
-                StatusCode::NOT_FOUND
-            }
+            Error::NoSuchUpload
+            | Error::NoSuchItem
+            | Error::NoSuchSet
+            | Error::NotShared
+            | Error::NoSuchReport => StatusCode::NOT_FOUND,
             Error::InvalidItem(_) | Error::InvalidReport(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Error::ArmoryFull
             | Error::OwnItem
