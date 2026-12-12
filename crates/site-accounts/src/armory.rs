@@ -10,7 +10,8 @@
 //!   "made_by": "Nova",
 //!   "feature": { "id": "foundation.duel", "version": "0.2.0" },
 //!   "settings": { "rounds": 3, "sudden_death": true },
-//!   "placed": { "map_sha256": "…64 hex…", "settings": { "arena_box": [10, 10, 40, 40] } }
+//!   "placed": { "map_sha256": "…64 hex…", "settings": { "arena_box": [10, 10, 40, 40] } },
+//!   "graphics": { "flag": { "from": "mine", "id": "…16 base64url…", "name": "Gold flag" } }
 //! }
 //! ```
 //!
@@ -24,6 +25,11 @@
 //!   again when the mode is installed, as it does for any owner install.
 //! - `placed` (optional): map-bound settings, with the SHA-256 of the map they were placed on, so
 //!   the wizard can tell whether they fit another arena's map.
+//! - `graphics` (optional): the owner's pick for each graphics slot the mode's bundle has (the
+//!   site's slot table says which), by slot id: `{"from": "stock"}` (the slot's stock picture or
+//!   the game's own), or `{"from": "mine" | "foundry", "id", "name"?}` (a file in the owner's
+//!   Armory, or a Foundry share). At most [`GRAPHICS_MAX`] slots. Whether the file exists, fits
+//!   the slot, or is the applier's to use is checked when the mode is applied, not here.
 //!
 //! Anything else in the object, or a body over [`MODE_MAX_BYTES`], is refused. An account keeps
 //! at most [`MODES_PER_ACCOUNT`] modes; replacing one is not keeping a new one.
@@ -63,6 +69,8 @@ pub const ITEM_NAME_MAX: usize = 48;
 const SETTINGS_MAX: usize = 200;
 /// The most numbers a list value may hold, all levels together.
 const LIST_MAX: usize = 512;
+/// The most graphics slots a mode may pick for.
+pub const GRAPHICS_MAX: usize = 8;
 
 /// What an Armory item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -349,7 +357,7 @@ pub fn check_mode(bytes: &[u8], names: &[PilotName]) -> Result<Mode, Error> {
     if let Some(k) = o.keys().find(|k| {
         !matches!(
             k.as_str(),
-            "format" | "name" | "made_by" | "feature" | "settings" | "placed"
+            "format" | "name" | "made_by" | "feature" | "settings" | "placed" | "graphics"
         )
     }) {
         return Err(bad(format!("A game mode has no member \"{}\".", clip(k))));
@@ -373,6 +381,9 @@ pub fn check_mode(bytes: &[u8], names: &[PilotName]) -> Result<Mode, Error> {
     }
     if let Some(p) = o.get("placed") {
         placed(p)?;
+    }
+    if let Some(g) = o.get("graphics") {
+        graphics(g)?;
     }
 
     o.insert("name".into(), Value::String(name.clone()));
@@ -520,6 +531,86 @@ fn placed(v: &Value) -> Result<(), Error> {
         Some(Value::Object(s)) => settings(s, "placed.settings"),
         _ => Err(bad("\"placed\" has \"settings\": an object.")),
     }
+}
+
+/// A graphics slot's id: 1 to 32 of `a`–`z`, `0`–`9`, `_` and `-`.
+fn slot_ok(s: &str) -> bool {
+    (1..=32).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
+}
+
+/// An Armory or Foundry id: 1 to 64 of `A`–`Z`, `a`–`z`, `0`–`9`, `_` and `-`.
+fn pick_id_ok(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+}
+
+fn graphics(v: &Value) -> Result<(), Error> {
+    let Value::Object(g) = v else {
+        return Err(bad(
+            "\"graphics\" is an object: a pick for each slot, by the slot's id.",
+        ));
+    };
+    if g.len() > GRAPHICS_MAX {
+        return Err(bad(format!(
+            "\"graphics\" picks for at most {GRAPHICS_MAX} slots."
+        )));
+    }
+    for (slot, pick) in g {
+        if !slot_ok(slot) {
+            return Err(bad(format!(
+                "A graphics slot is 1 to 32 of a-z, 0-9, '_' and '-'; \"{}\" is not.",
+                clip(slot)
+            )));
+        }
+        let Value::Object(p) = pick else {
+            return Err(bad(format!(
+                "The pick for \"{slot}\" is an object, like {{\"from\": \"stock\"}}."
+            )));
+        };
+        match p.get("from").and_then(Value::as_str) {
+            Some("stock") => {
+                if p.len() != 1 {
+                    return Err(bad(format!(
+                        "A stock pick (\"{slot}\") holds only \"from\"."
+                    )));
+                }
+            }
+            Some("mine" | "foundry") => {
+                if p.keys()
+                    .any(|k| !matches!(k.as_str(), "from" | "id" | "name"))
+                {
+                    return Err(bad(format!(
+                        "The pick for \"{slot}\" holds only \"from\", \"id\" and \"name\"."
+                    )));
+                }
+                if !p.get("id").and_then(Value::as_str).is_some_and(pick_id_ok) {
+                    return Err(bad(format!(
+                        "The pick for \"{slot}\" names its file by \"id\": 1 to 64 of A-Z, a-z, 0-9, '_' and '-'."
+                    )));
+                }
+                match p.get("name") {
+                    None => {}
+                    Some(Value::String(n))
+                        if n.chars().count() <= ITEM_NAME_MAX
+                            && !n.chars().any(char::is_control) => {}
+                    Some(_) => {
+                        return Err(bad(format!(
+                            "The name in the pick for \"{slot}\" is a text of at most {ITEM_NAME_MAX} characters, with no control characters."
+                        )));
+                    }
+                }
+            }
+            _ => {
+                return Err(bad(format!(
+                    "The pick for \"{slot}\" says where it is \"from\": \"stock\", \"mine\" or \"foundry\"."
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// At most 32 characters of something a request said, for a message.
@@ -879,6 +970,69 @@ mod tests {
             "a".repeat(64)
         );
         assert!(check_mode(mode(&placed).as_bytes(), &names()).is_ok());
+    }
+
+    #[test]
+    fn a_mode_keeps_its_graphics_picks() {
+        let picks = r#","graphics":{"flag":{"from":"mine","id":"AbC-12_x","name":"Gold flag"},
+                       "beacon":{"from":"stock"},"goal":{"from":"foundry","id":"f9"},
+                       "ball":{"from":"mine","id":"a1","name":""}}"#;
+        let m = check_mode(mode(picks).as_bytes(), &names()).expect("mode");
+        assert_eq!(m.value["graphics"]["flag"]["name"], "Gold flag");
+        assert_eq!(
+            m.value["graphics"]["beacon"],
+            serde_json::json!({"from": "stock"})
+        );
+        assert!(check_mode(mode(r#","graphics":{}"#).as_bytes(), &names()).is_ok());
+        let eight: Vec<String> = (0..GRAPHICS_MAX)
+            .map(|i| format!(r#""s{i}":{{"from":"stock"}}"#))
+            .collect();
+        let full = format!(r#","graphics":{{{}}}"#, eight.join(","));
+        assert!(check_mode(mode(&full).as_bytes(), &names()).is_ok());
+        let name48 = format!(
+            r#","graphics":{{"flag":{{"from":"mine","id":"a1","name":"{}"}}}}"#,
+            "é".repeat(ITEM_NAME_MAX)
+        );
+        assert!(check_mode(mode(&name48).as_bytes(), &names()).is_ok());
+    }
+
+    #[test]
+    fn bad_graphics_picks_are_refused_with_a_reason() {
+        let nine: Vec<String> = (0..=GRAPHICS_MAX)
+            .map(|i| format!(r#""s{i}":{{"from":"stock"}}"#))
+            .collect();
+        let cases = [
+            r#""graphics":[]"#.to_owned(),
+            r#""graphics":{"flag":"stock"}"#.to_owned(),
+            r#""graphics":{"Flag":{"from":"stock"}}"#.to_owned(),
+            format!(r#""graphics":{{"{}":{{"from":"stock"}}}}"#, "s".repeat(33)),
+            r#""graphics":{"flag":{"from":"web","id":"a1"}}"#.to_owned(),
+            r#""graphics":{"flag":{}}"#.to_owned(),
+            r#""graphics":{"flag":{"from":"stock","id":"a1"}}"#.to_owned(),
+            r#""graphics":{"flag":{"from":"mine"}}"#.to_owned(),
+            r#""graphics":{"flag":{"from":"mine","id":""}}"#.to_owned(),
+            r#""graphics":{"flag":{"from":"mine","id":12}}"#.to_owned(),
+            r#""graphics":{"flag":{"from":"foundry","id":"../x"}}"#.to_owned(),
+            format!(
+                r#""graphics":{{"flag":{{"from":"mine","id":"{}"}}}}"#,
+                "a".repeat(65)
+            ),
+            r#""graphics":{"flag":{"from":"mine","id":"a1","name":3}}"#.to_owned(),
+            r#""graphics":{"flag":{"from":"mine","id":"a1","name":"ab"}}"#.to_owned(),
+            format!(
+                r#""graphics":{{"flag":{{"from":"mine","id":"a1","name":"{}"}}}}"#,
+                "x".repeat(ITEM_NAME_MAX + 1)
+            ),
+            r#""graphics":{"flag":{"from":"mine","id":"a1","url":"/x"}}"#.to_owned(),
+            format!(r#""graphics":{{{}}}"#, nine.join(",")),
+        ];
+        for c in cases {
+            let b = mode(&format!(",{c}"));
+            match check_mode(b.as_bytes(), &names()) {
+                Err(Error::InvalidItem(why)) => assert!(!why.is_empty(), "{c}"),
+                other => panic!("{c}: {other:?}"),
+            }
+        }
     }
 
     #[test]

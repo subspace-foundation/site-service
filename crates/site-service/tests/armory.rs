@@ -124,6 +124,7 @@ fn mode(name: &str) -> Value {
         "feature": {"id": "foundation.duel", "version": "0.2.0"},
         "settings": {"rounds": 3, "sudden_death": true, "box": [1, 2, 30, 40]},
         "placed": {"map_sha256": "ab".repeat(32), "settings": {"spawn": [5, 6]}},
+        "graphics": {"flag": {"from": "foundry", "id": "f-12", "name": "Gold flag"}, "beacon": {"from": "stock"}},
     })
 }
 
@@ -167,6 +168,19 @@ async fn an_account_keeps_reads_replaces_and_removes_its_own_modes() {
     assert_eq!(
         read.body["mode"]["placed"]["settings"]["spawn"],
         json!([5, 6])
+    );
+    assert_eq!(
+        read.body["mode"]["graphics"],
+        json!({"flag": {"from": "foundry", "id": "f-12", "name": "Gold flag"}, "beacon": {"from": "stock"}})
+    );
+    let mut bad = mode("Bad picks");
+    bad["graphics"]["flag"] = json!({"from": "web", "id": "x"});
+    let refused = s.save(&s.nova, bad).await;
+    assert_eq!(
+        (refused.status, refused.code()),
+        (StatusCode::UNPROCESSABLE_ENTITY, "invalid_item"),
+        "{}",
+        refused.body
     );
 
     // Rename (a replace with a new name) and change a setting; the id and first-kept time stay.
