@@ -80,6 +80,13 @@ pub const SHEETS: &[Sheet] = &[
     s("over4", 480, 192, 96, 96),
     s("over5", 320, 480, 80, 80),
     s("gradient", 14, 8, 14, 8),
+    // The screen and HUD sheets.
+    s("engyfont", 160, 24, 16, 24),
+    s("hlthbar", 232, 28, 116, 28),
+    s("icons", 234, 144, 26, 24),
+    s("icondoor", 132, 26, 11, 13),
+    s("tallfont", 384, 192, 8, 12),
+    s("colors", 128, 40, 128, 40),
 ];
 
 /// A tileset's size: 19×10 tiles of 16 pixels.
@@ -551,6 +558,16 @@ mod tests {
             "prizes, shield, super, warppnt"
         );
         assert_eq!(sheets_of(360, 144).len(), 8, "ship1 to ship8");
+        for name in [
+            "engyfont", "hlthbar", "icons", "icondoor", "tallfont", "colors",
+        ] {
+            let sheet = SHEETS.iter().find(|s| s.name == name).expect(name);
+            assert_eq!(
+                sheets_of(sheet.width, sheet.height).len(),
+                1,
+                "{name} shares its size with no other sheet"
+            );
+        }
         let (c, m) = code(check(Kind::Graphic, Some("bombs"), &png(160, 16)));
         assert_eq!(
             (c, m.as_str()),
