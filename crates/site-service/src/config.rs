@@ -55,6 +55,10 @@ pub struct Config {
     /// The most all uploads together may hold, in bytes (`SITE_UPLOADS_MAX`: a number with an
     /// optional `K`, `M` or `G`, powers of 1024; default 2G).
     pub uploads_max: i64,
+    /// Ship Lab: the providers whose output the Foundry does not share, because their terms do
+    /// not allow it (`SITE_SHIPLAB_SHARE_BLOCKED`, provider ids separated by commas; default
+    /// none). Their files still may be kept in the Armory.
+    pub share_blocked: Vec<String>,
 }
 
 impl Config {
@@ -174,8 +178,32 @@ impl Config {
                 .map(PathBuf::from),
             uploads,
             uploads_max,
+            share_blocked: share_blocked(get("SITE_SHIPLAB_SHARE_BLOCKED").as_deref())?,
         })
     }
+}
+
+/// `SITE_SHIPLAB_SHARE_BLOCKED`: provider ids, by a credit's provider rule, separated by commas.
+fn share_blocked(v: Option<&str>) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for p in v
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        let ok = p.len() <= 32
+            && p.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_".contains(&b));
+        if !ok {
+            return Err(format!(
+                "SITE_SHIPLAB_SHARE_BLOCKED holds provider ids (a-z, 0-9, dot, dash, underscore) \
+                 separated by commas, not {p:?}"
+            ));
+        }
+        out.push(p.to_owned());
+    }
+    Ok(out)
 }
 
 /// A size: digits, then optionally `K`, `M` or `G` (powers of 1024). At least 1, at most 1 TiB.
@@ -232,6 +260,26 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         Config::from_lookup(|k| m.get(k).cloned())
+    }
+
+    #[test]
+    fn share_blocked_providers_are_a_comma_list_of_ids() {
+        let base = [
+            ("SITE_DATABASE", ":memory:"),
+            ("SITE_PUBLIC_ORIGIN", "https://example.org"),
+        ];
+        assert!(cfg(&base).expect("none").share_blocked.is_empty());
+        let with = |v| {
+            let mut p = base.to_vec();
+            p.push(("SITE_SHIPLAB_SHARE_BLOCKED", v));
+            cfg(&p)
+        };
+        assert_eq!(
+            with(" acme , other-ai,").expect("list").share_blocked,
+            ["acme", "other-ai"]
+        );
+        assert!(with("Acme").is_err());
+        assert!(with("a b").is_err());
     }
 
     #[test]

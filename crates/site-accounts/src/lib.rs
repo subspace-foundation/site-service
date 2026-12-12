@@ -156,6 +156,8 @@ pub struct Accounts {
     clock: Arc<dyn Clock>,
     mailer: Arc<dyn Mailer>,
     letters: Letters,
+    /// Providers whose output the Foundry does not share ([`Accounts::set_share_blocked`]).
+    share_blocked: Mutex<Vec<String>>,
 }
 
 impl Accounts {
@@ -189,7 +191,23 @@ impl Accounts {
             clock,
             mailer,
             letters: Letters::new(origin),
+            share_blocked: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The providers (a [`armory::Credit`]'s `provider`) whose output may not be shared in the
+    /// Foundry, because their terms do not allow it: sharing such a file is refused with
+    /// [`Error::ProviderTerms`]. Empty by default. It still may be kept in the Armory.
+    pub fn set_share_blocked(&self, providers: Vec<String>) {
+        *self.share_blocked.lock().unwrap_or_else(|p| p.into_inner()) = providers;
+    }
+
+    fn share_blocked(&self, provider: &str) -> bool {
+        self.share_blocked
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|b| b == provider)
     }
 
     fn db(&self) -> MutexGuard<'_, Store> {

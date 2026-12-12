@@ -33,6 +33,12 @@
 //! ([`Accounts::save_file`]). Bytes are kept once: every item and shared snapshot of the same
 //! bytes names the same file. An account keeps at most [`FILES_PER_ACCOUNT`] file items of at
 //! most [`FILE_BYTES_PER_ACCOUNT`] bytes together.
+//!
+//! A file may carry a **credit** ([`Credit`]): how it was made (by hand from a picture, by a
+//! procedural generator, or by an image or 3D model service, with the prompt it was given). The
+//! credit goes with the item into shared snapshots and kept copies, so whoever uses it can see
+//! where it came from. Whether a service's output may be shared at all is the site's call
+//! ([`Accounts::set_share_blocked`]).
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -71,16 +77,20 @@ pub enum Kind {
     Graphic,
     /// A banner: a 12×8 BMP.
     Banner,
+    /// A map object: a BMP or PNG of any size up to 1024×1024, for a zone to place on a map
+    /// (an LVZ image, such as an escort beacon).
+    MapObject,
 }
 
 impl Kind {
     /// Every kind.
-    pub const ALL: [Kind; 5] = [
+    pub const ALL: [Kind; 6] = [
         Kind::Mode,
         Kind::Map,
         Kind::Tileset,
         Kind::Graphic,
         Kind::Banner,
+        Kind::MapObject,
     ];
 
     /// The kind's name, in the API and the database.
@@ -91,6 +101,7 @@ impl Kind {
             Kind::Tileset => "tileset",
             Kind::Graphic => "graphic",
             Kind::Banner => "banner",
+            Kind::MapObject => "mapobject",
         }
     }
 
@@ -122,6 +133,126 @@ pub struct NewFile {
     pub sha256: String,
     /// The random name the service wrote it under, if these bytes are not kept already.
     pub file: String,
+    /// How it was made, if the uploader said ([`check_credit`]).
+    pub credit: Option<Credit>,
+}
+
+/// The longest prompt a credit keeps, in characters.
+pub const PROMPT_MAX: usize = 500;
+
+/// How a file was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    /// A procedural generator, from a seed.
+    Procedural,
+    /// From a picture the maker drew or loaded.
+    Picture,
+    /// From a 3D model (made by a model service, or by hand), rendered.
+    Model,
+    /// By an image service, from a prompt.
+    Prompt,
+    /// An image service's restyle of an existing picture.
+    Restyle,
+}
+
+impl Source {
+    /// Whether a file made this way was made by a service, which the credit then names.
+    pub fn by_service(self) -> bool {
+        matches!(self, Source::Prompt | Source::Restyle)
+    }
+}
+
+/// How a file was made, as its uploader says: the tool or service, its model, the prompt it was
+/// given, and when. Kept with the item and every snapshot and copy of it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Credit {
+    /// The service or generator, as a short id (`pixellab`, `tripo`, `shiplab`): 1 to 32 of
+    /// `a`–`z`, `0`–`9`, `.`, `_`, `-`. Needed for `prompt` and `restyle`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// The model or generator version: 1 to 64 printable characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The prompt, at most [`PROMPT_MAX`] characters, kept trimmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// When it was made (Unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_at: Option<i64>,
+    /// How it was made.
+    pub source: Source,
+}
+
+/// The `provider` rule: 1 to 32 of `a`–`z`, `0`–`9`, `.`, `_`, `-`.
+fn provider_ok(p: &str) -> bool {
+    (1..=32).contains(&p.len())
+        && p.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_".contains(&b))
+}
+
+/// Checks a credit given as JSON, and returns it as it is kept (the prompt trimmed, an empty one
+/// dropped).
+pub fn check_credit(json: &str) -> Result<Credit, Error> {
+    let mut c: Credit = serde_json::from_str(json).map_err(|_| {
+        bad(
+            "A credit is a JSON object: {\"source\": \"procedural\", \"picture\", \"model\", \
+             \"prompt\" or \"restyle\", and optionally \"provider\", \"model\", \"prompt\" and \
+             \"made_at\"}.",
+        )
+    })?;
+    if let Some(p) = &c.provider
+        && !provider_ok(p)
+    {
+        return Err(bad(
+            "A credit's provider is 1 to 32 of a-z, 0-9, dot, dash and underscore.",
+        ));
+    }
+    if c.source.by_service() && c.provider.is_none() {
+        return Err(bad(
+            "A credit for something an image service made names the provider.",
+        ));
+    }
+    if let Some(m) = &c.model {
+        let len = m.chars().count();
+        if !(1..=64).contains(&len) || m.chars().any(char::is_control) {
+            return Err(bad(
+                "A credit's model is 1 to 64 characters, no control characters.",
+            ));
+        }
+    }
+    if let Some(p) = c.prompt.take() {
+        let p = p.trim();
+        if p.chars().count() > PROMPT_MAX {
+            return Err(bad(format!(
+                "A credit's prompt is at most {PROMPT_MAX} characters."
+            )));
+        }
+        if p.chars().any(|ch| ch.is_control() && ch != '\n') {
+            return Err(bad(
+                "A credit's prompt has no control characters but line breaks.",
+            ));
+        }
+        if !p.is_empty() {
+            c.prompt = Some(p.to_owned());
+        }
+    }
+    if c.made_at.is_some_and(|t| t < 0) {
+        return Err(bad("A credit's made_at is a Unix time in seconds."));
+    }
+    Ok(c)
+}
+
+/// A kept credit, read back. A credit that no longer reads is dropped (it was checked when kept).
+pub(crate) fn credit_of(json: Option<&str>) -> Option<Credit> {
+    json.and_then(|j| serde_json::from_str(j).ok())
+}
+
+/// A credit as it is kept.
+pub(crate) fn credit_json(c: Option<&Credit>) -> Result<Option<String>, Error> {
+    c.map(|c| serde_json::to_string(c).map_err(|_| Error::Internal))
+        .transpose()
 }
 
 /// The feature a game mode configures.
@@ -168,6 +299,9 @@ pub struct Item {
     /// For a file kind, its SHA-256 (what an owner write names beside the file's URL).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// For a file kind, how it was made, if its uploader said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credit: Option<Credit>,
 }
 
 /// An Armory item with what it holds.
@@ -424,6 +558,7 @@ fn item(row: &ArmoryRow) -> Item {
         file: row.file.clone(),
         sheet: row.sheet.clone(),
         sha256: row.file.as_ref().map(|_| row.sha256.clone()),
+        credit: credit_of(row.credit.as_deref()),
     }
 }
 
@@ -478,6 +613,7 @@ fn mode_row(id: String, m: &Mode, now: i64) -> Result<ArmoryRow, Error> {
         updated_at: now,
         file: None,
         sheet: None,
+        credit: None,
     })
 }
 
@@ -566,6 +702,7 @@ impl Accounts {
             updated_at: now,
             file: Some(kept.clone()),
             sheet: file.sheet.clone(),
+            credit: credit_json(file.credit.as_ref())?,
         };
         tx.insert_armory_item(account_id, &row)?;
         tx.commit()?;

@@ -1,5 +1,5 @@
 //! `/api/me/armory`: the things a signed-in account keeps on the site for itself: game modes, and
-//! files (maps, tilesets, graphics and banners, checked by [`crate::sheets`]). The rules of what a kept item may be are in [`site_accounts::armory`]; this is
+//! files (maps, tilesets, graphics, banners and map objects, checked by [`crate::sheets`]). The rules of what a kept item may be are in [`site_accounts::armory`]; this is
 //! only the HTTP side. Nothing here is public: every route needs a session, and an item that is
 //! not the caller's answers 404, the same as one that does not exist.
 
@@ -97,7 +97,9 @@ pub(crate) async fn list(
     let kind = match q.kind.as_deref() {
         None | Some("") => None,
         Some(k) => Some(Kind::parse(k).ok_or_else(|| {
-            ApiError::bad_request_text("A kind is mode, map, tileset, graphic or banner.")
+            ApiError::bad_request_text(
+                "A kind is mode, map, tileset, graphic, banner or mapobject.",
+            )
         })?),
     };
     let acct = session_account(&st, &headers).await?;
@@ -117,7 +119,9 @@ pub(crate) async fn list(
                 "tileset": sheets::max(Kind::Tileset),
                 "graphic": sheets::max(Kind::Graphic),
                 "banner": sheets::max(Kind::Banner),
+                "mapobject": sheets::max(Kind::MapObject),
             },
+            "prompt_chars": site_accounts::armory::PROMPT_MAX,
         },
     })))
 }
@@ -173,10 +177,12 @@ pub(crate) struct FileQuery {
     sheet: Option<String>,
     name: String,
     made_by: String,
+    credit: Option<String>,
 }
 
-/// `POST /api/me/armory/files?kind=&sheet=&name=&made_by=`, the raw file as the body: checks it
-/// is a file of `kind` and keeps it. `201` with the item and its `url`.
+/// `POST /api/me/armory/files?kind=&sheet=&name=&made_by=[&credit=]`, the raw file as the body:
+/// checks it is a file of `kind` and keeps it. `credit` is how it was made, as a JSON object
+/// ([`site_accounts::armory::Credit`]). `201` with the item and its `url`.
 pub(crate) async fn upload_file(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -186,15 +192,22 @@ pub(crate) async fn upload_file(
     let up = crate::uploads::uploads(&st)?;
     let Query(q) = query.map_err(|_| {
         ApiError::bad_request_text(
-            "A file upload says ?kind=map|tileset|graphic|banner&name=&made_by= (and &sheet= for \
-             a graphic whose size fits more than one stock sheet).",
+            "A file upload says ?kind=map|tileset|graphic|banner|mapobject&name=&made_by= (and \
+             &sheet= for a graphic whose size fits more than one stock sheet, and &credit= for how \
+             it was made).",
         )
     })?;
     let kind = Kind::parse(&q.kind)
         .filter(|k| k.is_file())
         .ok_or_else(|| {
-            ApiError::bad_request_text("A file is a map, tileset, graphic or banner.")
+            ApiError::bad_request_text("A file is a map, tileset, graphic, banner or mapobject.")
         })?;
+    // The credit is checked before the body is read, so a bad one costs no upload.
+    let credit = q
+        .credit
+        .as_deref()
+        .map(site_accounts::armory::check_credit)
+        .transpose()?;
     let acct = session_account(&st, &headers).await?;
     // Only the site's own pages upload, as for owner uploads.
     if headers.get(header::ORIGIN).is_none() {
@@ -272,6 +285,7 @@ pub(crate) async fn upload_file(
         size: bytes.len() as i64,
         sha256,
         file: file.clone(),
+        credit,
     };
     let max = up.max();
     let saved = run(&st, move |a| a.save_file(id, &new, max)).await;

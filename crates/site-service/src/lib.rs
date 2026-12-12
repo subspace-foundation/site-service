@@ -313,6 +313,7 @@ impl From<Error> for ApiError {
             | Error::AlreadyKept
             | Error::TakenDown
             | Error::SharedFull
+            | Error::ProviderTerms(_)
             | Error::AlreadyReported => StatusCode::CONFLICT,
             Error::ShareDaily => StatusCode::TOO_MANY_REQUESTS,
             Error::Internal => StatusCode::INTERNAL_SERVER_ERROR,

@@ -5,7 +5,9 @@
 //!   others see until then. Stopping sharing removes the snapshot; so does removing the Armory
 //!   item. Only an item credited to one of the sharer's own pilot names can be shared, so nobody
 //!   shares another pilot's work under that pilot's name. An account shares at most
-//!   [`SHARES_PER_DAY`] times a day and [`SHARED_PER_ACCOUNT`] items at once.
+//!   [`SHARES_PER_DAY`] times a day and [`SHARED_PER_ACCOUNT`] items at once. A file whose
+//!   credit names a provider the site blocks ([`Accounts::set_share_blocked`]) is not shared:
+//!   that provider's terms do not allow it. The snapshot keeps the item's credit.
 //! - **Browsing** is public: newest share first, [`PAGE`] at a time, by kind and by feature.
 //! - **Keeping a copy** puts the snapshot in the keeper's Armory, still credited to its maker and
 //!   marked with the Foundry id it came from. It counts against the keeper's Armory limit.
@@ -21,7 +23,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::armory::{FeatureRef, ItemWithBody, Kind, MODES_PER_ACCOUNT};
+use crate::armory::{Credit, FeatureRef, ItemWithBody, Kind, MODES_PER_ACCOUNT, credit_of};
 use crate::error::Error;
 use crate::store::{ArmoryRow, FoundryRow, REPORTS_TO_HIDE, ReportRow};
 use crate::{Accounts, DAY, rules, secret};
@@ -108,6 +110,9 @@ pub struct Listed {
     /// For a file kind, its SHA-256.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// For a file kind, how it was made, if its maker said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credit: Option<Credit>,
     /// With [`Accounts::foundry_view`]: for a game mode, its `foundation.mode/1` object.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<Value>,
@@ -143,6 +148,7 @@ fn listed(row: &FoundryRow, viewer: Option<&Viewer>, with_body: bool) -> Listed 
         file: row.file.clone(),
         sheet: row.sheet.clone(),
         sha256: row.file.as_ref().map(|_| row.sha256.clone()),
+        credit: credit_of(row.credit.as_deref()),
         mode: if with_body {
             row.body
                 .as_deref()
@@ -228,6 +234,11 @@ impl Accounts {
                     .into(),
             ));
         }
+        if let Some(p) = credit_of(item.credit.as_deref()).and_then(|c| c.provider)
+            && self.share_blocked(&p)
+        {
+            return Err(Error::ProviderTerms(p));
+        }
         let old = tx.foundry_for_armory(armory_id)?;
         if old.as_ref().is_some_and(|o| o.taken_down_at.is_some()) {
             return Err(Error::TakenDown);
@@ -256,6 +267,7 @@ impl Accounts {
             takedown_reason: None,
             file: item.file.clone(),
             sheet: item.sheet.clone(),
+            credit: item.credit.clone(),
         };
         tx.put_foundry_item(&row)?;
         tx.log_share(account_id, now)?;
@@ -364,6 +376,7 @@ impl Accounts {
             updated_at: now,
             file: row.file.clone(),
             sheet: row.sheet.clone(),
+            credit: row.credit.clone(),
         };
         tx.insert_armory_item(account_id, &copy)?;
         tx.commit()?;
@@ -850,6 +863,7 @@ mod tests {
             size,
             sha256: sha.into(),
             file: name.into(),
+            credit: None,
         }
     }
 
