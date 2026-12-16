@@ -79,7 +79,8 @@ pub const FEATURE_OPS: &[&str] = &[
 ];
 /// The arena operations of zone-link 0.3.0 (scope `arenas`) that the site relays. Any bound player
 /// may use the first four; the zone allows the rest only to staff whose global group has
-/// `zonelink_arenas` (and `revive_arena` to an archived arena's owner). Since 0.4.0 the owner
+/// `zonelink_arenas` (and `revive_arena` to an archived arena's owner); since 0.20.1 also
+/// `adopt_arena`, which gives an arena from the zone's own configuration its first owner. Since 0.4.0 the owner
 /// writes and `arena_content`, and since 0.6.0 the [`BOT_OPS`], which the zone allows an arena's
 /// owner in their own open arena and staff in any. Since 0.10.0 the [`COMOD_OPS`], which the
 /// zone allows the owner and staff, and a co-moderator removing themselves. And the
@@ -98,6 +99,7 @@ pub const ARENA_OPS: &[&str] = &[
     "archive_arena",
     "revive_arena",
     "transfer_arena",
+    "adopt_arena",
     "set_arena_settings",
     "set_arena_map",
     "add_arena_file",

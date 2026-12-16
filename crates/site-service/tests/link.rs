@@ -1130,6 +1130,12 @@ async fn every_arena_op_is_relayed_for_the_account_s_binding() {
             json!({"name": "duel-pit", "to": "orion"}),
             json!({"arena": record("duel-pit", "active")}),
         ),
+        // zone-link 0.20.1: an arena from the zone's configuration gets its first owner.
+        (
+            "adopt_arena",
+            json!({"name": "duel-pit", "to": "orion", "pitch": "Two pilots, one pit."}),
+            json!({"arena": record("duel-pit", "active")}),
+        ),
         // The owner writes and arena_content (zone-link 0.4.0).
         (
             "set_arena_settings",
