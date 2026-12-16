@@ -388,7 +388,7 @@ fn catalogue(st: &AppState) -> ApiResult<Arc<Catalogue>> {
         ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "catalogue_off",
-            "This site has no feature catalogue.",
+            "This site has no bundle catalogue.",
         )
     })
 }
@@ -402,7 +402,7 @@ fn fill_bundle(cat: &Catalogue, args: &mut Map<String, Value>) -> ApiResult<()> 
         .any(|k| args.contains_key(*k))
     {
         return Err(ApiError::bad_request_text(
-            "Name a feature by id and version; the site fills in where its bundle comes from.",
+            "Name a bundle by id and version; the site fills in where it comes from.",
         ));
     }
     let (Some(id), Some(version)) = (
@@ -410,14 +410,14 @@ fn fill_bundle(cat: &Catalogue, args: &mut Map<String, Value>) -> ApiResult<()> 
         args.get("version").and_then(Value::as_str),
     ) else {
         return Err(ApiError::bad_request_text(
-            "A feature is named by id and version.",
+            "A bundle is named by id and version.",
         ));
     };
     let e = cat.find(id, version).ok_or_else(|| {
         ApiError::new(
             StatusCode::NOT_FOUND,
             "not_official",
-            "That feature and version are not in the Foundation's catalogue.",
+            "That bundle and version are not in the Foundation's catalogue.",
         )
     })?;
     args.insert("url".into(), json!(e.url));
@@ -674,12 +674,12 @@ pub(crate) async fn catalogue_for_zone(
             let (runnable, why): (Value, Value) = if !known {
                 (
                     Value::Null,
-                    json!("Your player in this zone cannot see which features it has."),
+                    json!("Your player in this zone cannot see which bundles it has."),
                 )
             } else if !has_features {
                 (
                     json!(false),
-                    json!("The zone does not take feature operations from the site."),
+                    json!("The zone does not take bundle operations from the site."),
                 )
             } else if let Some(z) = &facts {
                 // Where it may run: anywhere it allows, so a zone-wide bundle in one arena is not
@@ -701,7 +701,7 @@ pub(crate) async fn catalogue_for_zone(
                 } else {
                     (
                         json!(false),
-                        json!("The zone lacks what this feature needs."),
+                        json!("The zone lacks what this bundle needs."),
                     )
                 }
             } else {
