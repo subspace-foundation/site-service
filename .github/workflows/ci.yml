@@ -80,6 +80,16 @@ jobs:
         with:
           path: site-service
       - uses: ./site-service/.github/actions/siblings
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      # cargo-deny as a binary, not EmbarkStudios/cargo-deny-action: that is a
+      # container action whose image is pulled from Docker Hub, which refuses
+      # GitHub's runners at times (401/429) and so blocked every merge. Same
+      # cargo-deny release (0.22.2) and the same command the action ran, from
+      # the same directory (the workspace root).
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          manifest-path: site-service/Cargo.toml
+          toolchain: ${{ env.RUST_PINNED }}
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: cargo-deny@0.22.2
+      - working-directory: .
+        run: cargo-deny --log-level warn --manifest-path site-service/Cargo.toml --all-features check
