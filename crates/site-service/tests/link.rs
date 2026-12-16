@@ -1271,6 +1271,35 @@ async fn arena_staff_ops_are_the_zone_s_to_allow_and_its_refusals_reach_the_page
         (Some("zone_error"), Some("forbidden"))
     );
 
+    // zone-link 0.20.1: adopt_arena's refusals reach the page with the zone's own code.
+    let adopt = json!({"name": "duel-pit", "to": "orion", "pitch": "Two pilots, one pit."});
+    for (code, want) in [
+        ("forbidden", StatusCode::FORBIDDEN),
+        ("name_refused", StatusCode::CONFLICT),
+    ] {
+        let app = s.call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "adopt_arena", "args": adopt})),
+        );
+        let zone = answer_one(
+            &mut ws,
+            "adopt_arena",
+            adopt.clone(),
+            Err(json!({"code": code, "message": "No."})),
+        );
+        let ((status, answer), ()) = tokio::join!(app, zone);
+        assert_eq!(status, want, "{code}: {answer}");
+        assert_eq!(
+            (
+                answer["error"]["code"].as_str(),
+                answer["error"]["zone_code"].as_str()
+            ),
+            (Some("zone_error"), Some(code)),
+            "{answer}"
+        );
+    }
+
     // An arena refusal keeps which limit it was.
     let req = json!({"name": "duel-pit", "pitch": "One on one."});
     let app = s.call(
