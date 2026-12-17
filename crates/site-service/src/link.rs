@@ -810,6 +810,8 @@ pub(crate) struct DirectoryQuery {
     #[serde(default)]
     q: Option<String>,
     #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
     after: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
@@ -818,7 +820,7 @@ pub(crate) struct DirectoryQuery {
 /// How long a page of the arena directory may be kept by a browser or cache, in seconds.
 pub const DIRECTORY_MAX_AGE: u32 = 60;
 
-/// `GET /api/arenas[?zone=&q=&after=&limit=]`: the public arena directory, the active owned
+/// `GET /api/arenas[?zone=&q=&name=&after=&limit=]`: the public arena directory, the active owned
 /// arenas of every linked zone, most recently changed first. Public, and only what the zones'
 /// logs and answers made public: never an account, an email or an upload. It never asks a zone
 /// anything; zone names and player counts are what earlier relayed answers said.
@@ -844,6 +846,21 @@ pub(crate) async fn arena_directory(
         }
         Some(s) => Some(s.to_owned()),
     };
+    // One arena by its exact name: the same limits as a search, and not empty.
+    let name = match q.name.as_deref().map(str::trim) {
+        None => None,
+        Some(s)
+            if s.is_empty()
+                || s.chars().count() > site_link::SEARCH_MAX
+                || s.chars().any(char::is_control) =>
+        {
+            return Err(ApiError::bad_request_text(&format!(
+                "An arena name is 1 to {} characters, on one line.",
+                site_link::SEARCH_MAX
+            )));
+        }
+        Some(s) => Some(s.to_owned()),
+    };
     let after = match q.after.as_deref() {
         None => None,
         Some(a) => Some(site_link::DirectoryCursor::parse(a).ok_or_else(|| {
@@ -860,6 +877,7 @@ pub(crate) async fn arena_directory(
     let dq = site_link::DirectoryQuery {
         zone: q.zone,
         q: search,
+        name,
         after,
         limit,
     };
