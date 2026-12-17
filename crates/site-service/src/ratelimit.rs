@@ -66,6 +66,10 @@ pub enum Scope {
     PublicFoundry,
     /// Foundry reports by one signed-in account.
     Report,
+    /// Model renders by one account.
+    ShipLabRender,
+    /// Other free Ship Lab jobs by one account.
+    ShipLabTweak,
 }
 
 /// A limit: `burst` actions at once, refilled evenly over `per_secs`.
@@ -101,6 +105,8 @@ impl Scope {
             Scope::Armory => l(60, 3600),
             Scope::PublicFoundry => l(60, 60),
             Scope::Report => l(10, 3600),
+            Scope::ShipLabRender => l(6, 3600),
+            Scope::ShipLabTweak => l(120, 3600),
         }
     }
 }

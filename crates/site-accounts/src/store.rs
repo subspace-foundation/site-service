@@ -34,7 +34,16 @@ use crate::error::Error;
 /// - 14: what an account wears from its Armory (`armory_slots`), its sets (`armory_sets`,
 ///   `armory_set_items`), the icons a single-icon item holds (`armory_cells`) and the single-icon
 ///   items it wears (`armory_patches`); see `crate::armory_sets`.
-pub const SCHEMA_VERSION: i64 = 14;
+/// - 15: Ship Lab jobs kept in the Armory.
+pub const SCHEMA_VERSION: i64 = 15;
+
+const SCHEMA_15: &str = "
+CREATE TABLE shiplab_keeps (
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    job_id TEXT NOT NULL,
+    PRIMARY KEY (account_id, job_id)
+);
+";
 
 const SCHEMA_1: &str = "
 CREATE TABLE accounts (
@@ -677,12 +686,38 @@ impl Store {
             tx.execute_batch("PRAGMA user_version = 14")?;
             tx.commit()?;
         }
+        if version < 15 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_15)?;
+            tx.execute_batch("PRAGMA user_version = 15")?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
     /// Starts a transaction. Every multi-step change goes through one.
     pub fn tx(&mut self) -> Result<Tx<'_>, Error> {
         Ok(Tx(self.db.transaction()?))
+    }
+}
+
+impl crate::Accounts {
+    /// Claims a Ship Lab job before fetching it. Concurrent or repeated keeps return false.
+    pub fn claim_shiplab_job(&self, account: i64, job: &str) -> Result<bool, Error> {
+        Ok(self.db().db.execute(
+            "INSERT INTO shiplab_keeps(account_id, job_id) VALUES (?, ?)
+             ON CONFLICT(account_id, job_id) DO NOTHING",
+            params![account, job],
+        )? == 1)
+    }
+
+    /// Allows a retry when keeping the job failed.
+    pub fn release_shiplab_job(&self, account: i64, job: &str) -> Result<(), Error> {
+        self.db().db.execute(
+            "DELETE FROM shiplab_keeps WHERE account_id = ? AND job_id = ?",
+            params![account, job],
+        )?;
+        Ok(())
     }
 }
 
@@ -1908,7 +1943,7 @@ impl Tx<'_> {
 #[cfg(test)]
 mod tests {
     /// Drops schema 14's tables, as the first step back to an older database.
-    const DROP_14: &str = "DROP TABLE IF EXISTS armory_patches; DROP TABLE IF EXISTS armory_cells;
+    const DROP_14: &str = "DROP TABLE IF EXISTS shiplab_keeps; DROP TABLE IF EXISTS armory_patches; DROP TABLE IF EXISTS armory_cells;
                            DROP TABLE IF EXISTS armory_set_items; DROP TABLE IF EXISTS armory_sets;
                            DROP TABLE IF EXISTS armory_slots;";
 

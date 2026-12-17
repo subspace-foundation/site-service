@@ -15,6 +15,7 @@ pub mod mailers;
 pub mod names;
 pub mod ratelimit;
 pub mod sheets;
+mod shiplab;
 pub mod uploads;
 
 use std::convert::Infallible;
@@ -56,6 +57,7 @@ struct Inner {
     admin_pages: Option<std::path::PathBuf>,
     /// Owner uploads (`SITE_UPLOADS`), if the site takes them.
     uploads: Option<Arc<uploads::Uploads>>,
+    shiplab: Option<shiplab::Worker>,
 }
 
 impl AppState {
@@ -80,6 +82,9 @@ impl AppState {
             admins: Arc::new(admin::Admins::none()),
             admin_pages: None,
             uploads: None,
+            shiplab: std::env::var("SITE_SHIPLAB_WORKER_URL")
+                .ok()
+                .and_then(shiplab::http_worker),
         }))
     }
 
@@ -167,7 +172,17 @@ impl AppState {
 
 /// The HTTP routes.
 pub fn router(state: AppState) -> Router {
+    let lab = if state.0.shiplab.is_some() {
+        Router::new()
+            .route("/api/shiplab/status", get(shiplab::status))
+            .route("/api/me/shiplab/jobs", post(shiplab::create))
+            .route("/api/me/shiplab/jobs/{id}", get(shiplab::get))
+            .route("/api/me/shiplab/jobs/{id}/keep", post(shiplab::keep))
+    } else {
+        Router::new()
+    };
     Router::new()
+        .merge(lab)
         .route("/api/health", get(health))
         .route("/api/accounts", post(sign_up))
         .route("/api/accounts/verify", post(verify))
