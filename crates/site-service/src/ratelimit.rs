@@ -49,8 +49,8 @@ pub enum Scope {
     /// `request_arena` relayed for one signed-in account, in any zone. The zone's policy is the
     /// real limit; this keeps one account from spending a zone's daily requests through the site.
     ArenaRequests,
-    /// Arena staff ops (approve, decline, suspend, archive, revive, transfer) relayed for one
-    /// account in one zone.
+    /// Arena staff ops (approve, decline, suspend, archive, revive, transfer, adopt_arena,
+    /// create_arena, set_arena_limit) relayed for one account in one zone.
     ArenaOps,
     /// Reads of the public arena list and log from one client address.
     PublicArenas,

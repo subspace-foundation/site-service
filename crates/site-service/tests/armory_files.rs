@@ -1048,6 +1048,38 @@ async fn a_level_file_must_end_exactly_and_fit_the_zone_limit() {
 }
 
 #[tokio::test]
+async fn a_body_over_the_asking_kind_s_limit_is_refused_before_it_is_stored() {
+    let s = site(uploads::SITE_MAX);
+    // 5 MiB is past a map's 2 MiB, though well under the level file's: refused from the
+    // length alone, before anything is written.
+    let a = s
+        .put(
+            &s.nova,
+            "kind=map&name=x&made_by=Nova",
+            vec![0; 5 * 1024 * 1024],
+        )
+        .await;
+    assert_eq!(
+        (a.status, a.code().as_str()),
+        (StatusCode::PAYLOAD_TOO_LARGE, "too_large")
+    );
+    assert_eq!(a.message(), "A map may be at most 2 MiB.");
+    assert_eq!(s.on_disk().len(), 0, "nothing was stored");
+}
+
+#[tokio::test]
+async fn a_level_file_sent_as_another_kind_is_refused_as_wrong_kind() {
+    let s = site(uploads::SITE_MAX);
+    let a = s.put(&s.nova, "kind=map&name=x&made_by=Nova", lvz()).await;
+    assert_eq!(
+        (a.status, a.code().as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, "wrong_kind")
+    );
+    assert_eq!(a.message(), "This is a level file, not a map.");
+    assert_eq!(s.on_disk().len(), 0, "nothing was stored");
+}
+
+#[tokio::test]
 async fn a_map_object_is_any_image_up_to_1024_and_1_mib() {
     let s = site(uploads::SITE_MAX);
     let item = s.keep_file(&s.nova, "mapobject", "Nova", png(48, 64)).await;
