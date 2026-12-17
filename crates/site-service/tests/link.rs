@@ -1480,6 +1480,66 @@ async fn arena_requests_are_limited_per_account_and_a_refused_name_is_not_counte
     assert_eq!(status, StatusCode::OK);
 }
 
+/// zone-link 0.21.0: `create_arena` is a staff op, charged to the arena staff ops' limit and never
+/// to the account's `request_arena`s, so staff making arenas are not held to 3 a day.
+#[tokio::test]
+async fn create_arena_counts_as_a_staff_op_and_not_as_a_request() {
+    let s = site("arena-create-limit", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    let staff = Scope::ArenaOps.default_limit().burst as usize;
+    assert!(
+        staff > Scope::ArenaRequests.default_limit().burst as usize,
+        "more arenas than a day's requests"
+    );
+    for i in 0..staff {
+        let args = json!({"name": format!("made-{}", (b'a' + (i % 26) as u8) as char)});
+        let app = s.call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "create_arena", "args": args})),
+        );
+        // A request the site holds back never reaches the zone: don't wait for it forever.
+        let zone = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            answer_one(
+                &mut ws,
+                "create_arena",
+                args.clone(),
+                Ok(json!({"arena": record("made", "active")})),
+            ),
+        );
+        let ((status, answer), _) = tokio::join!(app, zone);
+        assert_eq!(status, StatusCode::OK, "{i}: {answer}");
+    }
+    // The staff ops' limit is reached, for create_arena as for any staff op.
+    for (op, args) in [
+        ("create_arena", json!({"name": "late"})),
+        ("approve_arena", json!({"name": "late"})),
+    ] {
+        let (status, answer) = s
+            .call(Method::POST, &ops, Some(json!({"op": op, "args": args})))
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{op}: {answer}");
+        assert_eq!(answer["error"]["code"], "rate_limited");
+    }
+    // None of them was a request: the account may still ask for an arena.
+    let args = json!({"name": "asked", "pitch": "p"});
+    let app = s.call(
+        Method::POST,
+        &ops,
+        Some(json!({"op": "request_arena", "args": args})),
+    );
+    let zone = answer_one(
+        &mut ws,
+        "request_arena",
+        args.clone(),
+        Ok(json!({"arena": record("asked", "requested")})),
+    );
+    let ((status, answer), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
 fn event(seq: u64, arena: &str, kind: &str, reason: Option<&str>) -> Frame {
     let Value::Object(event) = json!({"seq": seq, "at": 1_800_000_000 + seq, "arena": arena,
         "kind": kind, "owner": "nova", "by": if kind == "requested" { "nova" } else { "rhea" },
