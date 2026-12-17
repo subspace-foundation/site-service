@@ -346,6 +346,8 @@ pub struct DirectoryQuery {
     pub zone: Option<String>,
     /// Only arenas whose name or pitch holds this, without regard to the case of ASCII letters.
     pub q: Option<String>,
+    /// Only the arena of exactly this name, without regard to the case of ASCII letters.
+    pub name: Option<String>,
     /// The page after this entry.
     pub after: Option<DirectoryCursor>,
     /// At most this many, 1 to [`DIRECTORY_PAGE_MAX`].
@@ -1326,6 +1328,7 @@ impl Link {
         let limit = q.limit.clamp(1, DIRECTORY_PAGE_MAX);
         let fresh = self.clock.now() - PLAYERS_FRESH;
         let search = q.q.as_deref().map(str::to_ascii_lowercase);
+        let exact = q.name.as_deref().map(str::to_ascii_lowercase);
         let (ac, az, an) = match &q.after {
             Some(c) => (
                 Some(c.changed_at),
@@ -1345,7 +1348,8 @@ impl Link {
              WHERE a.state = 'active'
                AND (?1 IS NULL OR a.zone_id = ?1)
                AND (?2 IS NULL OR instr(lower(a.name), ?2) > 0
-                    OR instr(lower(coalesce(a.pitch, '')), ?2) > 0)";
+                    OR instr(lower(coalesce(a.pitch, '')), ?2) > 0)
+               AND (?8 IS NULL OR lower(a.name) = ?8)";
         const ORDER: &str = " ORDER BY a.changed_at DESC, a.zone_id DESC, a.name DESC LIMIT ?6";
         let sql = if q.after.is_some() {
             format!("{SELECT} AND (a.changed_at, a.zone_id, a.name) < (?3, ?4, ?5){ORDER}")
@@ -1364,7 +1368,8 @@ impl Link {
                     az,
                     an,
                     i64::try_from(limit + 1).unwrap_or(i64::MAX),
-                    fresh
+                    fresh,
+                    exact
                 ],
                 |r| {
                     let arena: String = r.get(2)?;

@@ -2521,6 +2521,20 @@ async fn the_arena_directory_filters_searches_pages_and_refuses_bad_queries() {
     assert_eq!(names(&one), ["bravo"]);
     let (_, none) = s.public("/api/arenas?zone=other-zone").await;
     assert_eq!(names(&none), Vec::<String>::new());
+    let (_, exact) = s
+        .public(&format!("/api/arenas?zone={zone_id}&name=Bravo"))
+        .await;
+    assert_eq!(
+        names(&exact),
+        ["bravo"],
+        "one arena by its exact name, any case"
+    );
+    let (_, part) = s.public("/api/arenas?name=brav").await;
+    assert_eq!(
+        names(&part),
+        Vec::<String>::new(),
+        "part of a name is not the name"
+    );
 
     let (_, p1) = s.public("/api/arenas?limit=2").await;
     assert_eq!(names(&p1), ["charlie", "bravo"]);
@@ -2539,6 +2553,9 @@ async fn the_arena_directory_filters_searches_pages_and_refuses_bad_queries() {
         "/api/arenas?limit=101".to_owned(),
         "/api/arenas?limit=lots".to_owned(),
         "/api/arenas?owner=nova".to_owned(),
+        "/api/arenas?name=".to_owned(),
+        format!("/api/arenas?name={long}"),
+        "/api/arenas?name=a%0Ab".to_owned(),
     ] {
         let (status, body) = s.public(&bad).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");

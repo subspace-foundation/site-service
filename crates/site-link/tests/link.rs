@@ -1284,6 +1284,7 @@ fn directory(
     let dq = site_link::DirectoryQuery {
         zone: zone.map(str::to_owned),
         q: q.map(str::to_owned),
+        name: None,
         after: after.map(|a| site_link::DirectoryCursor::parse(a).expect("cursor")),
         limit,
     };
@@ -1403,6 +1404,69 @@ fn the_directory_searches_names_and_pitches_without_regard_to_case() {
     assert!(
         directory(&s, None, Some("%"), None, 50).0.is_empty(),
         "no pattern characters"
+    );
+}
+
+#[test]
+fn the_directory_finds_one_arena_by_its_exact_name() {
+    let (s, _z1, zone1, _z2, zone2) = directory_site("directory-name");
+    // maze's pitch holds "duel", and "pit" is part of duel-pit's name: neither is the name
+    s.link.note_arena_records(
+        &zone2,
+        json!({"arena": {"name": "maze", "owner": "rhea", "state": "active",
+        "template": "default", "pitch": "Not a duel-pit.", "reason": null}})
+        .as_object()
+        .expect("ok"),
+    );
+    let named = |zone: Option<&str>, name: &str, q: Option<&str>| {
+        let (list, next) = s
+            .link
+            .directory(&site_link::DirectoryQuery {
+                zone: zone.map(str::to_owned),
+                q: q.map(str::to_owned),
+                name: Some(name.to_owned()),
+                limit: 50,
+                ..Default::default()
+            })
+            .expect("dir");
+        assert_eq!(next, None);
+        list.into_iter()
+            .map(|e| format!("{}/{}", e.zone.id, e.arena))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        named(None, "duel-pit", None),
+        vec![format!("{zone1}/duel-pit")]
+    );
+    assert_eq!(
+        named(None, "Duel-PIT", None),
+        vec![format!("{zone1}/duel-pit")],
+        "any case"
+    );
+    assert!(
+        named(None, "pit", None).is_empty(),
+        "part of a name is not the name"
+    );
+    assert!(
+        named(None, "duel", None).is_empty(),
+        "nor a word of another arena's pitch"
+    );
+    assert_eq!(
+        named(Some(&zone1), "duel-pit", None),
+        vec![format!("{zone1}/duel-pit")]
+    );
+    assert!(
+        named(Some(&zone2), "duel-pit", None).is_empty(),
+        "with zone: that zone's only"
+    );
+    assert_eq!(
+        named(None, "maze", Some("labyrinth")),
+        Vec::<String>::new(),
+        "and with q, both must hold"
+    );
+    assert!(
+        named(None, "flagwar", None).is_empty(),
+        "suspended: never found"
     );
 }
 
