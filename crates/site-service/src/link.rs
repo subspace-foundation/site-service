@@ -17,7 +17,9 @@ use site_link::{CodeKind, Link, LinkError, NewCode, Out, ZoneView, proto};
 
 use crate::features::{self, Catalogue, ZoneFacts};
 use crate::ratelimit::Scope;
-use crate::{ApiError, ApiResult, AppState, ClientIp, session_account, take_all};
+use crate::{
+    ApiError, ApiResult, AppState, ClientIp, run, session_account, session_token, take_all,
+};
 
 /// Send a ping this often; close a connection silent for [`IDLE`] (the spec's 30 and 90 s).
 const PING: Duration = Duration::from_secs(30);
@@ -822,8 +824,9 @@ pub const DIRECTORY_MAX_AGE: u32 = 60;
 
 /// `GET /api/arenas[?zone=&q=&name=&after=&limit=]`: the public arena directory, the active owned
 /// arenas of every linked zone, most recently changed first. Public, and only what the zones'
-/// logs and answers made public: never an account, an email or an upload. It never asks a zone
-/// anything; zone names and player counts are what earlier relayed answers said.
+/// logs and answers made public: never an account, an email or an upload. A signed-in viewer
+/// also gets its own hidden and invite-only arenas, in an answer marked private. It never asks a
+/// zone anything; zone names and player counts are what earlier relayed answers said.
 pub(crate) async fn arena_directory(
     State(st): State<AppState>,
     ip: ClientIp,
@@ -874,12 +877,21 @@ pub(crate) async fn arena_directory(
             site_link::DIRECTORY_PAGE_MAX
         )));
     }
+    // A signed-in viewer also sees its own hidden and invite-only arenas; that answer is its own.
+    let viewer = match session_token(&st, &headers) {
+        Some(t) => run(&st, move |a| a.account_for_session(&t))
+            .await
+            .ok()
+            .map(|a| a.id),
+        None => None,
+    };
     let dq = site_link::DirectoryQuery {
         zone: q.zone,
         q: search,
         name,
         after,
         limit,
+        viewer,
     };
     let (arenas, next) = blocking(move || link.directory(&dq)).await?;
     let body = json!({ "arenas": arenas, "next": next }).to_string();
@@ -888,7 +900,11 @@ pub(crate) async fn arena_directory(
         let h = Sha256::digest(body.as_bytes());
         format!("\"{}\"", proto::hex(&h[..16]))
     };
-    let cache = format!("public, max-age={DIRECTORY_MAX_AGE}");
+    let cache = if viewer.is_some() {
+        format!("private, max-age={DIRECTORY_MAX_AGE}")
+    } else {
+        format!("public, max-age={DIRECTORY_MAX_AGE}")
+    };
     let fresh = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
@@ -907,5 +923,7 @@ pub(crate) async fn arena_directory(
         h.insert(header::ETAG, e);
         h.insert(header::CACHE_CONTROL, c);
     }
+    // What a signed-in viewer gets depends on its session, so a cache keys on the cookie.
+    h.insert(header::VARY, header::HeaderValue::from_static("Cookie"));
     Ok(res)
 }

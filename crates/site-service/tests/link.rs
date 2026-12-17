@@ -2291,12 +2291,77 @@ async fn records_carry_the_pitch_and_changes_are_logged_as_their_summary_only() 
     let ((status, _), ()) = tokio::join!(app, zone);
     assert_eq!(status, StatusCode::OK);
 
+    // Invite only since event 9: the public lists leave it out until it is open again.
+    let (_, list) = s.public(&format!("/api/zones/{zone_id}/arenas")).await;
+    assert_eq!(list["arenas"], json!([]), "{list}");
+    let (_, dir) = s.public("/api/arenas").await;
+    assert_eq!(dir["arenas"], json!([]), "{dir}");
+    // Its owner, signed in, still sees it; that answer is private to the session.
+    let mut req = Request::builder()
+        .uri("/api/arenas")
+        .header(header::COOKIE, format!("{COOKIE}={}", s.session))
+        .body(Body::empty())
+        .expect("request");
+    req.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 7], 40000))));
+    let res = s.app.clone().oneshot(req).await.expect("response");
+    let cache = res.headers()[header::CACHE_CONTROL]
+        .to_str()
+        .expect("cc")
+        .to_owned();
+    let vary = res.headers()[header::VARY]
+        .to_str()
+        .expect("vary")
+        .to_owned();
+    let bytes = res.into_body().collect().await.expect("body").to_bytes();
+    let own: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(own["arenas"][0]["arena"], "duel-pit", "{own}");
+    assert!(cache.starts_with("private"), "{cache}");
+    assert_eq!(vary, "Cookie");
+    let (_, headers, _) = s.public_full("/api/arenas", None).await;
+    assert!(
+        headers[header::CACHE_CONTROL]
+            .to_str()
+            .expect("cc")
+            .starts_with("public")
+    );
+    assert_eq!(headers[header::VARY], "Cookie");
+    // A cookie whose session is gone gets the public answer, not an error.
+    let mut req = Request::builder()
+        .uri("/api/arenas")
+        .header(header::COOKIE, format!("{COOKIE}=no-such-session"))
+        .body(Body::empty())
+        .expect("request");
+    req.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 7], 40000))));
+    let res = s.app.clone().oneshot(req).await.expect("response");
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(
+        res.headers()[header::CACHE_CONTROL]
+            .to_str()
+            .expect("cc")
+            .starts_with("public")
+    );
+    let bytes = res.into_body().collect().await.expect("body").to_bytes();
+    let anon: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(anon["arenas"], json!([]), "{anon}");
+    send(
+        &mut ws,
+        changed(
+            13,
+            json!({"what": "privacy", "privacy": "open", "invited": 3}),
+        ),
+    )
+    .await;
+    settle(&s, &mut ws, &zone_id).await;
     let (_, list) = s.public(&format!("/api/zones/{zone_id}/arenas")).await;
     assert_eq!(list["arenas"][0]["pitch"], "From the record.", "{list}");
+    let (_, dir) = s.public("/api/arenas").await;
+    assert_eq!(dir["arenas"][0]["arena"], "duel-pit", "{dir}");
 
     let (_, log) = s.public(&format!("/api/zones/{zone_id}/arena-log")).await;
     let events = log["events"].as_array().expect("events");
-    assert_eq!(events.len(), 12, "{log}");
+    assert_eq!(events.len(), 13, "{log}");
     assert_eq!(
         events[0].get("change"),
         None,

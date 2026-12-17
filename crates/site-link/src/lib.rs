@@ -352,6 +352,9 @@ pub struct DirectoryQuery {
     pub after: Option<DirectoryCursor>,
     /// At most this many, 1 to [`DIRECTORY_PAGE_MAX`].
     pub limit: usize,
+    /// The signed-in account asking, if any: its own hidden and invite-only arenas (as owner or
+    /// co-moderator, by a binding in the arena's zone) are listed for it too.
+    pub viewer: Option<i64>,
 }
 
 /// Something the link could not do.
@@ -986,6 +989,33 @@ impl Link {
                     params![zone_id, e.arena, comods_json(&list)],
                 )?;
             }
+            // Its privacy (zone-link 0.16.0): a new request starts a record open, and a `privacy`
+            // change sets it. It is kept through every other event, transfers included (spec
+            // "Controls"). `NULL` is open; the public lists leave out the rest.
+            let privacy = e
+                .change
+                .as_ref()
+                .filter(|c| c.get("what").and_then(Value::as_str) == Some("privacy"))
+                .and_then(|c| c.get("privacy").and_then(Value::as_str))
+                .filter(|p| ["open", "hidden", "invite"].contains(p));
+            // An event caught up late (a gap filled after newer events came) must not undo a newer
+            // request or privacy change the site already has.
+            let newer = (e.kind == "requested" || privacy.is_some())
+                && tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM link_arena_events
+                        WHERE zone_id = ?1 AND arena = ?2 AND seq > ?3
+                          AND (kind = 'requested'
+                               OR (kind = 'changed' AND json_valid(change)
+                                   AND json_extract(change, '$.what') = 'privacy')))",
+                    params![zone_id, e.arena, seq],
+                    |r| r.get::<_, bool>(0),
+                )?;
+            if (e.kind == "requested" || privacy.is_some()) && !newer {
+                tx.execute(
+                    "UPDATE link_arenas SET privacy = ?3 WHERE zone_id = ?1 AND name = ?2",
+                    params![zone_id, e.arena, privacy.filter(|p| *p != "open")],
+                )?;
+            }
         }
         if let Some(r) = record {
             // The record as the zone sends it is the arena as it is now (zone-link 0.3.1), so it
@@ -1320,7 +1350,10 @@ impl Link {
     }
 
     /// The public arena directory: active owned arenas of every linked zone, most recently
-    /// changed first, a page at a time; and the cursor of the next page, if there is one.
+    /// changed first, a page at a time; and the cursor of the next page, if there is one. Hidden
+    /// and invite-only arenas are left out (zone-link 0.16.0), except that a lookup by exact name
+    /// finds a hidden one (anyone who knows its name may enter it), and a signed-in viewer
+    /// ([`DirectoryQuery::viewer`]) sees its own.
     pub fn directory(
         &self,
         q: &DirectoryQuery,
@@ -1349,7 +1382,15 @@ impl Link {
                AND (?1 IS NULL OR a.zone_id = ?1)
                AND (?2 IS NULL OR instr(lower(a.name), ?2) > 0
                     OR instr(lower(coalesce(a.pitch, '')), ?2) > 0)
-               AND (?8 IS NULL OR lower(a.name) = ?8)";
+               AND (?8 IS NULL OR lower(a.name) = ?8)
+               AND (a.privacy IS NULL OR (?8 IS NOT NULL AND a.privacy = 'hidden')
+                    OR (?9 IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM link_bindings b
+                        WHERE b.account_id = ?9 AND b.zone_id = a.zone_id
+                          AND (b.name_key = a.owner
+                               OR (json_valid(a.comods) AND EXISTS (
+                                   SELECT 1 FROM json_each(a.comods) c
+                                   WHERE c.value = b.name_key))))))";
         const ORDER: &str = " ORDER BY a.changed_at DESC, a.zone_id DESC, a.name DESC LIMIT ?6";
         let sql = if q.after.is_some() {
             format!("{SELECT} AND (a.changed_at, a.zone_id, a.name) < (?3, ?4, ?5){ORDER}")
@@ -1369,7 +1410,8 @@ impl Link {
                     an,
                     i64::try_from(limit + 1).unwrap_or(i64::MAX),
                     fresh,
-                    exact
+                    exact,
+                    q.viewer
                 ],
                 |r| {
                     let arena: String = r.get(2)?;
@@ -1399,7 +1441,8 @@ impl Link {
         Ok((rows, next.flatten()))
     }
 
-    /// A linked zone's active owned arenas, by name; `None` for a zone that is not linked.
+    /// A linked zone's active owned arenas that are open (not hidden or invite only), by name;
+    /// `None` for a zone that is not linked.
     pub fn public_arenas(&self, zone_id: &str) -> Result<Option<Vec<PublicArena>>, LinkError> {
         if !self.is_linked(zone_id)? {
             return Ok(None);
@@ -1407,7 +1450,7 @@ impl Link {
         let db = lock(&self.db);
         let mut q = db.prepare(
             "SELECT name, owner, pitch, created_at, comods FROM link_arenas
-             WHERE zone_id = ?1 AND state = 'active' ORDER BY name",
+             WHERE zone_id = ?1 AND state = 'active' AND privacy IS NULL ORDER BY name",
         )?;
         let rows = q
             .query_map(params![zone_id], |r| {
