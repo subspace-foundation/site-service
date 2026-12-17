@@ -990,6 +990,64 @@ async fn a_bad_credit_is_refused_before_the_upload_is_read() {
 }
 
 #[tokio::test]
+async fn a_level_file_can_be_read_and_shared() {
+    let s = site(uploads::SITE_MAX);
+    let body = lvz();
+    let item = s.keep_file(&s.nova, "lvz", "Nova", body.clone()).await;
+    assert_eq!(item["kind"], "lvz");
+    assert!(item["file"].as_str().expect("file").ends_with(".lvz"));
+    let id = item["id"].as_str().expect("id");
+    let own = format!("/api/me/armory/{id}/file");
+    let a = s
+        .send(Method::GET, &own, Some(&s.nova), None, Vec::new())
+        .await;
+    assert_download(&a, &body, "own");
+    let share = format!("/api/me/armory/{id}/share");
+    let a = s
+        .send(Method::POST, &share, Some(&s.nova), None, Vec::new())
+        .await;
+    assert!(a.json()["fid"].is_string());
+    let a = s
+        .send(Method::GET, "/api/foundry?kind=lvz", None, None, Vec::new())
+        .await;
+    assert_eq!(a.json()["items"][0]["url"], item["url"]);
+}
+
+fn lvz() -> Vec<u8> {
+    // One section containing the zlib stream for "hello".
+    let packed = b"\x78\x9c\xcb\x48\xcd\xc9\xc9\x07\x00\x06\x2c\x02\x15";
+    let mut b = b"CONT".to_vec();
+    b.extend(1u32.to_le_bytes());
+    b.extend(b"CONT");
+    b.extend(5u32.to_le_bytes());
+    b.extend(0u32.to_le_bytes());
+    b.extend((packed.len() as u32).to_le_bytes());
+    b.extend(b"a.txt\0");
+    b.extend(packed);
+    b
+}
+
+#[tokio::test]
+async fn a_level_file_must_end_exactly_and_fit_the_zone_limit() {
+    let s = site(uploads::SITE_MAX);
+    let q = "kind=lvz&name=Mine&made_by=Nova";
+    let empty = s.put(&s.nova, q, Vec::new()).await;
+    assert_eq!(empty.status, StatusCode::BAD_REQUEST);
+    let mut extra = lvz();
+    extra.push(0);
+    let mut short = lvz();
+    short.pop();
+    for body in [extra, short] {
+        let a = s.put(&s.nova, q, body).await;
+        assert_eq!(a.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(a.code(), "invalid_file");
+    }
+    let a = s.put(&s.nova, q, vec![0; uploads::FILE_MAX + 1]).await;
+    assert_eq!(a.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(a.code(), "too_large");
+}
+
+#[tokio::test]
 async fn a_map_object_is_any_image_up_to_1024_and_1_mib() {
     let s = site(uploads::SITE_MAX);
     let item = s.keep_file(&s.nova, "mapobject", "Nova", png(48, 64)).await;

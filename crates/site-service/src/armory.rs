@@ -1,5 +1,5 @@
 //! `/api/me/armory`: the things a signed-in account keeps on the site for itself: game modes, and
-//! files (maps, tilesets, graphics, banners and map objects, checked by [`crate::sheets`]). The rules of what a kept item may be are in [`site_accounts::armory`]; this is
+//! files (maps, tilesets, graphics, banners, map objects and level files, checked by [`crate::sheets`]). The rules of what a kept item may be are in [`site_accounts::armory`]; this is
 //! only the HTTP side. Nothing here is public: every route needs a session, and an item that is
 //! not the caller's answers 404, the same as one that does not exist.
 
@@ -98,7 +98,7 @@ pub(crate) async fn list(
         None | Some("") => None,
         Some(k) => Some(Kind::parse(k).ok_or_else(|| {
             ApiError::bad_request_text(
-                "A kind is mode, map, tileset, graphic, banner or mapobject.",
+                "A kind is mode, map, tileset, graphic, banner, mapobject or lvz.",
             )
         })?),
     };
@@ -120,6 +120,7 @@ pub(crate) async fn list(
                 "graphic": sheets::max(Kind::Graphic),
                 "banner": sheets::max(Kind::Banner),
                 "mapobject": sheets::max(Kind::MapObject),
+                "lvz": sheets::max(Kind::Lvz),
             },
             "prompt_chars": site_accounts::armory::PROMPT_MAX,
         },
@@ -192,7 +193,7 @@ pub(crate) async fn upload_file(
     let up = crate::uploads::uploads(&st)?;
     let Query(q) = query.map_err(|_| {
         ApiError::bad_request_text(
-            "A file upload says ?kind=map|tileset|graphic|banner|mapobject&name=&made_by= (and \
+            "A file upload says ?kind=map|tileset|graphic|banner|mapobject|lvz&name=&made_by= (and \
              &sheet= for a graphic whose size fits more than one stock sheet, and &credit= for how \
              it was made).",
         )
@@ -200,7 +201,9 @@ pub(crate) async fn upload_file(
     let kind = Kind::parse(&q.kind)
         .filter(|k| k.is_file())
         .ok_or_else(|| {
-            ApiError::bad_request_text("A file is a map, tileset, graphic, banner or mapobject.")
+            ApiError::bad_request_text(
+                "A file is a map, tileset, graphic, banner, mapobject or lvz.",
+            )
         })?;
     // The credit is checked before the body is read, so a bad one costs no upload.
     let credit = q

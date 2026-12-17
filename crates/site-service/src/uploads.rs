@@ -288,7 +288,7 @@ pub(crate) fn check_map(b: &[u8]) -> Result<(), &'static str> {
 }
 
 /// zone-link 0.4.0 "Files", checks 1 to 5: the headers alone, nothing unpacked.
-fn check_lvz(b: &[u8]) -> Result<(), &'static str> {
+pub(crate) fn check_lvz(b: &[u8]) -> Result<(), &'static str> {
     const BAD: &str = "This is not a level file (.lvz).";
     if !b.starts_with(b"CONT") {
         return Err(BAD);
@@ -369,9 +369,9 @@ pub fn is_upload_name(name: &str) -> bool {
     is_random_name(name, &["lvl", "lvz", "zip"])
 }
 
-/// `<32 hex digits>.lvl|bmp|png`: the only names the site serves under `/a/`.
+/// `<32 hex digits>.lvl|lvz|bmp|png`: the only names the site serves under `/a/`.
 pub fn is_armory_name(name: &str) -> bool {
-    is_random_name(name, &["lvl", "bmp", "png"])
+    is_random_name(name, &["lvl", "lvz", "bmp", "png"])
 }
 
 /// A new random file name with this extension.
