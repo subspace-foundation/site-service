@@ -1969,9 +1969,9 @@ impl Tx<'_> {
 
 #[cfg(test)]
 mod tests {
-    /// Drops schema 14's tables, as the first step back to an older database.
     /// Takes a full database back before schema 16, for a test of an older one.
     const DROP_16: &str = "ALTER TABLE link_arenas DROP COLUMN privacy;";
+    /// Drops schema 14's tables, as the first step back to an older database.
     const DROP_14: &str = "DROP TABLE IF EXISTS shiplab_keeps; DROP TABLE IF EXISTS armory_patches; DROP TABLE IF EXISTS armory_cells;
                            DROP TABLE IF EXISTS armory_set_items; DROP TABLE IF EXISTS armory_sets;
                            DROP TABLE IF EXISTS armory_slots;";

@@ -263,7 +263,10 @@ the arena ops as the account's binding, like any op, and keeps the zone's public
 `GET /api/arenas` lists the active owned arenas of every linked zone, from what the site keeps of
 their arena logs. Requested, declined, suspended and archived arenas are never listed, nor are hidden
 and invite-only ones (zone-link 0.16.0 privacy, from the arena's latest `privacy` change in the
-log), except that `name` finds a hidden arena: anyone who knows its name may enter it. It never asks
+log), except that `name` finds a hidden arena (anyone who knows its name may enter it, and a
+page that plays one looks it up so), and a signed-in viewer also gets its own: the hidden and
+invite-only arenas it owns or helps with as a co-moderator, by a binding in their zone. That answer
+is `Cache-Control: private`; every answer says `Vary: Cookie`. It never asks
 a zone anything: a zone's name and play address and an arena's players are what the zone said in the
 last answers the site relayed for a signed-in page (`zone_info` and `list_arenas`).
 
