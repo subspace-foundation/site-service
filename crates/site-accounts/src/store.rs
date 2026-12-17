@@ -35,7 +35,9 @@ use crate::error::Error;
 ///   `armory_set_items`), the icons a single-icon item holds (`armory_cells`) and the single-icon
 ///   items it wears (`armory_patches`); see `crate::armory_sets`.
 /// - 15: Ship Lab jobs kept in the Armory.
-pub const SCHEMA_VERSION: i64 = 15;
+/// - 16: an owned arena's privacy (zone-link 0.16.0), so the public lists leave out hidden and
+///   invite-only arenas.
+pub const SCHEMA_VERSION: i64 = 16;
 
 const SCHEMA_15: &str = "
 CREATE TABLE shiplab_keeps (
@@ -43,6 +45,25 @@ CREATE TABLE shiplab_keeps (
     job_id TEXT NOT NULL,
     PRIMARY KEY (account_id, job_id)
 );
+";
+
+/// Schema 16: an owned arena's privacy (zone-link 0.16.0), `hidden` or `invite` from its latest
+/// `changed` event with `what` `privacy`, `NULL` when open. Kept from those events as they come
+/// (`site_link`), since the site keeps only the latest events of each zone; existing arenas take it
+/// from the events the site still has, since the arena's latest request (a new record starts open).
+const SCHEMA_16: &str = "
+ALTER TABLE link_arenas ADD COLUMN privacy TEXT;
+UPDATE link_arenas SET privacy = (
+    SELECT json_extract(e.change, '$.privacy') FROM link_arena_events e
+    WHERE e.zone_id = link_arenas.zone_id AND e.arena = link_arenas.name
+      AND e.kind = 'changed' AND json_valid(e.change)
+      AND json_extract(e.change, '$.what') = 'privacy'
+      AND json_extract(e.change, '$.privacy') IN ('open', 'hidden', 'invite')
+      AND e.seq > coalesce((SELECT max(r.seq) FROM link_arena_events r
+                            WHERE r.zone_id = e.zone_id AND r.arena = e.arena
+                              AND r.kind = 'requested'), 0)
+    ORDER BY e.seq DESC LIMIT 1);
+UPDATE link_arenas SET privacy = NULL WHERE privacy = 'open';
 ";
 
 const SCHEMA_1: &str = "
@@ -690,6 +711,12 @@ impl Store {
             let tx = self.db.transaction()?;
             tx.execute_batch(SCHEMA_15)?;
             tx.execute_batch("PRAGMA user_version = 15")?;
+            tx.commit()?;
+        }
+        if version < 16 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_16)?;
+            tx.execute_batch("PRAGMA user_version = 16")?;
             tx.commit()?;
         }
         Ok(())
@@ -1943,6 +1970,8 @@ impl Tx<'_> {
 #[cfg(test)]
 mod tests {
     /// Drops schema 14's tables, as the first step back to an older database.
+    /// Takes a full database back before schema 16, for a test of an older one.
+    const DROP_16: &str = "ALTER TABLE link_arenas DROP COLUMN privacy;";
     const DROP_14: &str = "DROP TABLE IF EXISTS shiplab_keeps; DROP TABLE IF EXISTS armory_patches; DROP TABLE IF EXISTS armory_cells;
                            DROP TABLE IF EXISTS armory_set_items; DROP TABLE IF EXISTS armory_sets;
                            DROP TABLE IF EXISTS armory_slots;";
@@ -1987,6 +2016,7 @@ mod tests {
         {
             // Back to a schema 12 database with an account and a kept file.
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_16).expect("back before schema 16");
             c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "ALTER TABLE armory_items DROP COLUMN credit;
@@ -2028,6 +2058,7 @@ mod tests {
         {
             // Back to a schema 11 database with an account and a kept mode.
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_16).expect("back before schema 16");
             c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "ALTER TABLE armory_items DROP COLUMN credit;
@@ -2074,6 +2105,7 @@ mod tests {
         {
             // Back to a schema 10 database with an account and a kept mode.
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_16).expect("back before schema 16");
             c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "ALTER TABLE armory_items DROP COLUMN credit;
@@ -2123,6 +2155,7 @@ mod tests {
         {
             // Back to a schema 9 database with an account.
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_16).expect("back before schema 16");
             c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "DROP TABLE armory_items;
@@ -2168,6 +2201,76 @@ mod tests {
     }
 
     #[test]
+    fn schema_16_takes_each_arenas_privacy_from_its_latest_events() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v15-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v15.db");
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).expect("new"));
+        {
+            // Back to a schema 15 database: ctf was hidden, maze hidden then open again, duel
+            // hidden, declined and requested anew (a new record, open), pit never changed.
+            let c = Connection::open(&path).expect("open");
+            let ev = |seq: i64, arena: &str, kind: &str, change: &str| {
+                format!(
+                    "INSERT INTO link_arena_events (zone_id, seq, at, arena, kind, owner, received_at, change)
+                     VALUES ('z1', {seq}, {seq}, '{arena}', '{kind}', 'nova', {seq}, {change});"
+                )
+            };
+            let hidden = r#"'{"what":"privacy","privacy":"hidden","invited":0}'"#;
+            let open = r#"'{"what":"privacy","privacy":"open","invited":0}'"#;
+            let comods = r#"'{"what":"comods","added":"rhea"}'"#;
+            let mut sql = String::from(
+                "ALTER TABLE link_arenas DROP COLUMN privacy;
+                 PRAGMA user_version = 15;
+                 INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
+                 VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
+                 INSERT INTO link_zones (zone_id, owner_id, secret, linked_at)
+                 VALUES ('z1', 1, x'00', 0);
+                 INSERT INTO link_arenas (zone_id, name, owner, state, changed_at) VALUES
+                    ('z1', 'ctf', 'nova', 'active', 5), ('z1', 'maze', 'nova', 'active', 5),
+                    ('z1', 'duel', 'nova', 'active', 5), ('z1', 'pit', 'nova', 'active', 5);",
+            );
+            for e in [
+                ev(1, "ctf", "requested", "NULL"),
+                ev(2, "ctf", "changed", hidden),
+                ev(3, "ctf", "changed", comods),
+                ev(4, "maze", "changed", hidden),
+                ev(5, "maze", "changed", open),
+                ev(6, "duel", "requested", "NULL"),
+                ev(7, "duel", "changed", hidden),
+                ev(8, "duel", "declined", "NULL"),
+                ev(9, "duel", "requested", "NULL"),
+                ev(10, "pit", "created", "NULL"),
+            ] {
+                sql.push_str(&e);
+            }
+            c.execute_batch(&sql).expect("v15 rows");
+        }
+        let s = Store::open(&path).expect("migrate");
+        let mut q =
+            s.db.prepare("SELECT name, privacy FROM link_arenas ORDER BY name")
+                .expect("q");
+        let rows: Vec<(String, Option<String>)> = q
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .expect("rows")
+            .collect::<Result<_, _>>()
+            .expect("all");
+        assert_eq!(
+            rows,
+            vec![
+                ("ctf".to_owned(), Some("hidden".to_owned())),
+                ("duel".to_owned(), None),
+                ("maze".to_owned(), None),
+                ("pit".to_owned(), None),
+            ]
+        );
+        drop(q);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn schema_9_keeps_arenas_and_adds_their_comods() {
         let dir = std::env::temp_dir().join(format!("site-accounts-v8-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
@@ -2177,6 +2280,7 @@ mod tests {
         {
             // Back to a schema 8 database with an owned arena.
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_16).expect("back before schema 16");
             c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "ALTER TABLE link_arenas DROP COLUMN comods;
@@ -2218,6 +2322,7 @@ mod tests {
         {
             // Back to a schema 7 database with a named zone.
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_16).expect("back before schema 16");
             c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "ALTER TABLE link_arenas DROP COLUMN comods;
@@ -2257,6 +2362,7 @@ mod tests {
         {
             // Back to a schema 6 database with an owned arena.
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_16).expect("back before schema 16");
             c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "DROP TABLE link_arena_players;
@@ -2317,6 +2423,7 @@ mod tests {
         {
             // Back to a schema 5 database with an event in its log.
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_16).expect("back before schema 16");
             c.execute_batch(DROP_14).expect("back before schema 14");
             c.execute_batch(
                 "DROP TABLE link_arena_players;

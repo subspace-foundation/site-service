@@ -1407,6 +1407,103 @@ fn the_directory_searches_names_and_pitches_without_regard_to_case() {
     );
 }
 
+/// A `changed` event for an arena's privacy (zone-link 0.16.0), as `set_arena_privacy` logs it.
+fn privacy_event(seq: u64, arena: &str, owner: &str, privacy: &str) -> Frame {
+    let Value::Object(event) = json!({
+        "seq": seq, "at": T0 + seq as i64, "arena": arena, "kind": "changed", "owner": owner,
+        "by": owner, "reason": null,
+        "change": {"what": "privacy", "privacy": privacy, "invited": 0},
+    }) else {
+        unreachable!()
+    };
+    Frame::ArenaEvent {
+        event,
+        record: None,
+    }
+}
+
+fn exact(s: &Site, name: &str) -> Vec<String> {
+    let (list, _) = s
+        .link
+        .directory(&site_link::DirectoryQuery {
+            name: Some(name.to_owned()),
+            limit: 50,
+            ..Default::default()
+        })
+        .expect("dir");
+    list.into_iter().map(|e| e.arena).collect()
+}
+
+fn public_names(s: &Site, zone_id: &str) -> Vec<String> {
+    s.link
+        .public_arenas(zone_id)
+        .expect("list")
+        .expect("linked")
+        .into_iter()
+        .map(|a| a.name)
+        .collect()
+}
+
+#[test]
+fn hidden_and_invite_only_arenas_are_left_out_of_the_public_lists() {
+    let (s, mut z1, zone1, mut z2, zone2) = directory_site("directory-privacy");
+    for f in [
+        privacy_event(13, "ctf", "vega", "hidden"),
+        privacy_event(14, "duel-pit", "nova", "open"),
+    ] {
+        assert!(z1.session.on_text(&f.to_text()));
+    }
+    assert!(
+        z2.session
+            .on_text(&privacy_event(9, "maze", "rhea", "invite").to_text())
+    );
+    assert_eq!(
+        directory(&s, None, None, None, 50).0,
+        vec![format!("{zone1}/duel-pit")],
+        "a hidden and an invite-only arena are not listed; an open one is"
+    );
+    assert!(directory(&s, None, Some("ctf"), None, 50).0.is_empty());
+    assert_eq!(public_names(&s, &zone1), vec!["duel-pit"]);
+    assert!(public_names(&s, &zone2).is_empty());
+    // Anyone who knows a hidden arena's name may enter it: a lookup by its exact name finds it.
+    // An invite-only arena is not found even so.
+    assert_eq!(exact(&s, "CTF"), vec!["ctf"]);
+    assert!(exact(&s, "maze").is_empty());
+
+    // A transfer keeps the privacy; set open again, it is listed again.
+    assert!(
+        z1.session
+            .on_text(&arena_event(15, "ctf", "transferred", "orion", None).to_text())
+    );
+    assert!(public_names(&s, &zone1).iter().all(|n| n != "ctf"));
+    assert!(
+        z1.session
+            .on_text(&privacy_event(16, "ctf", "orion", "open").to_text())
+    );
+    assert_eq!(public_names(&s, &zone1), vec!["ctf", "duel-pit"]);
+
+    // A new request for a declined name is a new record, which starts open.
+    for f in [
+        privacy_event(10, "maze", "rhea", "hidden"),
+        arena_event(11, "maze", "suspended", "rhea", Some("x")),
+        arena_event(12, "maze", "revived", "rhea", None),
+    ] {
+        assert!(z2.session.on_text(&f.to_text()));
+    }
+    assert!(public_names(&s, &zone2).is_empty(), "revived: still hidden");
+    for f in [
+        arena_event(20, "duel", "requested", "lyra", None),
+        privacy_event(21, "duel", "lyra", "hidden"),
+        arena_event(22, "duel", "declined", "lyra", Some("No.")),
+        arena_event(23, "duel", "requested", "lyra", None),
+        arena_event(24, "duel", "approved", "lyra", None),
+        arena_event(25, "duel", "created", "lyra", None),
+    ] {
+        assert!(z2.session.on_text(&f.to_text()));
+    }
+    assert_eq!(public_names(&s, &zone2), vec!["duel"]);
+}
+
 #[test]
 fn the_directory_finds_one_arena_by_its_exact_name() {
     let (s, _z1, zone1, _z2, zone2) = directory_site("directory-name");

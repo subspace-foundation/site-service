@@ -2291,12 +2291,28 @@ async fn records_carry_the_pitch_and_changes_are_logged_as_their_summary_only() 
     let ((status, _), ()) = tokio::join!(app, zone);
     assert_eq!(status, StatusCode::OK);
 
+    // Invite only since event 9: the public lists leave it out until it is open again.
+    let (_, list) = s.public(&format!("/api/zones/{zone_id}/arenas")).await;
+    assert_eq!(list["arenas"], json!([]), "{list}");
+    let (_, dir) = s.public("/api/arenas").await;
+    assert_eq!(dir["arenas"], json!([]), "{dir}");
+    send(
+        &mut ws,
+        changed(
+            13,
+            json!({"what": "privacy", "privacy": "open", "invited": 3}),
+        ),
+    )
+    .await;
+    settle(&s, &mut ws, &zone_id).await;
     let (_, list) = s.public(&format!("/api/zones/{zone_id}/arenas")).await;
     assert_eq!(list["arenas"][0]["pitch"], "From the record.", "{list}");
+    let (_, dir) = s.public("/api/arenas").await;
+    assert_eq!(dir["arenas"][0]["arena"], "duel-pit", "{dir}");
 
     let (_, log) = s.public(&format!("/api/zones/{zone_id}/arena-log")).await;
     let events = log["events"].as_array().expect("events");
-    assert_eq!(events.len(), 12, "{log}");
+    assert_eq!(events.len(), 13, "{log}");
     assert_eq!(
         events[0].get("change"),
         None,
