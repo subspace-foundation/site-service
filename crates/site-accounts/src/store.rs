@@ -37,7 +37,9 @@ use crate::error::Error;
 /// - 15: Ship Lab jobs kept in the Armory.
 /// - 16: an owned arena's privacy (zone-link 0.16.0), so the public lists leave out hidden and
 ///   invite-only arenas.
-pub const SCHEMA_VERSION: i64 = 16;
+/// - 17: the features board (`board_items`, `board_votes`, `board_milestones`); see
+///   `crate::board`.
+pub const SCHEMA_VERSION: i64 = 17;
 
 const SCHEMA_15: &str = "
 CREATE TABLE shiplab_keeps (
@@ -64,6 +66,46 @@ UPDATE link_arenas SET privacy = (
                               AND r.kind = 'requested'), 0)
     ORDER BY e.seq DESC LIMIT 1);
 UPDATE link_arenas SET privacy = NULL WHERE privacy = 'open';
+";
+
+/// Schema 17: the features board (`crate::board`). A card keeps its author's pilot name as it was
+/// when they suggested it; removing the account leaves the card (`account_id` NULL) and takes its
+/// votes. One vote per account and card. The milestone path starts with the first five steps.
+const SCHEMA_17: &str = "
+CREATE TABLE board_items (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    title       TEXT NOT NULL,
+    body        TEXT NOT NULL,
+    author      TEXT NOT NULL,
+    account_id  INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+    status      TEXT NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    merged_into INTEGER,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE INDEX board_items_status ON board_items(status);
+CREATE INDEX board_items_account ON board_items(account_id, created_at);
+CREATE TABLE board_votes (
+    item_id    INTEGER NOT NULL REFERENCES board_items(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    vote       INTEGER NOT NULL,
+    at         INTEGER NOT NULL,
+    PRIMARY KEY (item_id, account_id)
+);
+CREATE INDEX board_votes_account ON board_votes(account_id);
+CREATE TABLE board_milestones (
+    pos   INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    state TEXT NOT NULL,
+    note  TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO board_milestones (pos, title, state, note) VALUES
+    (0, 'Client extensions spec', 'now', 'What a zone may ask of a client, written down and agreed'),
+    (1, 'Zone-managed HUD and menus', 'next', ''),
+    (2, 'Zone-uploaded voice phrases', 'next', ''),
+    (3, 'Zone-delivered skins and content', 'next', ''),
+    (4, 'Engine/shell split', 'next', '');
 ";
 
 const SCHEMA_1: &str = "
@@ -719,6 +761,12 @@ impl Store {
             tx.execute_batch("PRAGMA user_version = 16")?;
             tx.commit()?;
         }
+        if version < 17 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_17)?;
+            tx.execute_batch("PRAGMA user_version = 17")?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -859,6 +907,46 @@ fn foundry_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FoundryRow> {
         sheet: r.get(15)?,
         credit: r.get(16)?,
     })
+}
+
+/// A card of the features board as stored, with its vote counts and how one account voted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardRow {
+    /// Its number.
+    pub id: i64,
+    /// Its title, one line.
+    pub title: String,
+    /// What it asks for; may be empty.
+    pub body: String,
+    /// The pilot name that suggested it, as it was then.
+    pub author: String,
+    /// The author's account, `None` once it is removed.
+    pub account_id: Option<i64>,
+    /// Its column.
+    pub status: String,
+    /// Staff's short note on it.
+    pub note: String,
+    /// When it was suggested (Unix seconds).
+    pub created_at: i64,
+    /// When it last changed.
+    pub updated_at: i64,
+    /// Up votes.
+    pub up: i64,
+    /// Down votes.
+    pub down: i64,
+    /// The viewer's vote: -1, 0 (none, or signed out) or 1.
+    pub my_vote: i64,
+}
+
+/// One step of the features board's milestone path.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Milestone {
+    /// What it is, one line.
+    pub title: String,
+    /// `done`, `now` or `next`.
+    pub state: String,
+    /// A short note; may be empty.
+    pub note: String,
 }
 
 /// An open report on a shared item, for staff.
@@ -1967,10 +2055,194 @@ impl Tx<'_> {
     }
 }
 
+/// The features board (`crate::board`).
+impl Tx<'_> {
+    /// A new card with its author's up vote; its id.
+    #[allow(clippy::too_many_arguments)]
+    pub fn board_insert(
+        &self,
+        title: &str,
+        body: &str,
+        author: &str,
+        account_id: i64,
+        status: &str,
+        now: i64,
+    ) -> Result<i64, Error> {
+        self.0.execute(
+            "INSERT INTO board_items (title, body, author, account_id, status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![title, body, author, account_id, status, now],
+        )?;
+        let id = self.0.last_insert_rowid();
+        self.board_vote(id, account_id, 1, now)?;
+        Ok(id)
+    }
+
+    /// How many cards the account suggested after `since`.
+    pub fn board_suggested_since(&self, account_id: i64, since: i64) -> Result<i64, Error> {
+        Ok(self.0.query_row(
+            "SELECT count(*) FROM board_items WHERE account_id = ?1 AND created_at > ?2",
+            params![account_id, since],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// A card's status and author's account, or `None` when there is no such card.
+    pub fn board_item(&self, id: i64) -> Result<Option<(String, Option<i64>)>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT status, account_id FROM board_items WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// The account's vote on a card: 1 or -1 sets it, 0 takes it back.
+    pub fn board_vote(&self, id: i64, account_id: i64, vote: i64, now: i64) -> Result<(), Error> {
+        if vote == 0 {
+            self.0.execute(
+                "DELETE FROM board_votes WHERE item_id = ?1 AND account_id = ?2",
+                params![id, account_id],
+            )?;
+        } else {
+            self.0.execute(
+                "INSERT INTO board_votes (item_id, account_id, vote, at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (item_id, account_id) DO UPDATE SET vote = ?3, at = ?4",
+                params![id, account_id, vote, now],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// New words for a card.
+    pub fn board_words(&self, id: i64, title: &str, body: &str, now: i64) -> Result<(), Error> {
+        self.0.execute(
+            "UPDATE board_items SET title = ?2, body = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, title, body, now],
+        )?;
+        Ok(())
+    }
+
+    /// A card's column and note; also `merged` and `removed`, which take it off the board.
+    pub fn board_status(
+        &self,
+        id: i64,
+        status: &str,
+        note: Option<&str>,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.0.execute(
+            "UPDATE board_items SET status = ?2, note = coalesce(?3, note), updated_at = ?4
+             WHERE id = ?1",
+            params![id, status, note, now],
+        )?;
+        Ok(())
+    }
+
+    /// Card `from` is a duplicate of `into`: its votes move over (an account that voted on both
+    /// keeps its vote on `into`), the cards merged into it follow it, and it is listed under
+    /// `into`.
+    pub fn board_merge(&self, from: i64, into: i64, now: i64) -> Result<(), Error> {
+        self.0.execute(
+            "INSERT INTO board_votes (item_id, account_id, vote, at)
+             SELECT ?2, account_id, vote, at FROM board_votes WHERE item_id = ?1
+             ON CONFLICT (item_id, account_id) DO NOTHING",
+            params![from, into],
+        )?;
+        self.0
+            .execute("DELETE FROM board_votes WHERE item_id = ?1", params![from])?;
+        self.0.execute(
+            "UPDATE board_items SET merged_into = ?2 WHERE merged_into = ?1",
+            params![from, into],
+        )?;
+        self.0.execute(
+            "UPDATE board_items SET status = 'merged', merged_into = ?2, updated_at = ?3 WHERE id = ?1",
+            params![from, into, now],
+        )?;
+        self.0.execute(
+            "UPDATE board_items SET updated_at = ?2 WHERE id = ?1",
+            params![into, now],
+        )?;
+        Ok(())
+    }
+
+    /// The cards on the board (not merged or removed), with their votes and the viewer's.
+    pub fn board_cards(&self, viewer: Option<i64>) -> Result<Vec<BoardRow>, Error> {
+        let mut st = self.0.prepare(
+            "SELECT f.id, f.title, f.body, f.author, f.account_id, f.status, f.note, f.created_at,
+                    f.updated_at,
+                    (SELECT count(*) FROM board_votes v WHERE v.item_id = f.id AND v.vote > 0),
+                    (SELECT count(*) FROM board_votes v WHERE v.item_id = f.id AND v.vote < 0),
+                    coalesce((SELECT v.vote FROM board_votes v
+                              WHERE v.item_id = f.id AND v.account_id = ?1), 0)
+             FROM board_items f
+             WHERE f.status IN ('suggested', 'planned', 'progress', 'shipped', 'declined')",
+        )?;
+        let rows = st.query_map(params![viewer], |r| {
+            Ok(BoardRow {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                body: r.get(2)?,
+                author: r.get(3)?,
+                account_id: r.get(4)?,
+                status: r.get(5)?,
+                note: r.get(6)?,
+                created_at: r.get(7)?,
+                updated_at: r.get(8)?,
+                up: r.get(9)?,
+                down: r.get(10)?,
+                my_vote: r.get(11)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Merged cards: (id, title, the card they are listed under), oldest first.
+    pub fn board_merged(&self) -> Result<Vec<(i64, String, i64)>, Error> {
+        let mut st = self.0.prepare(
+            "SELECT id, title, merged_into FROM board_items
+             WHERE status = 'merged' AND merged_into IS NOT NULL ORDER BY id",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The milestone path, in order.
+    pub fn board_milestones(&self) -> Result<Vec<Milestone>, Error> {
+        let mut st = self
+            .0
+            .prepare("SELECT title, state, note FROM board_milestones ORDER BY pos")?;
+        let rows = st.query_map([], |r| {
+            Ok(Milestone {
+                title: r.get(0)?,
+                state: r.get(1)?,
+                note: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Replaces the milestone path.
+    pub fn board_set_milestones(&self, list: &[Milestone]) -> Result<(), Error> {
+        self.0.execute("DELETE FROM board_milestones", [])?;
+        for (pos, m) in list.iter().enumerate() {
+            self.0.execute(
+                "INSERT INTO board_milestones (pos, title, state, note) VALUES (?1, ?2, ?3, ?4)",
+                params![pos as i64, m.title, m.state, m.note],
+            )?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    /// Takes a full database back before schema 16, for a test of an older one.
-    const DROP_16: &str = "ALTER TABLE link_arenas DROP COLUMN privacy;";
+    /// Takes a full database back before schema 16 (and 17), for a test of an older one.
+    const DROP_16: &str =
+        "DROP TABLE board_votes; DROP TABLE board_milestones; DROP TABLE board_items;
+                           ALTER TABLE link_arenas DROP COLUMN privacy;";
     /// Drops schema 14's tables, as the first step back to an older database.
     const DROP_14: &str = "DROP TABLE IF EXISTS shiplab_keeps; DROP TABLE IF EXISTS armory_patches; DROP TABLE IF EXISTS armory_cells;
                            DROP TABLE IF EXISTS armory_set_items; DROP TABLE IF EXISTS armory_sets;
@@ -2201,6 +2473,47 @@ mod tests {
     }
 
     #[test]
+    fn schema_17_adds_the_board_with_its_first_milestones() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v16-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v16.db");
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).expect("new"));
+        {
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(
+                "DROP TABLE board_votes; DROP TABLE board_milestones; DROP TABLE board_items;
+                 PRAGMA user_version = 16;
+                 INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
+                 VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);",
+            )
+            .expect("v16");
+        }
+        let mut s = Store::open(&path).expect("migrate");
+        let v: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("version");
+        assert_eq!(v, SCHEMA_VERSION);
+        let tx = s.tx().expect("tx");
+        let ms = tx.board_milestones().expect("milestones");
+        assert_eq!(ms.len(), 5);
+        assert_eq!(ms[0].state, "now");
+        assert!(tx.board_cards(None).expect("cards").is_empty());
+        let id = tx
+            .board_insert("A new idea", "", "Nova", 1, "suggested", 9)
+            .expect("insert");
+        assert_eq!(tx.board_cards(Some(1)).expect("cards")[0].my_vote, 1);
+        // removing an account keeps its cards and takes its votes
+        tx.0.execute("DELETE FROM accounts WHERE id = 1", [])
+            .expect("delete");
+        let c = &tx.board_cards(None).expect("cards")[0];
+        assert_eq!((c.id, c.account_id, c.up), (id, None, 0));
+        drop(tx);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn schema_16_takes_each_arenas_privacy_from_its_latest_events() {
         let dir = std::env::temp_dir().join(format!("site-accounts-v15-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
@@ -2220,9 +2533,9 @@ mod tests {
             let hidden = r#"'{"what":"privacy","privacy":"hidden","invited":0}'"#;
             let open = r#"'{"what":"privacy","privacy":"open","invited":0}'"#;
             let comods = r#"'{"what":"comods","added":"rhea"}'"#;
-            let mut sql = String::from(
-                "ALTER TABLE link_arenas DROP COLUMN privacy;
-                 PRAGMA user_version = 15;
+            let mut sql = String::from(DROP_16);
+            sql.push_str(
+                "PRAGMA user_version = 15;
                  INSERT INTO accounts (email, email_key, password_hash, created_at, password_changed_at)
                  VALUES ('a@example.org', 'a@example.org', 'h', 0, 0);
                  INSERT INTO link_zones (zone_id, owner_id, secret, linked_at)

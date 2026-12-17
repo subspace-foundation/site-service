@@ -65,6 +65,19 @@ pub enum Error {
     InvalidReport(String),
     /// No open report has that id.
     NoSuchReport,
+    /// A card or milestone of the features board breaks a rule; the text says which.
+    InvalidCard(String),
+    /// No card of the features board is that one (gone, merged or removed); the text says which.
+    NoSuchCard(String),
+    /// The card shipped: votes on it are closed.
+    VotingClosed,
+    /// Only the card's author (while it is under review) or staff may change it; the text says
+    /// which.
+    NotCardAuthor(String),
+    /// Only the site's staff may do that on the features board.
+    StaffOnly,
+    /// The account has suggested as often as it may for now; the text says until when.
+    SuggestLimit(String),
     /// Storage or hashing failed; details are in the log, not here.
     Internal,
 }
@@ -123,6 +136,12 @@ impl Error {
             Error::AlreadyReported => "already_reported",
             Error::InvalidReport(_) => "invalid_report",
             Error::NoSuchReport => "no_such_report",
+            Error::InvalidCard(_) => "invalid_card",
+            Error::NoSuchCard(_) => "no_such_card",
+            Error::VotingClosed => "voting_closed",
+            Error::NotCardAuthor(_) => "not_yours",
+            Error::StaffOnly => "staff_only",
+            Error::SuggestLimit(_) => "suggest_limit",
             Error::Internal => "internal",
         }
     }
@@ -134,7 +153,11 @@ impl fmt::Display for Error {
             Error::InvalidName(why)
             | Error::InvalidPassword(why)
             | Error::InvalidItem(why)
-            | Error::InvalidReport(why) => f.write_str(why),
+            | Error::InvalidReport(why)
+            | Error::InvalidCard(why)
+            | Error::NoSuchCard(why)
+            | Error::NotCardAuthor(why)
+            | Error::SuggestLimit(why) => f.write_str(why),
             Error::InvalidEmail => f.write_str("That does not look like an email address."),
             Error::NameTaken => f.write_str("That pilot name is taken."),
             Error::NameLimit => write!(
@@ -198,6 +221,8 @@ impl fmt::Display for Error {
                 f.write_str("You have reported that already. Staff will look at it.")
             }
             Error::NoSuchReport => f.write_str("No open report has that id."),
+            Error::VotingClosed => f.write_str("Voting is closed: it shipped."),
+            Error::StaffOnly => f.write_str("Only the site's staff can do that."),
             Error::Internal => f.write_str("Something went wrong on our side. Try again shortly."),
         }
     }

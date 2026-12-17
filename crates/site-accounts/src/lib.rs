@@ -38,6 +38,7 @@
 
 pub mod armory;
 pub mod armory_sets;
+pub mod board;
 pub mod error;
 pub mod foundry;
 pub mod guest_names;
