@@ -1,8 +1,9 @@
 //! What an Armory file is, from its bytes: a map, a tileset, a graphic the size of a stock sheet,
-//! a banner, or a map object. The kind the request names must be the kind the bytes are; a good file of
+//! a banner, a map object or a level file. The kind the request names must be the kind the bytes are; a good file of
 //! another kind is refused with what it is ("This is a tileset, not a map.").
 //!
 //! - **map**: a `.lvl`, as for owner uploads: an optional `BM` tileset, then whole tiles.
+//! - **lvz**: a `.lvz`, checked as for owner uploads.
 //! - **tileset**: a 304×160, 8-bit BMP.
 //! - **banner**: a 12×8, 8-bit BMP.
 //! - **graphic**: a BMP or PNG exactly the size of one of the stock sheets in [`SHEETS`]. Where
@@ -105,11 +106,12 @@ pub fn max(kind: Kind) -> usize {
         Kind::Banner => 2 * 1024,
         Kind::MapObject => 1024 * 1024,
         Kind::Mode => 0,
+        Kind::Lvz => crate::uploads::FILE_MAX,
     }
 }
 
 /// The largest file of any kind: the body limit of the upload route.
-pub const FILE_MAX: usize = 2 * 1024 * 1024;
+pub const FILE_MAX: usize = crate::uploads::FILE_MAX;
 
 /// A file that passed [`check`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,7 +243,7 @@ fn found(b: &[u8]) -> Result<Found, Refused> {
         .map_err(|_| {
             refuse(
                 "invalid_file",
-                "This is not a map, a tileset, a graphic, a banner or a map object.",
+                "This is not a map, a tileset, a graphic, a banner, a map object or a level file.",
             )
         })
 }
@@ -276,6 +278,7 @@ fn a(kind: Kind) -> &'static str {
         Kind::Banner => "a banner",
         Kind::MapObject => "a map object",
         Kind::Mode => "a game mode",
+        Kind::Lvz => "a level file",
     }
 }
 
@@ -283,6 +286,19 @@ fn a(kind: Kind) -> &'static str {
 pub fn check(want: Kind, sheet: Option<&str>, bytes: &[u8]) -> Result<Checked, Refused> {
     if sheet.is_some() && want != Kind::Graphic {
         return Err(refuse("invalid_file", "Only a graphic names a sheet."));
+    }
+    if bytes.starts_with(b"CONT") {
+        crate::uploads::check_lvz(bytes).map_err(|why| refuse("invalid_file", why))?;
+        if want != Kind::Lvz {
+            return Err(refuse(
+                "wrong_kind",
+                format!("This is a level file, not {}.", a(want)),
+            ));
+        }
+        return Ok(Checked {
+            extension: "lvz",
+            sheet: None,
+        });
     }
     let image = match found(bytes)? {
         Found::Map if want == Kind::Map => {
@@ -602,7 +618,7 @@ mod tests {
         assert_eq!(code(check(Kind::Graphic, None, &huge)).0, "invalid_file");
         assert_eq!(
             code(check(Kind::Map, None, b"<html>")).1,
-            "This is not a map, a tileset, a graphic, a banner or a map object."
+            "This is not a map, a tileset, a graphic, a banner, a map object or a level file."
         );
         assert_eq!(
             code(check(Kind::Map, None, &[0, 0, 0, 0])).0,

@@ -88,17 +88,20 @@ pub enum Kind {
     /// A map object: a BMP or PNG of any size up to 1024×1024, for a zone to place on a map
     /// (an LVZ image, such as an escort beacon).
     MapObject,
+    /// A level file (`.lvz`).
+    Lvz,
 }
 
 impl Kind {
     /// Every kind.
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 7] = [
         Kind::Mode,
         Kind::Map,
         Kind::Tileset,
         Kind::Graphic,
         Kind::Banner,
         Kind::MapObject,
+        Kind::Lvz,
     ];
 
     /// The kind's name, in the API and the database.
@@ -110,6 +113,7 @@ impl Kind {
             Kind::Graphic => "graphic",
             Kind::Banner => "banner",
             Kind::MapObject => "mapobject",
+            Kind::Lvz => "lvz",
         }
     }
 
