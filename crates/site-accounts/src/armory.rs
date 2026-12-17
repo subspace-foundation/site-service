@@ -34,11 +34,11 @@
 //! Anything else in the object, or a body over [`MODE_MAX_BYTES`], is refused. An account keeps
 //! at most [`MODES_PER_ACCOUNT`] modes; replacing one is not keeping a new one.
 //!
-//! It also keeps **files**: maps, tilesets, graphics and banners ([`Kind::is_file`]). The site
-//! service checks a file's bytes and writes it; this keeps the item and the file's record
-//! ([`Accounts::save_file`]). Bytes are kept once: every item and shared snapshot of the same
-//! bytes names the same file. An account keeps at most [`FILES_PER_ACCOUNT`] file items of at
-//! most [`FILE_BYTES_PER_ACCOUNT`] bytes together.
+//! It also keeps **files**: maps, tilesets, graphics, banners, map objects and level files
+//! (`.lvz`) ([`Kind::is_file`]). The site service checks a file's bytes and writes it; this
+//! keeps the item and the file's record ([`Accounts::save_file`]). Bytes are kept once: every
+//! item and shared snapshot of the same bytes names the same file. An account keeps at most
+//! [`FILES_PER_ACCOUNT`] file items of at most [`FILE_BYTES_PER_ACCOUNT`] bytes together.
 //!
 //! A file may carry a **credit** ([`Credit`]): how it was made (by hand from a picture, by a
 //! procedural generator, or by an image or 3D model service, with the prompt it was given). The
