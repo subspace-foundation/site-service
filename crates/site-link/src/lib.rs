@@ -80,7 +80,9 @@ pub const FEATURE_OPS: &[&str] = &[
 /// The arena operations of zone-link 0.3.0 (scope `arenas`) that the site relays. Any bound player
 /// may use the first four; the zone allows the rest only to staff whose global group has
 /// `zonelink_arenas` (and `revive_arena` to an archived arena's owner); since 0.20.1 also
-/// `adopt_arena`, which gives an arena from the zone's own configuration its first owner. Since 0.4.0 the owner
+/// `adopt_arena`, which gives an arena from the zone's own configuration its first owner; since
+/// 0.21.0 also `create_arena`, which makes an arena for a staff player or another past every
+/// limit, and `set_arena_limit` and `list_arena_limits`, a player's own limit. Since 0.4.0 the owner
 /// writes and `arena_content`, and since 0.6.0 the [`BOT_OPS`], which the zone allows an arena's
 /// owner in their own open arena and staff in any. Since 0.10.0 the [`COMOD_OPS`], which the
 /// zone allows the owner and staff, and a co-moderator removing themselves. And the
@@ -100,6 +102,9 @@ pub const ARENA_OPS: &[&str] = &[
     "revive_arena",
     "transfer_arena",
     "adopt_arena",
+    "create_arena",
+    "set_arena_limit",
+    "list_arena_limits",
     "set_arena_settings",
     "set_arena_map",
     "add_arena_file",
@@ -164,7 +169,8 @@ pub const OWNER_WRITES: &[&str] = &[
     "set_arena_messages",
 ];
 /// The arena ops that change a zone's records or an owned arena: `request_arena`, the staff ops
-/// and the owner writes.
+/// (since zone-link 0.21.0 `set_arena_limit` too, which changes a player's limit) and the owner
+/// writes.
 pub fn changes_arenas(op: &str) -> bool {
     ARENA_OPS.contains(&op)
         && !matches!(
@@ -175,6 +181,7 @@ pub fn changes_arenas(op: &str) -> bool {
                 | "arena_content"
                 | "list_bots"
                 | "arena_controls"
+                | "list_arena_limits"
         )
 }
 /// How long the site waits for an owner write that fetches a file: the zone gives the fetch 30

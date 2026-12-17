@@ -1136,6 +1136,23 @@ async fn every_arena_op_is_relayed_for_the_account_s_binding() {
             json!({"name": "duel-pit", "to": "orion", "pitch": "Two pilots, one pit."}),
             json!({"arena": record("duel-pit", "active")}),
         ),
+        // zone-link 0.21.0: staff make an arena past every limit, and set a player's own limit.
+        (
+            "create_arena",
+            json!({"name": "duel-pit", "to": "nova", "pitch": "One on one, warbirds only.",
+                   "template": "default"}),
+            json!({"arena": record("duel-pit", "active")}),
+        ),
+        (
+            "set_arena_limit",
+            json!({"player": "Nova", "per_player": 3}),
+            json!({"player": "nova", "per_player": 3}),
+        ),
+        (
+            "list_arena_limits",
+            json!({}),
+            json!({"limits": [{"player": "nova", "per_player": 3}]}),
+        ),
         // The owner writes and arena_content (zone-link 0.4.0).
         (
             "set_arena_settings",
@@ -1300,6 +1317,57 @@ async fn arena_staff_ops_are_the_zone_s_to_allow_and_its_refusals_reach_the_page
         );
     }
 
+    // zone-link 0.21.0: create_arena's and set_arena_limit's refusals reach the page with the
+    // zone's own code.
+    let create = json!({"name": "duel-pit", "to": "orion"});
+    let limit = json!({"player": "orion", "per_player": null});
+    for (op, args, code, want) in [
+        ("create_arena", &create, "forbidden", StatusCode::FORBIDDEN),
+        ("create_arena", &create, "name_taken", StatusCode::CONFLICT),
+        (
+            "create_arena",
+            &create,
+            "unknown_player",
+            StatusCode::CONFLICT,
+        ),
+        (
+            "set_arena_limit",
+            &limit,
+            "forbidden",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "set_arena_limit",
+            &limit,
+            "unknown_player",
+            StatusCode::CONFLICT,
+        ),
+        (
+            "list_arena_limits",
+            &json!({}),
+            "forbidden",
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let app = s.call(Method::POST, &ops, Some(json!({"op": op, "args": args})));
+        let zone = answer_one(
+            &mut ws,
+            op,
+            args.clone(),
+            Err(json!({"code": code, "message": "No."})),
+        );
+        let ((status, answer), ()) = tokio::join!(app, zone);
+        assert_eq!(status, want, "{op} {code}: {answer}");
+        assert_eq!(
+            (
+                answer["error"]["code"].as_str(),
+                answer["error"]["zone_code"].as_str()
+            ),
+            (Some("zone_error"), Some(code)),
+            "{op}: {answer}"
+        );
+    }
+
     // An arena refusal keeps which limit it was.
     let req = json!({"name": "duel-pit", "pitch": "One on one."});
     let app = s.call(
@@ -1320,15 +1388,24 @@ async fn arena_staff_ops_are_the_zone_s_to_allow_and_its_refusals_reach_the_page
     assert_eq!(answer["error"]["detail"]["limit"], "per_player", "{answer}");
 
     // A change from another site, and another account's request, never reach the zone.
-    let (status, _, body) = s
-        .post_raw(
-            &ops,
-            json!({"op": "suspend_arena", "args": {"name": "duel-pit", "reason": "x"}}),
-            &[("origin", "https://elsewhere.example")],
-        )
-        .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert!(body.contains("bad_origin"), "{body}");
+    for (op, args) in [
+        ("suspend_arena", json!({"name": "duel-pit", "reason": "x"})),
+        ("create_arena", json!({"name": "duel-pit"})),
+        (
+            "set_arena_limit",
+            json!({"player": "orion", "per_player": 9}),
+        ),
+    ] {
+        let (status, _, body) = s
+            .post_raw(
+                &ops,
+                json!({"op": op, "args": args}),
+                &[("origin", "https://elsewhere.example")],
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{op}: {body}");
+        assert!(body.contains("bad_origin"), "{op}: {body}");
+    }
     let (status, _) = s
         .call_as(
             &s.other,
@@ -1489,6 +1566,61 @@ async fn the_public_arena_list_and_log_show_what_the_zone_sent_and_nothing_priva
         .public(&format!("/api/zones/{zone_id}/arena-log?ip=1"))
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// An event of an arena staff made with `create_arena` (zone-link 0.21.0) for `nova`: `requested`
+/// and `approved` by the staff player, `created` by the zone, each with the record.
+fn created_event(seq: u64, kind: &str) -> Frame {
+    let by = if kind == "created" {
+        Value::Null
+    } else {
+        json!("rhea")
+    };
+    let Value::Object(event) = json!({"seq": seq, "at": 1_800_000_000 + seq, "arena": "duel-pit",
+        "kind": kind, "owner": "nova", "by": by, "reason": null})
+    else {
+        unreachable!()
+    };
+    let Value::Object(record) = record("duel-pit", "active") else {
+        unreachable!()
+    };
+    Frame::ArenaEvent {
+        event,
+        record: Some(record),
+    }
+}
+
+#[tokio::test]
+async fn an_arena_staff_created_reaches_the_public_list_and_directory_as_an_approved_one() {
+    let s = site("arena-created", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    s.clock.advance(100);
+    for (seq, kind) in [(1, "requested"), (2, "approved"), (3, "created")] {
+        send(&mut ws, created_event(seq, kind)).await;
+    }
+    settle(&s, &mut ws, &zone_id).await;
+
+    let (status, list) = s.public(&format!("/api/zones/{zone_id}/arenas")).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(
+        list,
+        json!({"arenas": [{"name": "duel-pit", "owner": "nova",
+        "pitch": "One on one, warbirds only.", "created": 1_800_000_003, "comods": []}]})
+    );
+    let (status, log) = s.public(&format!("/api/zones/{zone_id}/arena-log")).await;
+    assert_eq!(status, StatusCode::OK, "{log}");
+    let by: Vec<&Value> = log["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .map(|e| &e["by"])
+        .collect();
+    assert_eq!(by, [&json!("rhea"), &json!("rhea"), &Value::Null]);
+    let (status, dir) = s.public("/api/arenas").await;
+    assert_eq!(status, StatusCode::OK, "{dir}");
+    assert_eq!(dir["arenas"][0]["arena"], "duel-pit", "{dir}");
+    assert_eq!(dir["arenas"][0]["owner"], "nova", "{dir}");
+    assert_eq!(dir["arenas"][0]["created_at"], 1_800_000_003, "{dir}");
 }
 
 #[tokio::test]
