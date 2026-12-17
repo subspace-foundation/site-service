@@ -102,6 +102,14 @@ Times are Unix seconds.
 | `GET /api/admin/foundry/reports` | | Admins only. `200 {items: [{item, owner_id, reports: [{rid, fid, account_id, reason, note, created_at}]}], reasons}` |
 | `POST /api/admin/foundry/reports/{rid}/dismiss` | | Admins only. `204`; `404 no_such_report` |
 | `POST /api/admin/foundry/{fid}/takedown` | `{reason, remove_copies?}` | Admins only. `200 {removed_copies}`. `422 invalid_report` (no reason), `404 not_shared`, `409 taken_down` |
+| `GET /api/board` | | Public; a session is optional. `200 {me, staff, columns, cards, milestones, max}`: the [features board](#features-board) |
+| `POST /api/board` | `{title, body?, status?}` | `200 {message, card}`: a new card. `422 invalid_card`, `429 suggest_limit` |
+| `POST /api/board/vote` | `{id, vote}`: 1, -1, or 0 to take it back | `200 {message, card}`. `404 no_such_card`, `409 voting_closed`, `422 invalid_card` |
+| `POST /api/board/edit` | `{id, title, body?}` | `200 {message, card}`. `403 not_yours`, `404 no_such_card`, `422 invalid_card` |
+| `POST /api/board/move` | `{id, status, note?}` | Staff. `200 {message, card}`. `403 staff_only`, `404 no_such_card`, `422 invalid_card` |
+| `POST /api/board/merge` | `{id, into}` | Staff. `200 {message, card}`, the card kept. `403 staff_only`, `404 no_such_card`, `422 invalid_card` |
+| `POST /api/board/remove` | `{id}` | Staff. `200 {message}`. `403 staff_only`, `404 no_such_card` |
+| `POST /api/board/milestones` | `{milestones: [{title, state, note?}]}` | Staff. `200 {message, milestones}`: the whole path, replaced. `403 staff_only`, `422 invalid_card` |
 | `GET /u/{name}` | | Public. An upload, only ever as a download (see [Owner uploads](#owner-uploads)); `404` for any other name |
 | `GET /a/{name}` | | Public. An Armory file something still names, only ever as a download, on the upload host only (see [Armory files](#armory-files)); `404` for any other name |
 | `GET /api/zones/{zone_id}/arena-log[?after=&arena=]` | | Public, no session. `200 {events: [{seq, at, arena, kind, owner, by, reason, change?}]}`: the linked zone's arena log as the site has it, events with `seq` above `after` (default 0), of `arena` only if given, oldest first, at most 200. `400 bad_request` for an unknown query member or a name that is not an arena name |
@@ -148,6 +156,8 @@ Token buckets, per client address (IPv6: per /64) and per target:
 | Foundry listing and item reads | client address | 60 a minute |
 | Foundry reports | account | 10 an hour |
 | Public arena directory, list and log reads | client address | 60 a minute, shared |
+| Features board reads | client address | 60 a minute |
+| Features board votes | account | 60 a minute |
 
 Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not count against the
 account. A reset asked for by pilot name counts against the name, not the account's address:
@@ -266,7 +276,9 @@ and invite-only ones (zone-link 0.16.0 privacy, from the arena's latest `privacy
 log), except that `name` finds a hidden arena (anyone who knows its name may enter it, and a
 page that plays one looks it up so), and a signed-in viewer also gets its own: the hidden and
 invite-only arenas it owns or helps with as a co-moderator, by a binding in their zone. That answer
-is `Cache-Control: private`; every answer says `Vary: Cookie`. It never asks
+is `Cache-Control: private`; every answer says `Vary: Cookie`. An arena whose latest privacy
+change the site had already dropped from its log (it keeps the latest 2000 events of each zone)
+when it began keeping privacy shows as open until its privacy changes again. It never asks
 a zone anything: a zone's name and play address and an arena's players are what the zone said in the
 last answers the site relayed for a signed-in page (`zone_info` and `list_arenas`).
 
@@ -741,3 +753,47 @@ The worker must bind each id to that owner and return `account_id` and `kind` on
 `GET /jobs/{id}`. Finished jobs include an Armory `credit` object and, for graphics,
 `sheet`. `GET /jobs/{id}/file` supplies the raw result. The worker must accept HTTP/1.0
 and send Content-Length. An unavailable worker returns 502.
+
+## Features board
+
+What pilots would like built, and the path staff are taking. Anyone may read it; a signed-in
+account suggests cards and votes; the site's admins (see [Admins](#admins)) are its staff. A
+member asking for a staff action gets `403 staff_only`: the board shows openly who its staff are.
+Staff actions are logged under the `admin` target. Everything is plain text, stored as typed (a
+`<script>` stays the text `<script>`): pages insert it as text.
+
+- **Columns**, in order: `suggested` (under review), `planned`, `progress`, `shipped`,
+  `declined`. A merged or removed card leaves the board; it is kept.
+- **A card** starts under review with its author's up vote. Its author is the account's first
+  pilot name when it suggested, kept as it was. Staff may give a new card any column. A title is
+  one line of 4 to 100 characters (line breaks and tabs become spaces, other control characters
+  go); a description at most 1000 characters (lines kept). Members may suggest 3 cards in any ten
+  minutes and 10 a day (`429 suggest_limit`); staff are not limited.
+- **Votes**: one per account and card, whichever pilot name it plays as: up, down or none,
+  changeable. A shipped card takes no votes (`409 voting_closed`); a declined one still does.
+- **Editing**: staff any time; a card's author while it is under review (`403 not_yours`).
+- **Moving** (staff): to a column, with a note of at most 140 characters (empty clears it).
+- **Merging** (staff): the duplicate's votes move to the card kept (an account that voted on
+  both keeps its vote on the card kept), the cards merged into the duplicate follow it, and it is
+  listed under the card kept.
+- **Order**: by column, then net score (up less down), then up votes, then newest.
+- **Milestones**: at most 12, each `{title, state, note}`: a title of at most 60 characters, a
+  state of `done`, `now` or `next`, a note of at most 140. Saving replaces the whole path;
+  milestones with a blank title are left out. A new site starts with five.
+
+A card:
+
+```json
+{
+  "id": 7, "title": "Zone-driven HUD", "body": "Let the zone place gauges.",
+  "author": "Nova", "status": "suggested", "note": "",
+  "created": 1800000000, "updated": 1800000000,
+  "up": 3, "down": 1, "net": 2, "myVote": 1,
+  "merged": [{"id": 9, "title": "Let zones draw the HUD"}],
+  "canEdit": true, "canVote": true
+}
+```
+
+`myVote` is the viewer's (0 signed out); `canEdit` says whether the viewer may change its words.
+`GET /api/board` also gives `me` (the viewer's first pilot name, or `null`), `staff`, `columns`
+and `max` (`{title, body, note, milestones}`).

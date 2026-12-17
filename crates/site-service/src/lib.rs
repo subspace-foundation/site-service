@@ -7,6 +7,7 @@
 pub mod admin;
 mod armory;
 mod armory_slots;
+mod board;
 pub mod config;
 pub mod features;
 mod foundry;
@@ -266,6 +267,13 @@ pub fn router(state: AppState) -> Router {
             post(foundry::dismiss),
         )
         .route("/api/admin/foundry/{fid}/takedown", post(foundry::takedown))
+        .route("/api/board", get(board::get_board).post(board::suggest))
+        .route("/api/board/vote", post(board::vote))
+        .route("/api/board/edit", post(board::edit))
+        .route("/api/board/move", post(board::move_card))
+        .route("/api/board/merge", post(board::merge))
+        .route("/api/board/remove", post(board::remove))
+        .route("/api/board/milestones", post(board::milestones))
         .route("/u/{name}", get(uploads::serve))
         .route("/a/{name}", get(uploads::serve_armory))
         .route("/link/v1", get(link::zone_socket))
@@ -354,6 +362,11 @@ impl From<Error> for ApiError {
             | Error::ProviderTerms(_)
             | Error::AlreadyReported => StatusCode::CONFLICT,
             Error::ShareDaily => StatusCode::TOO_MANY_REQUESTS,
+            Error::InvalidCard(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Error::NoSuchCard(_) => StatusCode::NOT_FOUND,
+            Error::VotingClosed => StatusCode::CONFLICT,
+            Error::NotCardAuthor(_) | Error::StaffOnly => StatusCode::FORBIDDEN,
+            Error::SuggestLimit(_) => StatusCode::TOO_MANY_REQUESTS,
             Error::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
         let mut out = Self::new(status, e.code(), e.to_string());

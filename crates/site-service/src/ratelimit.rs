@@ -70,6 +70,10 @@ pub enum Scope {
     ShipLabRender,
     /// Other free Ship Lab jobs by one account.
     ShipLabTweak,
+    /// Reads of the features board from one client address.
+    PublicBoard,
+    /// Votes on the features board by one account.
+    BoardVotes,
 }
 
 /// A limit: `burst` actions at once, refilled evenly over `per_secs`.
@@ -107,6 +111,8 @@ impl Scope {
             Scope::Report => l(10, 3600),
             Scope::ShipLabRender => l(6, 3600),
             Scope::ShipLabTweak => l(120, 3600),
+            Scope::PublicBoard => l(60, 60),
+            Scope::BoardVotes => l(60, 60),
         }
     }
 }
