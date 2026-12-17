@@ -224,6 +224,15 @@ async fn an_owner_shares_anyone_browses_and_stopping_hides_it() {
             .send(Method::GET, &format!("/api/foundry{bad}"), None, None)
             .await;
         assert_eq!(a.status, StatusCode::BAD_REQUEST, "{bad}");
+        let message = &a.body["error"]["message"];
+        match bad {
+            "?feature=Not%20An%20Id" => assert_eq!(message, "That is not a bundle id."),
+            "?sort=new" => assert_eq!(
+                message,
+                "The listing takes ?kind=mode, ?feature=<bundle id> and ?page=<n>."
+            ),
+            _ => {}
+        }
     }
 
     let one = s
