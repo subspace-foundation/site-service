@@ -308,10 +308,19 @@ async fn bad_modes_are_refused_with_a_code_and_a_reason() {
             (StatusCode::UNPROCESSABLE_ENTITY, "invalid_item"),
             "{what}"
         );
-        assert!(
-            !a.body["error"]["message"].as_str().unwrap_or("").is_empty(),
-            "{what}"
-        );
+        let message = a.body["error"]["message"].as_str().unwrap_or("");
+        assert!(!message.is_empty(), "{what}");
+        match what {
+            "bad feature id" => assert_eq!(
+                message,
+                "A bundle id is 1 to 64 of a-z, 0-9, '.', '_' and '-'."
+            ),
+            "bad version" => assert_eq!(
+                message,
+                "A bundle version is major.minor.patch, like 1.2.0."
+            ),
+            _ => {}
+        }
     }
     let a = s
         .raw(
