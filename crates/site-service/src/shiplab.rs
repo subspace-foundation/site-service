@@ -1,0 +1,241 @@
+//! Ship Lab jobs. Only the site supplies the worker's account id.
+use crate::{
+    ApiError, ApiResult, AppState, armory, not_found, ratelimit::Scope, session_account, take_all,
+};
+use axum::Json;
+use axum::body::{Body, to_bytes};
+use axum::extract::{Path, Query, State, rejection::JsonRejection};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::response::Response;
+use futures_util::future::BoxFuture;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const MAX: usize = 20 * 1024 * 1024;
+type Reply = (StatusCode, Vec<u8>);
+pub(crate) type Worker =
+    Arc<dyn Fn(String, Option<Value>) -> BoxFuture<'static, Option<Reply>> + Send + Sync>;
+
+impl AppState {
+    /// Supplies an in-process Ship Lab worker. A body means POST, otherwise GET.
+    pub fn with_shiplab_worker<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn(String, Option<Value>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = (StatusCode, Vec<u8>)> + Send + 'static,
+    {
+        Arc::get_mut(&mut self.0)
+            .expect("set worker before cloning")
+            .shiplab = Some(Arc::new(move |path, body| {
+            let reply = f(path, body);
+            Box::pin(async move { Some(reply.await) })
+        }));
+        self
+    }
+}
+
+/// Private HTTP origin, one length-delimited reply per connection.
+pub(crate) fn http_worker(url: String) -> Option<Worker> {
+    let uri: Uri = url.parse().ok()?;
+    if uri.scheme_str() != Some("http") || uri.path() != "/" || uri.query().is_some() {
+        return None;
+    }
+    let host = uri.host()?.to_owned();
+    let port = uri.port_u16().unwrap_or(80);
+    Some(Arc::new(move |path, body| {
+        let host = host.clone();
+        Box::pin(async move {
+            let mut socket = TcpStream::connect((host.as_str(), port)).await.ok()?;
+            let method = if body.is_some() { "POST" } else { "GET" };
+            let data = body.map(|v| v.to_string()).unwrap_or_default();
+            let head = format!(
+                "{method} {path} HTTP/1.0\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                data.len()
+            );
+            socket.write_all(head.as_bytes()).await.ok()?;
+            socket.write_all(data.as_bytes()).await.ok()?;
+            let mut raw = Vec::new();
+            socket
+                .take((MAX + 8192) as u64)
+                .read_to_end(&mut raw)
+                .await
+                .ok()?;
+            let end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+            let mut lines = std::str::from_utf8(&raw[..end]).ok()?.lines();
+            let status = lines.next()?.split_whitespace().nth(1)?.parse().ok()?;
+            let len: usize = lines
+                .find_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    key.eq_ignore_ascii_case("content-length")
+                        .then_some(value.trim())
+                })?
+                .parse()
+                .ok()?;
+            let bytes = raw.split_off(end + 4);
+            (len == bytes.len() && len <= MAX).then_some((status, bytes))
+        })
+    }))
+}
+
+fn unavailable() -> ApiError {
+    ApiError::new(
+        StatusCode::BAD_GATEWAY,
+        "worker_error",
+        "Ship Lab is unavailable.",
+    )
+}
+async fn request(st: &AppState, path: String, body: Option<Value>) -> ApiResult<Reply> {
+    let worker = st.0.shiplab.as_ref().ok_or_else(unavailable)?;
+    let (status, bytes) = tokio::time::timeout(Duration::from_secs(30), worker(path, body))
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(unavailable)?;
+    if status == StatusCode::NOT_FOUND {
+        return Err(not_found().await);
+    }
+    if status.is_client_error() {
+        return Err(ApiError::new(
+            status,
+            "job_refused",
+            "Ship Lab refused this request.",
+        ));
+    }
+    if !status.is_success() {
+        return Err(unavailable());
+    }
+    Ok((status, bytes))
+}
+fn decode(bytes: &[u8]) -> ApiResult<Value> {
+    serde_json::from_slice(bytes).map_err(|_| unavailable())
+}
+
+pub(crate) async fn status(State(st): State<AppState>) -> ApiResult<Json<Value>> {
+    let (_, bytes) = request(&st, "/health".into(), None).await?;
+    let health = decode(&bytes)?;
+    let flag = |key: &str| health[key].as_bool().ok_or_else(unavailable);
+    Ok(Json(
+        json!({"render":flag("render")?,"prompt":flag("prompt")?,"tripo":flag("tripo")?}),
+    ))
+}
+
+fn origin(headers: &HeaderMap) -> ApiResult<()> {
+    // The router guard checks the value when present.
+    if !headers.contains_key(header::ORIGIN) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "bad_origin",
+            "A site Origin is required.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn create(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let account = session_account(&st, &headers).await?;
+    origin(&headers)?;
+    let bytes = to_bytes(body, MAX).await.map_err(|_| {
+        ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            "A job is at most 20 MiB.",
+        )
+    })?;
+    let mut job: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| ApiError::bad_request_text("Expected a JSON job."))?;
+    let scope = match job["kind"].as_str() {
+        Some("render") => Scope::ShipLabRender,
+        Some("front" | "turn") => Scope::ShipLabTweak,
+        Some("graphic")
+            if matches!(
+                job["mode"].as_str(),
+                Some("procedural" | "picture" | "random")
+            ) =>
+        {
+            Scope::ShipLabTweak
+        }
+        _ => return Err(not_found().await),
+    };
+    take_all(&st, &[(scope, &account.id.to_string())])?;
+    job["account_id"] = account.id.into();
+    let (code, bytes) = request(&st, "/jobs".into(), Some(job)).await?;
+    Ok((code, Json(decode(&bytes)?)))
+}
+
+async fn owned(st: &AppState, headers: &HeaderMap, id: &str) -> ApiResult<Value> {
+    let account = session_account(st, headers).await?;
+    if id.len() > 128
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(not_found().await);
+    }
+    let (_, bytes) = request(st, format!("/jobs/{id}"), None).await?;
+    let mut job = decode(&bytes)?;
+    if job["account_id"] != account.id {
+        return Err(not_found().await);
+    }
+    job.as_object_mut()
+        .ok_or_else(unavailable)?
+        .remove("account_id");
+    Ok(job)
+}
+
+pub(crate) async fn get(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(owned(&st, &headers, &id).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Keep {
+    name: String,
+    made_by: String,
+    sheet: Option<String>,
+}
+
+pub(crate) async fn keep(
+    State(st): State<AppState>,
+    mut headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Result<Json<Keep>, JsonRejection>,
+) -> ApiResult<Response> {
+    let job = owned(&st, &headers, &id).await?;
+    origin(&headers)?;
+    let Json(k) = body.map_err(ApiError::bad_request)?;
+    if !job["credit"].is_object() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "not_ready",
+            "This job has no result yet.",
+        ));
+    }
+    let sheet = if job["kind"] == "graphic" {
+        job["sheet"].as_str().ok_or_else(unavailable)?
+    } else {
+        k.sheet
+            .as_deref()
+            .filter(|s| matches!(s.as_bytes(), [b's', b'h', b'i', b'p', b'1'..=b'8']))
+            .ok_or_else(|| ApiError::bad_request_text("Choose ship1 through ship8."))?
+    };
+    // Reuse the Armory upload's credit, sheet, quota and storage checks.
+    let query = serde_json::from_value(json!({
+        "kind":"graphic", "name":k.name, "made_by":k.made_by,
+        "sheet":sheet, "credit":job["credit"].to_string()
+    }))
+    .map_err(|_| ApiError::internal())?;
+    let (_, file) = request(&st, format!("/jobs/{id}/file"), None).await?;
+    headers.remove(header::CONTENT_LENGTH);
+    armory::upload_file(State(st), headers, Ok(Query(query)), Body::from(file)).await
+}

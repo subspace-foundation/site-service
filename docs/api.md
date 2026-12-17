@@ -708,3 +708,28 @@ The Foundry is what accounts share from their Armory for everyone to browse.
   after the item or its owner is gone.
 
 Removing an account removes what it shares and its reports.
+
+## Ship Lab
+
+Set `SITE_SHIPLAB_WORKER_URL` to the worker's private HTTP origin. Without it all four
+routes return 404. The job routes require a session (401) and both POSTs require the site's
+Origin (403). Another account's job looks like a missing job (404).
+
+- `GET /api/shiplab/status` is public. It returns only the boolean flags
+  `{render, prompt, tripo}` from the worker's `/health`.
+- `POST /api/me/shiplab/jobs` takes a JSON job up to 20 MiB including encoded data (413).
+  `kind: "render"` allows six jobs per hour per account. `front`, `turn` and `graphic`
+  share 120 per hour per account. Free graphic modes are `random`, `procedural` and
+  `picture`. Other kinds and modes return 404. Empty buckets return 429 with
+  `Retry-After`. The reply includes the worker's job `id`.
+- `GET /api/me/shiplab/jobs/{id}` returns the job without its account id.
+- `POST /api/me/shiplab/jobs/{id}/keep` takes e.g.
+  `{"name":"Scout","made_by":"Nova","sheet":"ship3"}`. Choose `ship1` through `ship8`
+  for ships. Graphics use the result's stock sheet. A successful keep returns 201 with
+  the Armory graphic and its credit. The usual Armory file checks and limits apply.
+
+The site posts to the worker's `/jobs` with the numeric `account_id` set from the session.
+The worker must bind each id to that owner and return `account_id` and `kind` on
+`GET /jobs/{id}`. Finished jobs include an Armory `credit` object and, for graphics,
+`sheet`. `GET /jobs/{id}/file` supplies the raw result. The worker must accept HTTP/1.0
+and send Content-Length. An unavailable worker returns 502.

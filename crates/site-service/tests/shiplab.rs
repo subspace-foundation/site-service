@@ -1,0 +1,193 @@
+//! Ship Lab through the router with an in-process worker.
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use serde_json::{Value, json};
+use site_accounts::{Accounts, ManualClock, MemoryMailer};
+use site_service::{
+    AppState,
+    ratelimit::RateLimiter,
+    router,
+    uploads::{SITE_MAX, Uploads},
+};
+use std::sync::Arc;
+use tower::ServiceExt;
+
+const ORIGIN: &str = "https://example.org";
+const JOBS: &str = "/api/me/shiplab/jobs";
+const STATUS: &str = "/api/shiplab/status";
+
+fn state() -> AppState {
+    let clock = Arc::new(ManualClock::at(1_800_000_000));
+    let accounts = Accounts::in_memory(ORIGIN, clock.clone(), Arc::new(MemoryMailer::new()))
+        .expect("accounts");
+    AppState::new(
+        accounts,
+        RateLimiter::new(clock.clone()),
+        clock,
+        ORIGIN,
+        false,
+        true,
+    )
+}
+
+async fn call(app: &Router, path: &str, token: &str, body: Option<Value>, expected: u16) -> Value {
+    let mut req = Request::builder()
+        .uri(path)
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::CONTENT_TYPE, "application/json");
+    if !token.is_empty() {
+        req = req.header(header::COOKIE, format!("__Host-fsid={token}"));
+    }
+    if body.is_some() {
+        req = req.method("POST");
+    }
+    let res = app
+        .clone()
+        .oneshot(
+            req.body(Body::from(body.map(|v| v.to_string()).unwrap_or_default()))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    let status = res.status();
+    let bytes = to_bytes(res.into_body(), usize::MAX).await.expect("body");
+    assert_eq!(status, expected, "{path}: {bytes:?}");
+    serde_json::from_slice(&bytes).expect("json")
+}
+
+#[tokio::test]
+async fn no_worker() {
+    let app = router(state());
+    call(&app, STATUS, "", None, 404).await;
+    call(&app, JOBS, "", Some(json!({})), 404).await;
+    call(&app, &format!("{JOBS}/one"), "", None, 404).await;
+    call(&app, &format!("{JOBS}/one/keep"), "", Some(json!({})), 404).await;
+}
+
+#[tokio::test]
+async fn free_jobs_and_private_results() {
+    let st = state();
+    let signup = |name| {
+        st.accounts()
+            .sign_up_without_email(name, "correct horse")
+            .expect("signup")
+            .token
+    };
+    let nova = signup("Nova");
+    let vega = signup("Vega");
+    let owner = st
+        .accounts()
+        .account_for_session(&nova)
+        .expect("account")
+        .id;
+    let dir = std::env::temp_dir().join(format!("site-shiplab-{}", std::process::id()));
+    let uploads =
+        Uploads::new(dir.clone(), "https://files.example.org/u/", SITE_MAX).expect("uploads");
+    let worker = move |path: String, body: Option<Value>| async move {
+        let value = match path.as_str() {
+            "/health" => json!({"render":true,"prompt":false,"tripo":false,"internal":42}),
+            "/jobs" => {
+                let job = body.expect("job");
+                assert_eq!(job["account_id"], owner);
+                assert!(matches!(
+                    job["kind"].as_str(),
+                    Some("render" | "front" | "turn" | "graphic")
+                ));
+                json!({"id":"one"})
+            }
+            "/jobs/one" => {
+                json!({"kind":"render","account_id":owner,"credit":{"source":"model","provider":"shiplab"}})
+            }
+            "/jobs/one/file" => return (StatusCode::OK, png(360, 144)),
+            "/jobs/two" => {
+                json!({"kind":"graphic","sheet":"bombs","account_id":owner,"credit":{"source":"procedural"}})
+            }
+            "/jobs/two/file" => return (StatusCode::OK, png(160, 208)),
+            _ => panic!("{path}"),
+        };
+        (StatusCode::OK, value.to_string().into_bytes())
+    };
+    let app = router(
+        st.with_uploads(Arc::new(uploads))
+            .with_shiplab_worker(worker),
+    );
+    let req = Request::post(JOBS)
+        .header(header::COOKIE, format!("__Host-fsid={nova}"))
+        .body(Body::empty())
+        .expect("request");
+    assert_eq!(
+        app.clone().oneshot(req).await.expect("response").status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&app, STATUS, "", None, 200).await,
+        json!({"render":true,"prompt":false,"tripo":false})
+    );
+    let render = Some(json!({"kind":"render","account_id":-1}));
+    call(&app, JOBS, "", render.clone(), 401).await;
+    call(&app, JOBS, &nova, Some(json!({"kind":"prompt"})), 404).await;
+    call(
+        &app,
+        JOBS,
+        &nova,
+        Some(json!({"kind":"graphic","mode":"restyle"})),
+        404,
+    )
+    .await;
+    call(
+        &app,
+        JOBS,
+        &nova,
+        Some(json!({"kind":"render","data":"a".repeat(20*1024*1024)})),
+        413,
+    )
+    .await;
+    for _ in 0..6 {
+        assert_eq!(
+            call(&app, JOBS, &nova, render.clone(), 200).await["id"],
+            "one"
+        );
+    }
+    call(&app, JOBS, &nova, render, 429).await;
+    for i in 0..120 {
+        let job = match i % 3 {
+            0 => json!({"kind":"front"}),
+            1 => json!({"kind":"turn"}),
+            _ => json!({"kind":"graphic","mode":"random"}),
+        };
+        call(&app, JOBS, &nova, Some(job), 200).await;
+    }
+    call(&app, JOBS, &nova, Some(json!({"kind":"turn"})), 429).await;
+    let job = format!("{JOBS}/one");
+    let keep = format!("{job}/keep");
+    let details = Some(json!({"name":"Scout","made_by":"Nova","sheet":"ship3"}));
+    call(&app, &job, &vega, None, 404).await;
+    call(&app, &keep, &vega, details.clone(), 404).await;
+    call(&app, &job, &nova, None, 200).await;
+    let item = call(&app, &keep, &nova, details, 201).await;
+    assert_eq!(item["sheet"], "ship3");
+    assert_eq!(item["credit"]["source"], "model");
+    assert_eq!(item["credit"]["provider"], "shiplab");
+    let graphic = call(
+        &app,
+        &format!("{JOBS}/two/keep"),
+        &nova,
+        Some(json!({"name":"Blast","made_by":"Nova"})),
+        201,
+    )
+    .await;
+    assert_eq!(graphic["sheet"], "bombs");
+    assert_eq!(graphic["credit"]["source"], "procedural");
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n".to_vec();
+    b.extend_from_slice(&13u32.to_be_bytes());
+    b.extend_from_slice(b"IHDR");
+    b.extend_from_slice(&w.to_be_bytes());
+    b.extend_from_slice(&h.to_be_bytes());
+    b.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    b
+}
