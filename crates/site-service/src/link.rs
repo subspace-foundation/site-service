@@ -824,8 +824,9 @@ pub const DIRECTORY_MAX_AGE: u32 = 60;
 
 /// `GET /api/arenas[?zone=&q=&name=&after=&limit=]`: the public arena directory, the active owned
 /// arenas of every linked zone, most recently changed first. Public, and only what the zones'
-/// logs and answers made public: never an account, an email or an upload. It never asks a zone
-/// anything; zone names and player counts are what earlier relayed answers said.
+/// logs and answers made public: never an account, an email or an upload. A signed-in viewer
+/// also gets its own hidden and invite-only arenas, in an answer marked private. It never asks a
+/// zone anything; zone names and player counts are what earlier relayed answers said.
 pub(crate) async fn arena_directory(
     State(st): State<AppState>,
     ip: ClientIp,

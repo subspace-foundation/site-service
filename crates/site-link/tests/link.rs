@@ -1519,7 +1519,7 @@ fn seen_by(s: &Site, viewer: i64) -> Vec<String> {
 
 #[test]
 fn a_signed_in_viewer_sees_its_own_hidden_and_invite_only_arenas_in_the_directory() {
-    let (s, mut z1, _zone1, _z2, _zone2) = directory_site("directory-own");
+    let (s, mut z1, _zone1, mut z2, _zone2) = directory_site("directory-own");
     // Nova (bound as "nova" in zone 1) owns duel-pit; ctf is vega's, with nova as co-moderator.
     let Value::Object(comod) = json!({
         "seq": 13, "at": T0 + 13, "arena": "ctf", "kind": "changed", "owner": "vega",
@@ -1537,25 +1537,29 @@ fn a_signed_in_viewer_sees_its_own_hidden_and_invite_only_arenas_in_the_director
     ] {
         assert!(z1.session.on_text(&f.to_text()));
     }
+    // maze is rhea's, in zone 2, where nova is bound too but neither owns nor helps with it.
+    assert!(
+        z2.session
+            .on_text(&privacy_event(9, "maze", "rhea", "hidden").to_text())
+    );
     let nova = s
         .accounts
         .account_id_for_login("Nova")
         .expect("lookup")
         .expect("nova");
     let lyra = s.member("Lyra", "lyra@example.org");
-    assert_eq!(
-        directory(&s, None, None, None, 50).0,
-        vec![format!("{_zone2}/maze")],
-        "everyone: neither"
+    assert!(
+        directory(&s, None, None, None, 50).0.is_empty(),
+        "everyone: none"
     );
     let mut own = seen_by(&s, nova);
     own.sort();
     assert_eq!(
         own,
-        vec!["ctf", "duel-pit", "maze"],
-        "its own, as owner and co-moderator"
+        vec!["ctf", "duel-pit"],
+        "its own, as owner and co-moderator; not maze, though bound in its zone"
     );
-    assert_eq!(seen_by(&s, lyra), vec!["maze"], "not another account's");
+    assert!(seen_by(&s, lyra).is_empty(), "not another account's");
 }
 
 #[test]

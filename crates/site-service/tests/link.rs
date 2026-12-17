@@ -2325,6 +2325,26 @@ async fn records_carry_the_pitch_and_changes_are_logged_as_their_summary_only() 
             .expect("cc")
             .starts_with("public")
     );
+    assert_eq!(headers[header::VARY], "Cookie");
+    // A cookie whose session is gone gets the public answer, not an error.
+    let mut req = Request::builder()
+        .uri("/api/arenas")
+        .header(header::COOKIE, format!("{COOKIE}=no-such-session"))
+        .body(Body::empty())
+        .expect("request");
+    req.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([192, 0, 2, 7], 40000))));
+    let res = s.app.clone().oneshot(req).await.expect("response");
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(
+        res.headers()[header::CACHE_CONTROL]
+            .to_str()
+            .expect("cc")
+            .starts_with("public")
+    );
+    let bytes = res.into_body().collect().await.expect("body").to_bytes();
+    let anon: Value = serde_json::from_slice(&bytes).expect("json");
+    assert_eq!(anon["arenas"], json!([]), "{anon}");
     send(
         &mut ws,
         changed(
