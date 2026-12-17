@@ -269,7 +269,7 @@ last answers the site relayed for a signed-in page (`zone_info` and `list_arenas
 |---|---|
 | `zone` | Only this zone's arenas (a zone id). |
 | `q` | Only arenas whose name or pitch holds this text, ASCII letters in any case; at most 64 characters, on one line. |
-| `name` | Only the arena of exactly this name, ASCII letters in any case: a page that wants one arena's entry (its `join`) asks for it by name, rather than searching with `q`. 1 to 64 characters, on one line. |
+| `name` | Only arenas of exactly this name (one per zone; with `zone`, at most one), ASCII letters in any case: a page that wants one arena's entry (its `join`) asks for it by name, rather than searching with `q`. 1 to 64 characters, on one line. |
 | `after` | The page after this one: a page's `next`, as given. |
 | `limit` | At most this many, 1 to 100 (default 50). |
 
