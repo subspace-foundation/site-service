@@ -6,7 +6,7 @@ use axum::Json;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Path, Query, State, rejection::JsonRejection};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -169,8 +169,7 @@ pub(crate) async fn create(
     Ok((code, Json(decode(&bytes)?)))
 }
 
-async fn owned(st: &AppState, headers: &HeaderMap, id: &str) -> ApiResult<Value> {
-    let account = session_account(st, headers).await?;
+async fn owned(st: &AppState, account: i64, id: &str) -> ApiResult<Value> {
     if id.len() > 128
         || !id
             .bytes()
@@ -180,7 +179,7 @@ async fn owned(st: &AppState, headers: &HeaderMap, id: &str) -> ApiResult<Value>
     }
     let (_, bytes) = request(st, format!("/jobs/{id}"), None).await?;
     let mut job = decode(&bytes)?;
-    if job["account_id"] != account.id {
+    if job["account_id"] != account {
         return Err(not_found().await);
     }
     job.as_object_mut()
@@ -194,7 +193,8 @@ pub(crate) async fn get(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(owned(&st, &headers, &id).await?))
+    let account = session_account(&st, &headers).await?;
+    Ok(Json(owned(&st, account.id, &id).await?))
 }
 
 #[derive(Deserialize)]
@@ -207,13 +207,39 @@ pub(crate) struct Keep {
 
 pub(crate) async fn keep(
     State(st): State<AppState>,
-    mut headers: HeaderMap,
+    headers: HeaderMap,
     Path(id): Path<String>,
     body: Result<Json<Keep>, JsonRejection>,
 ) -> ApiResult<Response> {
-    let job = owned(&st, &headers, &id).await?;
+    let account = session_account(&st, &headers).await?.id;
     origin(&headers)?;
     let Json(k) = body.map_err(ApiError::bad_request)?;
+    // Finish the keep or release its claim even if the client disconnects.
+    tokio::spawn(async move {
+        let key = id.clone();
+        if !crate::run(&st, move |a| a.claim_shiplab_job(account, &key)).await? {
+            return Ok(
+                (StatusCode::CONFLICT, Json(json!({"error":"already_kept"}))).into_response(),
+            );
+        }
+        let result = keep_claimed(st.clone(), headers, account, &id, k).await;
+        if result.is_err() {
+            crate::run(&st, move |a| a.release_shiplab_job(account, &id)).await?;
+        }
+        result
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
+}
+
+async fn keep_claimed(
+    st: AppState,
+    mut headers: HeaderMap,
+    account: i64,
+    id: &str,
+    k: Keep,
+) -> ApiResult<Response> {
+    let job = owned(&st, account, id).await?;
     if !job["credit"].is_object() {
         return Err(ApiError::new(
             StatusCode::CONFLICT,

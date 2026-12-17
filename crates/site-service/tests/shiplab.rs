@@ -11,6 +11,7 @@ use site_service::{
     uploads::{SITE_MAX, Uploads},
 };
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tower::ServiceExt;
 
 const ORIGIN: &str = "https://example.org";
@@ -84,29 +85,36 @@ async fn free_jobs_and_private_results() {
     let dir = std::env::temp_dir().join(format!("site-shiplab-{}", std::process::id()));
     let uploads =
         Uploads::new(dir.clone(), "https://files.example.org/u/", SITE_MAX).expect("uploads");
-    let worker = move |path: String, body: Option<Value>| async move {
-        let value = match path.as_str() {
-            "/health" => json!({"render":true,"prompt":false,"tripo":false,"internal":42}),
-            "/jobs" => {
-                let job = body.expect("job");
-                assert_eq!(job["account_id"], owner);
-                assert!(matches!(
-                    job["kind"].as_str(),
-                    Some("render" | "front" | "turn" | "graphic")
-                ));
-                json!({"id":"one"})
-            }
-            "/jobs/one" => {
-                json!({"kind":"render","account_id":owner,"credit":{"source":"model","provider":"shiplab"}})
-            }
-            "/jobs/one/file" => return (StatusCode::OK, png(360, 144)),
-            "/jobs/two" => {
-                json!({"kind":"graphic","sheet":"bombs","account_id":owner,"credit":{"source":"procedural"}})
-            }
-            "/jobs/two/file" => return (StatusCode::OK, png(160, 208)),
-            _ => panic!("{path}"),
-        };
-        (StatusCode::OK, value.to_string().into_bytes())
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let worker = move |path: String, body: Option<Value>| {
+        count.fetch_add(1, Ordering::Relaxed);
+        async move {
+            let value = match path.as_str() {
+                "/jobs/down" => return (StatusCode::SERVICE_UNAVAILABLE, vec![]),
+                "/jobs/pending" => json!({"account_id":owner,"kind":"render"}),
+                "/health" => json!({"render":true,"prompt":false,"tripo":false,"internal":42}),
+                "/jobs" => {
+                    let job = body.expect("job");
+                    assert_eq!(job["account_id"], owner);
+                    assert!(matches!(
+                        job["kind"].as_str(),
+                        Some("render" | "front" | "turn" | "graphic")
+                    ));
+                    json!({"id":"one"})
+                }
+                "/jobs/one" => {
+                    json!({"kind":"render","account_id":owner,"credit":{"source":"model","provider":"shiplab"}})
+                }
+                "/jobs/one/file" => return (StatusCode::OK, png(360, 144)),
+                "/jobs/two" => {
+                    json!({"kind":"graphic","sheet":"bombs","account_id":owner,"credit":{"source":"procedural"}})
+                }
+                "/jobs/two/file" => return (StatusCode::OK, png(160, 208)),
+                _ => panic!("{path}"),
+            };
+            (StatusCode::OK, value.to_string().into_bytes())
+        }
     };
     let app = router(
         st.with_uploads(Arc::new(uploads))
@@ -165,7 +173,45 @@ async fn free_jobs_and_private_results() {
     call(&app, &job, &vega, None, 404).await;
     call(&app, &keep, &vega, details.clone(), 404).await;
     call(&app, &job, &nova, None, 200).await;
-    let item = call(&app, &keep, &nova, details, 201).await;
+    let before = calls.load(Ordering::Relaxed);
+    let req = Request::post(&keep)
+        .header(header::COOKIE, format!("__Host-fsid={nova}"))
+        .body(Body::empty())
+        .expect("request");
+    assert_eq!(
+        app.clone().oneshot(req).await.expect("response").status(),
+        403
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), before);
+    call(
+        &app,
+        &format!("{JOBS}/down/keep"),
+        &nova,
+        details.clone(),
+        502,
+    )
+    .await;
+    for _ in 0..2 {
+        let pending = call(
+            &app,
+            &format!("{JOBS}/pending/keep"),
+            &nova,
+            details.clone(),
+            409,
+        )
+        .await;
+        assert_eq!(pending["error"]["code"], "not_ready");
+    }
+    let item = call(&app, &keep, &nova, details.clone(), 201).await;
+    let before = calls.load(Ordering::Relaxed);
+    assert_eq!(
+        call(&app, &keep, &nova, details.clone(), 409).await,
+        json!({"error":"already_kept"})
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), before);
+    call(&app, &keep, &vega, details, 404).await;
+    let armory = call(&app, "/api/me/armory", &nova, None, 200).await;
+    assert_eq!(armory["items"].as_array().expect("items").len(), 1);
     assert_eq!(item["sheet"], "ship3");
     assert_eq!(item["credit"]["source"], "model");
     assert_eq!(item["credit"]["provider"], "shiplab");

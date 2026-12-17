@@ -726,7 +726,9 @@ Origin (403). Another account's job looks like a missing job (404).
 - `POST /api/me/shiplab/jobs/{id}/keep` takes e.g.
   `{"name":"Scout","made_by":"Nova","sheet":"ship3"}`. Choose `ship1` through `ship8`
   for ships. Graphics use the result's stock sheet. A successful keep returns 201 with
-  the Armory graphic and its credit. The usual Armory file checks and limits apply.
+  the Armory graphic and its credit. A job without a result returns 409 (`not_ready`).
+  Keeping the same job again returns 409 with `{"error":"already_kept"}` without
+  contacting the worker. The usual Armory file checks and limits apply.
 
 The site posts to the worker's `/jobs` with the numeric `account_id` set from the session.
 The worker must bind each id to that owner and return `account_id` and `kind` on
