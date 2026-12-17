@@ -441,7 +441,7 @@ fn version_ok(v: &str) -> bool {
 fn feature(v: Option<&Value>) -> Result<FeatureRef, Error> {
     let Some(Value::Object(f)) = v else {
         return Err(bad(
-            "A game mode names its \"feature\": {\"id\": …, \"version\": …}.",
+            "A game mode names its bundle in \"feature\": {\"id\": …, \"version\": …}.",
         ));
     };
     if f.keys().any(|k| k != "id" && k != "version") {
@@ -449,13 +449,11 @@ fn feature(v: Option<&Value>) -> Result<FeatureRef, Error> {
     }
     let id = f.get("id").and_then(Value::as_str).unwrap_or("");
     if !feature_id_ok(id) {
-        return Err(bad(
-            "A feature id is 1 to 64 of a-z, 0-9, '.', '_' and '-'.",
-        ));
+        return Err(bad("A bundle id is 1 to 64 of a-z, 0-9, '.', '_' and '-'."));
     }
     let version = f.get("version").and_then(Value::as_str).unwrap_or("");
     if !version_ok(version) {
-        return Err(bad("A feature version is major.minor.patch, like 1.2.0."));
+        return Err(bad("A bundle version is major.minor.patch, like 1.2.0."));
     }
     Ok(FeatureRef {
         id: id.to_owned(),

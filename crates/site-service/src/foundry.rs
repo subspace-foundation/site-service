@@ -96,7 +96,7 @@ pub(crate) async fn list(
     take_all(&st, &[(Scope::PublicFoundry, &ip.key())])?;
     let Query(q) = query.map_err(|_| {
         ApiError::bad_request_text(
-            "The listing takes ?kind=mode, ?feature=<feature id> and ?page=<n>.",
+            "The listing takes ?kind=mode, ?feature=<bundle id> and ?page=<n>.",
         )
     })?;
     let kind = match q.kind.as_deref() {
@@ -112,7 +112,7 @@ pub(crate) async fn list(
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_".contains(&b))
     }) {
-        return Err(ApiError::bad_request_text("That is not a feature id."));
+        return Err(ApiError::bad_request_text("That is not a bundle id."));
     }
     let page = q.page.unwrap_or(1);
     if page < 1 {
