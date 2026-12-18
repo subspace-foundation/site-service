@@ -45,10 +45,17 @@ pub(crate) fn http_worker(url: String) -> Option<Worker> {
     }
     let host = uri.host()?.to_owned();
     let port = uri.port_u16().unwrap_or(80);
+    // `Uri::host()` keeps the brackets of an IPv6 literal; connect to the bare address.
+    let addr = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host.as_str())
+        .to_owned();
     Some(Arc::new(move |path, body| {
         let host = host.clone();
+        let addr = addr.clone();
         Box::pin(async move {
-            let mut socket = TcpStream::connect((host.as_str(), port)).await.ok()?;
+            let mut socket = TcpStream::connect((addr.as_str(), port)).await.ok()?;
             let method = if body.is_some() { "POST" } else { "GET" };
             let data = body.map(|v| v.to_string()).unwrap_or_default();
             let head = format!(
@@ -264,4 +271,125 @@ async fn keep_claimed(
     let (_, file) = request(&st, format!("/jobs/{id}/file"), None).await?;
     headers.remove(header::CONTENT_LENGTH);
     armory::upload_file(State(st), headers, Ok(Query(query)), Body::from(file)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
+
+    const HEALTH: &str = concat!(
+        "HTTP/1.0 200 OK\r\n",
+        "Content-Type: application/json\r\n",
+        "Content-Length: 11\r\n",
+        "Connection: close\r\n",
+        "\r\n",
+        "{\"ok\":true}"
+    );
+
+    /// Answers one request on the listener with `reply`, then closes. Returns the port and the
+    /// handle of the server task, which ends with the request head the worker sent.
+    async fn serve_once(listener: TcpListener, reply: &[u8]) -> (u16, JoinHandle<String>) {
+        let port = listener.local_addr().unwrap().port();
+        let reply = reply.to_vec();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 256];
+            let (head, end) = loop {
+                if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break (buf[..i].to_vec(), i);
+                }
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert!(n > 0, "the client hung up");
+                buf.extend_from_slice(&chunk[..n]);
+            };
+            let head = String::from_utf8(head).unwrap();
+            let len: usize = head
+                .lines()
+                .skip(1)
+                .find_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    key.eq_ignore_ascii_case("content-length")
+                        .then_some(value.trim())
+                })
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            while buf.len() < end + 4 + len {
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert!(n > 0, "the client hung up");
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            socket.write_all(&reply).await.unwrap();
+            socket.shutdown().await.unwrap();
+            head
+        });
+        (port, server)
+    }
+
+    #[tokio::test]
+    async fn an_ipv4_url_reaches_the_worker() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (port, server) = serve_once(listener, HEALTH.as_bytes()).await;
+        let worker = http_worker(format!("http://127.0.0.1:{port}/")).unwrap();
+        let (status, bytes) = worker("/health".to_owned(), None).await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, br#"{"ok":true}"#);
+        let head = server.await.unwrap();
+        assert!(head.contains(&format!("Host: 127.0.0.1:{port}")));
+    }
+
+    #[tokio::test]
+    async fn an_ipv6_url_reaches_the_worker() {
+        let Ok(listener) = TcpListener::bind("[::1]:0").await else {
+            eprintln!("note: [::1] cannot be bound here; skipping the IPv6 check");
+            return;
+        };
+        let (port, server) = serve_once(listener, HEALTH.as_bytes()).await;
+        let worker = http_worker(format!("http://[::1]:{port}/")).unwrap();
+        let (status, bytes) = worker("/health".to_owned(), None).await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, br#"{"ok":true}"#);
+        let head = server.await.unwrap();
+        assert!(head.contains(&format!("Host: [::1]:{port}")));
+    }
+
+    #[tokio::test]
+    async fn a_reply_whose_length_does_not_match_is_none() {
+        let reply = concat!(
+            "HTTP/1.0 200 OK\r\n",
+            "Content-Length: 99\r\n",
+            "Connection: close\r\n",
+            "\r\n",
+            "{\"ok\":true}"
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (port, server) = serve_once(listener, reply.as_bytes()).await;
+        let worker = http_worker(format!("http://127.0.0.1:{port}/")).unwrap();
+        assert!(worker("/health".to_owned(), None).await.is_none());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_reply_without_a_length_is_none() {
+        let reply = concat!(
+            "HTTP/1.0 200 OK\r\n",
+            "Connection: close\r\n",
+            "\r\n",
+            "{\"ok\":true}"
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (port, server) = serve_once(listener, reply.as_bytes()).await;
+        let worker = http_worker(format!("http://127.0.0.1:{port}/")).unwrap();
+        assert!(worker("/health".to_owned(), None).await.is_none());
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn only_a_plain_http_origin_is_accepted() {
+        assert!(http_worker("https://127.0.0.1:443/".to_owned()).is_none());
+        assert!(http_worker("http://127.0.0.1:80/health".to_owned()).is_none());
+        assert!(http_worker("http://127.0.0.1:80/?debug".to_owned()).is_none());
+    }
 }
