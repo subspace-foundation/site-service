@@ -228,6 +228,75 @@ async fn free_jobs_and_private_results() {
     std::fs::remove_dir_all(dir).expect("cleanup");
 }
 
+#[tokio::test]
+async fn worker_replies_that_do_not_decode_and_jobs_it_refuses() {
+    let st = state();
+    let nova = st
+        .accounts()
+        .sign_up_without_email("Nova", "correct horse")
+        .expect("signup")
+        .token;
+    let owner = st
+        .accounts()
+        .account_for_session(&nova)
+        .expect("account")
+        .id;
+    let health = Arc::new(AtomicUsize::new(0));
+    let jobs = Arc::new(AtomicUsize::new(0));
+    let h = health.clone();
+    let j = jobs.clone();
+    let worker = move |path: String, body: Option<Value>| {
+        let h = h.clone();
+        let j = j.clone();
+        async move {
+            match path.as_str() {
+                "/health" => match h.fetch_add(1, Ordering::Relaxed) {
+                    0 => (StatusCode::OK, b"not json".to_vec()),
+                    _ => (
+                        StatusCode::OK,
+                        json!({"render":"yes","prompt":false,"tripo":false})
+                            .to_string()
+                            .into_bytes(),
+                    ),
+                },
+                "/jobs" => {
+                    let job = body.expect("job");
+                    assert_eq!(job["account_id"], owner);
+                    match j.fetch_add(1, Ordering::Relaxed) {
+                        0 => (StatusCode::OK, b"not json".to_vec()),
+                        _ => (StatusCode::UNPROCESSABLE_ENTITY, vec![]),
+                    }
+                }
+                "/jobs/one" => (StatusCode::OK, b"not json".to_vec()),
+                _ => panic!("{path}"),
+            }
+        }
+    };
+    let app = router(st.with_shiplab_worker(worker));
+    // A health reply that does not decode, then one whose render is not a boolean.
+    for _ in 0..2 {
+        assert_eq!(
+            call(&app, STATUS, "", None, 502).await["error"]["code"],
+            "worker_error"
+        );
+    }
+    let render = Some(json!({"kind":"render","data":"x"}));
+    // A job reply that does not decode, then a job the worker refuses with its own 4xx.
+    assert_eq!(
+        call(&app, JOBS, &nova, render.clone(), 502).await["error"]["code"],
+        "worker_error"
+    );
+    assert_eq!(
+        call(&app, JOBS, &nova, render, 422).await["error"]["code"],
+        "job_refused"
+    );
+    // A job read whose reply does not decode.
+    assert_eq!(
+        call(&app, &format!("{JOBS}/one"), &nova, None, 502).await["error"]["code"],
+        "worker_error"
+    );
+}
+
 fn png(w: u32, h: u32) -> Vec<u8> {
     let mut b = b"\x89PNG\r\n\x1a\n".to_vec();
     b.extend_from_slice(&13u32.to_be_bytes());

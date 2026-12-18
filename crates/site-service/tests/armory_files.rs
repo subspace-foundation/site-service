@@ -1050,7 +1050,7 @@ async fn a_level_file_must_end_exactly_and_fit_the_zone_limit() {
 #[tokio::test]
 async fn a_body_over_the_asking_kind_s_limit_is_refused_before_it_is_stored() {
     let s = site(uploads::SITE_MAX);
-    // 5 MiB is past a map's 2 MiB, though well under the level file's: refused from the
+    // 5 MiB is past a map's 2 MiB, though exactly at the level file's: refused from the
     // length alone, before anything is written.
     let a = s
         .put(
