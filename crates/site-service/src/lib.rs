@@ -201,6 +201,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/zones", get(link::zones))
         .route("/api/me/zones/{zone_id}", delete(link::revoke))
         .route("/api/me/zones/{zone_id}/ops", post(link::op))
+        .route("/api/me/zones/{zone_id}/rights", get(link::rights))
         .route(
             "/api/me/zones/{zone_id}/catalogue",
             get(link::catalogue_for_zone),

@@ -3196,3 +3196,93 @@ async fn owner_feature_changes_are_logged_as_summaries() {
     assert!(!text.contains("a private note"), "{log}");
     assert!(!text.contains("elsewhere.example"), "{log}");
 }
+
+#[tokio::test]
+async fn rights_are_asked_of_the_zone_for_the_account_s_player_each_time() {
+    let s = site("rights", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let path = format!("/api/me/zones/{zone_id}/rights");
+    let mine = json!({
+        "zone": {"group": "default", "level": "default", "capabilities": []},
+        "arenas": [{"arena": "skyhall", "group": "arenaowner", "level": "smod", "from": "owner",
+                    "record": "active", "capabilities": ["arena_settings", "seeprivfreq"]}]
+    });
+    for _ in 0..2 {
+        // asked again each time: nothing is kept between calls
+        let app = s.call(Method::GET, &path, None);
+        let zone = answer_one(&mut ws, "my_rights", json!({}), Ok(mine.clone()));
+        let ((status, body), ()) = tokio::join!(app, zone);
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"]["zone"]["level"], "default", "{body}");
+        assert_eq!(
+            body["ok"]["arenas"][0]["capabilities"],
+            json!(["arena_settings"]),
+            "a capability the spec does not name is left out: {body}"
+        );
+    }
+
+    // the zone's refusal reaches the page with its code
+    let app = s.call(Method::GET, &path, None);
+    let zone = answer_one(
+        &mut ws,
+        "my_rights",
+        json!({}),
+        Err(json!({"code": "scope_denied", "message": ""})),
+    );
+    let ((status, body), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "zone_error", "{body}");
+    assert_eq!(body["error"]["zone_code"], "scope_denied", "{body}");
+
+    // an answer that is not a my_rights result
+    let app = s.call(Method::GET, &path, None);
+    let zone = answer_one(&mut ws, "my_rights", json!({}), Ok(json!({"arenas": []})));
+    let ((status, body), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(body["error"]["code"], "zone_bad_answer", "{body}");
+
+    // a binding that does not exist, and a query the route does not take
+    let (status, body) = s
+        .call(Method::GET, &format!("{path}?binding=b_other"), None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "no_binding", "{body}");
+
+    // another account's real binding in this zone: refused, and the zone is not asked
+    let (_, code) = s
+        .call_as(
+            &s.other,
+            Method::POST,
+            "/api/me/link-codes",
+            Some(json!({"kind": "bind"})),
+        )
+        .await;
+    send(
+        &mut ws,
+        Frame::Bind {
+            reference: "b1".into(),
+            code: proto::normalize_code(code["code"].as_str().expect("code")).expect("code"),
+            name: "Vega".into(),
+        },
+    )
+    .await;
+    let Frame::Bound { binding, .. } = next_frame(&mut ws).await else {
+        panic!("bound");
+    };
+    let (status, body) = s
+        .call(Method::GET, &format!("{path}?binding={binding}"), None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "no_binding", "{body}");
+    let quiet =
+        tokio::time::timeout(std::time::Duration::from_millis(200), next_frame(&mut ws)).await;
+    assert!(quiet.is_err(), "nothing was relayed");
+    // and its owner may ask for theirs
+    let theirs = format!("{path}?binding={binding}");
+    let app = s.call_as(&s.other, Method::GET, &theirs, None);
+    let zone = answer_one(&mut ws, "my_rights", json!({}), Ok(mine.clone()));
+    let ((status, body), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = s.call(Method::GET, &format!("{path}?arena=x"), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

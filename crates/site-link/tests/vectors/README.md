@@ -12,6 +12,12 @@ unchanged, from commit 52ed6ca34f6915429f1998c47576d661ed26ceda (zone-link 0.11.
 `arenas.json`, `bots.json` and `comods.json` is the zone's side (`answer`), and `arenas.json` is over
 a megabyte, so it is not copied.
 
+`my_rights.json` holds the `rights` cases and then the `my_rights` `answer` cases of
+`staff-levels.json` (zone-link 0.28.1: the results of `my_rights`), each copied unchanged, from
+subspace-extensions commit 717d0ca979e1033f5afe1c299546279508869ac0. The site reads their results
+with `rights::parse` and relays the `answer` cases' frames; the rest of `staff-levels.json` is the
+zone's side and is several megabytes, so it is not copied.
+
 `join.json` is subspace-extensions `conformance/vectors/zone-link/join.json` (zone-link 0.7.0: the
 `join_link` cases, a site's link into an arena from `zone_info`'s `play_url`), copied unchanged from
 commit e34914ddd0105dba22eeba4d9d371a0dcbfe0953.

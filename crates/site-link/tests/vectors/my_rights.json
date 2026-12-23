@@ -1,0 +1,6018 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "zone-link",
+  "spec_version": "0.28.1",
+  "description": "The rights cases and the my_rights answer cases of staff-levels.json, each copied unchanged.",
+  "cases": [
+    {
+      "id": "rights-plain",
+      "description": "A player with no staff entry and no record: default, no capabilities, no arenas.",
+      "section": "my_rights",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {}
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "kite flyer"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "default",
+            "level": "default",
+            "capabilities": []
+          },
+          "arenas": []
+        }
+      }
+    },
+    {
+      "id": "rights-zone-mod",
+      "description": "A zone-wide mod: the mod arena capabilities only; other powers of the group are not listed.",
+      "section": "capabilities",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": "mod",
+          "arenas": {}
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "zone mod"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "mod",
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "arenas": []
+        }
+      }
+    },
+    {
+      "id": "rights-zone-smod",
+      "description": "A zone-wide smod: all eight arena capabilities, and no zone-wide-only one.",
+      "section": "capabilities",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": "smod",
+          "arenas": {}
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "zone smod"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "smod",
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenas": []
+        }
+      }
+    },
+    {
+      "id": "rights-zone-sysop",
+      "description": "A zone-wide sysop: the arena capabilities and the zone-wide-only ones.",
+      "section": "capabilities",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": "sysop",
+          "arenas": {}
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "zone sysop"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "sysop",
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenas": []
+        }
+      }
+    },
+    {
+      "id": "rights-owner",
+      "description": "The owner of an active record is its arena-scoped smod (arenaowner); the declined record is not listed.",
+      "section": "record-grants",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {}
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "nova pilot"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "default",
+            "level": "default",
+            "capabilities": []
+          },
+          "arenas": [
+            {
+              "arena": "skyhall",
+              "group": "arenaowner",
+              "level": "smod",
+              "from": "owner",
+              "record": "active",
+              "capabilities": [
+                "arena_bots",
+                "arena_comods",
+                "arena_controls",
+                "arena_features",
+                "arena_privacy",
+                "arena_scripts",
+                "arena_settings",
+                "arena_upload"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-comod",
+      "description": "A co-mod of an active record is its arena-scoped mod (arenacomod).",
+      "section": "record-grants",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {}
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "ash vane"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "default",
+            "level": "default",
+            "capabilities": []
+          },
+          "arenas": [
+            {
+              "arena": "skyhall",
+              "group": "arenacomod",
+              "level": "mod",
+              "from": "comod",
+              "record": "active",
+              "capabilities": [
+                "arena_bots",
+                "arena_controls",
+                "arena_settings"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-comod-suspended",
+      "description": "A co-mod of a suspended record has no arena group from it and is not listed.",
+      "section": "record-grants",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {}
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "sleet"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "default",
+            "level": "default",
+            "capabilities": []
+          },
+          "arenas": []
+        }
+      }
+    },
+    {
+      "id": "rights-owner-suspended",
+      "description": "The owner of a suspended record is listed with its state, but has only their zone-wide group there and no record grant.",
+      "section": "record-grants",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {}
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "frost byte"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "default",
+            "level": "default",
+            "capabilities": []
+          },
+          "arenas": [
+            {
+              "arena": "frostbite",
+              "group": "default",
+              "level": "default",
+              "from": "zone",
+              "record": "suspended",
+              "capabilities": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-owner-requested",
+      "description": "The owner of a requested record is listed with its state and no record grant.",
+      "section": "record-grants",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": "referee",
+          "arenas": {}
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "rock fan"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "referee",
+            "level": "mod",
+            "capabilities": []
+          },
+          "arenas": [
+            {
+              "arena": "rockpit",
+              "group": "referee",
+              "level": "mod",
+              "from": "zone",
+              "record": "requested",
+              "capabilities": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-sysop-owner",
+      "description": "A zone-wide sysop who owns an arena stays a sysop there: the higher level wins.",
+      "section": "scopes",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": "sysop",
+          "arenas": {}
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "nova pilot"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "sysop",
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenas": [
+            {
+              "arena": "skyhall",
+              "group": "sysop",
+              "level": "sysop",
+              "from": "zone",
+              "record": "active",
+              "capabilities": [
+                "arena_bots",
+                "arena_comods",
+                "arena_controls",
+                "arena_features",
+                "arena_privacy",
+                "arena_scripts",
+                "arena_settings",
+                "arena_upload",
+                "zonelink_arena",
+                "zonelink_arenas",
+                "zonelink_features",
+                "zonelink_link",
+                "zonelink_zone"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-smod-owner-tie",
+      "description": "A zone-wide smod who owns an arena: both rank as smod, so the zone-wide group is the effective one, and the record grants still hold.",
+      "section": "scopes",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": "smod",
+          "arenas": {}
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "nova pilot"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "smod",
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenas": [
+            {
+              "arena": "skyhall",
+              "group": "smod",
+              "level": "smod",
+              "from": "zone",
+              "record": "active",
+              "capabilities": [
+                "arena_bots",
+                "arena_comods",
+                "arena_controls",
+                "arena_features",
+                "arena_privacy",
+                "arena_scripts",
+                "arena_settings",
+                "arena_upload"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-mod-owner",
+      "description": "A zone-wide mod who owns an arena is its smod: arenaowner outranks mod there.",
+      "section": "scopes",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": "mod",
+          "arenas": {}
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "nova pilot"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "mod",
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "arenas": [
+            {
+              "arena": "skyhall",
+              "group": "arenaowner",
+              "level": "smod",
+              "from": "owner",
+              "record": "active",
+              "capabilities": [
+                "arena_bots",
+                "arena_comods",
+                "arena_controls",
+                "arena_features",
+                "arena_privacy",
+                "arena_scripts",
+                "arena_settings",
+                "arena_upload"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-staff-arena-smod",
+      "description": "A staff list smod for one arena has the smod arena capabilities there only.",
+      "section": "scopes",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {
+            "meadow": "smod"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "meadow keeper"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "default",
+            "level": "default",
+            "capabilities": []
+          },
+          "arenas": [
+            {
+              "arena": "meadow",
+              "group": "smod",
+              "level": "smod",
+              "from": "staff",
+              "record": null,
+              "capabilities": [
+                "arena_bots",
+                "arena_comods",
+                "arena_controls",
+                "arena_features",
+                "arena_privacy",
+                "arena_scripts",
+                "arena_settings",
+                "arena_upload"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-staff-mod-owner",
+      "description": "An owner the staff list makes a mod in their arena: arenaowner ranks higher, so it is the arena group.",
+      "section": "scopes",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {
+            "skyhall": "mod"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "nova pilot"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "default",
+            "level": "default",
+            "capabilities": []
+          },
+          "arenas": [
+            {
+              "arena": "skyhall",
+              "group": "arenaowner",
+              "level": "smod",
+              "from": "owner",
+              "record": "active",
+              "capabilities": [
+                "arena_bots",
+                "arena_comods",
+                "arena_controls",
+                "arena_features",
+                "arena_privacy",
+                "arena_scripts",
+                "arena_settings",
+                "arena_upload"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-staff-smod-owner",
+      "description": "An owner the staff list makes an smod in their arena: they rank alike, so the staff list's group is the arena group; the record grants hold.",
+      "section": "scopes",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {
+            "skyhall": "smod"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "nova pilot"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "default",
+            "level": "default",
+            "capabilities": []
+          },
+          "arenas": [
+            {
+              "arena": "skyhall",
+              "group": "smod",
+              "level": "smod",
+              "from": "staff",
+              "record": "active",
+              "capabilities": [
+                "arena_bots",
+                "arena_comods",
+                "arena_controls",
+                "arena_features",
+                "arena_privacy",
+                "arena_scripts",
+                "arena_settings",
+                "arena_upload"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-zone-smod-staff-mod",
+      "description": "A zone-wide smod whom the staff list makes a mod in one arena stays an smod there.",
+      "section": "scopes",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": "smod",
+          "arenas": {
+            "meadow": "mod"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "zone smod"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "smod",
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenas": [
+            {
+              "arena": "meadow",
+              "group": "smod",
+              "level": "smod",
+              "from": "zone",
+              "record": null,
+              "capabilities": [
+                "arena_bots",
+                "arena_comods",
+                "arena_controls",
+                "arena_features",
+                "arena_privacy",
+                "arena_scripts",
+                "arena_settings",
+                "arena_upload"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-arena-sysop",
+      "description": "A staff list sysop for one arena is a sysop there, but the zone-wide-only capabilities never come from an arena group.",
+      "section": "scopes",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {
+            "meadow": "sysop"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "meadow keeper"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "default",
+            "level": "default",
+            "capabilities": []
+          },
+          "arenas": [
+            {
+              "arena": "meadow",
+              "group": "sysop",
+              "level": "sysop",
+              "from": "staff",
+              "record": null,
+              "capabilities": [
+                "arena_bots",
+                "arena_comods",
+                "arena_controls",
+                "arena_features",
+                "arena_privacy",
+                "arena_scripts",
+                "arena_settings",
+                "arena_upload",
+                "zonelink_arena"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-arena-sysop-zone-features",
+      "description": "Zone-wide-only capabilities that the zone-wide group has are listed for every arena, whichever group wins there.",
+      "section": "scopes",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": "featurestaff",
+          "arenas": {
+            "meadow": "sysop"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "meadow keeper"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "featurestaff",
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "arenas": [
+            {
+              "arena": "meadow",
+              "group": "sysop",
+              "level": "sysop",
+              "from": "staff",
+              "record": null,
+              "capabilities": [
+                "arena_bots",
+                "arena_comods",
+                "arena_controls",
+                "arena_features",
+                "arena_privacy",
+                "arena_scripts",
+                "arena_settings",
+                "arena_upload",
+                "zonelink_arena",
+                "zonelink_features",
+                "zonelink_zone"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-unknown-group",
+      "description": "A group the zone does not define has level default and no capabilities.",
+      "section": "my_rights",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": "ghost",
+          "arenas": {
+            "meadow": "phantom"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "kite flyer"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "ghost",
+            "level": "default",
+            "capabilities": []
+          },
+          "arenas": [
+            {
+              "arena": "meadow",
+              "group": "ghost",
+              "level": "default",
+              "from": "zone",
+              "record": null,
+              "capabilities": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-reader-arena",
+      "description": "zonelink_arena counts in an arena group, and an arena entry is listed even when the zone-wide group is the reported one.",
+      "section": "scopes",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": "mod",
+          "arenas": {
+            "meadow": "reader"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "zone mod"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "mod",
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "arenas": [
+            {
+              "arena": "meadow",
+              "group": "mod",
+              "level": "mod",
+              "from": "zone",
+              "record": null,
+              "capabilities": [
+                "arena_bots",
+                "arena_controls",
+                "arena_settings",
+                "zonelink_arena"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-tie-arena-mod",
+      "description": "A zone-wide group of the zone's own at level mod with no link capability, and a staff list mod for one arena: the zone-wide group is reported (a tie), and the arena mod's capabilities still hold there.",
+      "section": "scopes",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": "referee",
+          "arenas": {
+            "meadow": "mod"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "whistle"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "referee",
+            "level": "mod",
+            "capabilities": []
+          },
+          "arenas": [
+            {
+              "arena": "meadow",
+              "group": "referee",
+              "level": "mod",
+              "from": "zone",
+              "record": null,
+              "capabilities": [
+                "arena_bots",
+                "arena_controls",
+                "arena_settings"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-tie-reader",
+      "description": "A plain player whom the staff list puts in an unranked group with zonelink_arena for one arena: default is reported (a tie), and zonelink_arena holds there.",
+      "section": "scopes",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {
+            "meadow": "reader"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "kite flyer"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "default",
+            "level": "default",
+            "capabilities": []
+          },
+          "arenas": [
+            {
+              "arena": "meadow",
+              "group": "default",
+              "level": "default",
+              "from": "zone",
+              "record": null,
+              "capabilities": [
+                "zonelink_arena"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-arenaowner-level",
+      "description": "arenaowner ranks as smod whatever its definition's level says.",
+      "section": "staff-levels-and-scopes",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "default",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {
+            "skyhall": "mod"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "nova pilot"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "default",
+            "level": "default",
+            "capabilities": []
+          },
+          "arenas": [
+            {
+              "arena": "skyhall",
+              "group": "arenaowner",
+              "level": "smod",
+              "from": "owner",
+              "record": "active",
+              "capabilities": [
+                "arena_bots",
+                "arena_comods",
+                "arena_controls",
+                "arena_features",
+                "arena_privacy",
+                "arena_scripts",
+                "arena_settings",
+                "arena_upload"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-several",
+      "description": "Arenas are sorted by name: a staff list entry, an owned record and a co-mod record.",
+      "section": "my_rights",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {
+            "meadow": "mod"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          },
+          {
+            "name": "bayou",
+            "owner": "frost byte",
+            "state": "active",
+            "template": "default",
+            "pitch": "Warm water.",
+            "reason": null,
+            "comods": [
+              "nova pilot"
+            ]
+          }
+        ],
+        "player": "nova pilot"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "default",
+            "level": "default",
+            "capabilities": []
+          },
+          "arenas": [
+            {
+              "arena": "bayou",
+              "group": "arenacomod",
+              "level": "mod",
+              "from": "comod",
+              "record": "active",
+              "capabilities": [
+                "arena_bots",
+                "arena_controls",
+                "arena_settings"
+              ]
+            },
+            {
+              "arena": "meadow",
+              "group": "mod",
+              "level": "mod",
+              "from": "staff",
+              "record": null,
+              "capabilities": [
+                "arena_bots",
+                "arena_controls",
+                "arena_settings"
+              ]
+            },
+            {
+              "arena": "skyhall",
+              "group": "arenaowner",
+              "level": "smod",
+              "from": "owner",
+              "record": "active",
+              "capabilities": [
+                "arena_bots",
+                "arena_comods",
+                "arena_controls",
+                "arena_features",
+                "arena_privacy",
+                "arena_scripts",
+                "arena_settings",
+                "arena_upload"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rights-staff-base-names",
+      "description": "my_rights names a staff list entry by the base name it covers: duel and (public) are listed; the entry duel2, under a copy's own name, never counts and is not listed.",
+      "section": "scopes",
+      "op": "rights",
+      "input": {
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {
+            "duel": "smod",
+            "duel2": "sysop",
+            "(public)": "mod"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ],
+        "player": "copy keeper"
+      },
+      "expect": {
+        "ok": {
+          "zone": {
+            "group": "default",
+            "level": "default",
+            "capabilities": []
+          },
+          "arenas": [
+            {
+              "arena": "(public)",
+              "group": "mod",
+              "level": "mod",
+              "from": "staff",
+              "record": null,
+              "capabilities": [
+                "arena_bots",
+                "arena_controls",
+                "arena_settings"
+              ]
+            },
+            {
+              "arena": "duel",
+              "group": "smod",
+              "level": "smod",
+              "from": "staff",
+              "record": null,
+              "capabilities": [
+                "arena_bots",
+                "arena_comods",
+                "arena_controls",
+                "arena_features",
+                "arena_privacy",
+                "arena_scripts",
+                "arena_settings",
+                "arena_upload"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ans-my-rights-owner",
+      "description": "my_rights for an owner who is also a staff list mod in another arena.",
+      "section": "my_rights",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.2.0"
+          },
+          "players": 5,
+          "arenas": [
+            {
+              "name": "duel",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "TeleportDelay",
+                  "value": "250"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "duel.lvl"
+                },
+                {
+                  "section": "Modules",
+                  "key": "AttachModules",
+                  "value": "fg_wz"
+                },
+                {
+                  "section": "General",
+                  "key": "LevelFiles",
+                  "value": "duel.lvz"
+                },
+                {
+                  "section": "General",
+                  "key": "ScoreGroup",
+                  "value": "pub"
+                },
+                {
+                  "section": "general",
+                  "key": "needcap",
+                  "value": "privarena"
+                },
+                {
+                  "section": "General",
+                  "key": "MaxPlayers",
+                  "value": "16"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletDamageLevel",
+                  "value": "200"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletAliveTime",
+                  "value": "550"
+                }
+              ],
+              "map": {
+                "name": "duel.lvl",
+                "data_hex": "000000000100100402001104"
+              },
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "696e76656e746564206c6576656c2066696c65206f6e65"
+                },
+                {
+                  "name": "gone.lvz",
+                  "missing": true
+                }
+              ]
+            },
+            {
+              "name": "Pub",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Hi"
+                }
+              ],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read"
+        ],
+        "bindings": {
+          "b_nova": "Nova Pilot",
+          "b_sys": "Zone Sysop",
+          "b_none": "Kite Flyer"
+        },
+        "request": {
+          "type": "req",
+          "id": "er",
+          "binding": "b_nova",
+          "op": "my_rights",
+          "args": {}
+        },
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {
+            "meadow": "mod"
+          }
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "type": "res",
+          "id": "er",
+          "ok": {
+            "zone": {
+              "group": "default",
+              "level": "default",
+              "capabilities": []
+            },
+            "arenas": [
+              {
+                "arena": "meadow",
+                "group": "mod",
+                "level": "mod",
+                "from": "staff",
+                "record": null,
+                "capabilities": [
+                  "arena_bots",
+                  "arena_controls",
+                  "arena_settings"
+                ]
+              },
+              {
+                "arena": "skyhall",
+                "group": "arenaowner",
+                "level": "smod",
+                "from": "owner",
+                "record": "active",
+                "capabilities": [
+                  "arena_bots",
+                  "arena_comods",
+                  "arena_controls",
+                  "arena_features",
+                  "arena_privacy",
+                  "arena_scripts",
+                  "arena_settings",
+                  "arena_upload"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "ans-my-rights-sysop",
+      "description": "my_rights for a zone-wide sysop: no arena entries.",
+      "section": "my_rights",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.2.0"
+          },
+          "players": 5,
+          "arenas": [
+            {
+              "name": "duel",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "TeleportDelay",
+                  "value": "250"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "duel.lvl"
+                },
+                {
+                  "section": "Modules",
+                  "key": "AttachModules",
+                  "value": "fg_wz"
+                },
+                {
+                  "section": "General",
+                  "key": "LevelFiles",
+                  "value": "duel.lvz"
+                },
+                {
+                  "section": "General",
+                  "key": "ScoreGroup",
+                  "value": "pub"
+                },
+                {
+                  "section": "general",
+                  "key": "needcap",
+                  "value": "privarena"
+                },
+                {
+                  "section": "General",
+                  "key": "MaxPlayers",
+                  "value": "16"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletDamageLevel",
+                  "value": "200"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletAliveTime",
+                  "value": "550"
+                }
+              ],
+              "map": {
+                "name": "duel.lvl",
+                "data_hex": "000000000100100402001104"
+              },
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "696e76656e746564206c6576656c2066696c65206f6e65"
+                },
+                {
+                  "name": "gone.lvz",
+                  "missing": true
+                }
+              ]
+            },
+            {
+              "name": "Pub",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Hi"
+                }
+              ],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read"
+        ],
+        "bindings": {
+          "b_nova": "Nova Pilot",
+          "b_sys": "Zone Sysop",
+          "b_none": "Kite Flyer"
+        },
+        "request": {
+          "type": "req",
+          "id": "op",
+          "binding": "b_sys",
+          "op": "my_rights",
+          "args": {}
+        },
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": "sysop",
+          "arenas": {}
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "type": "res",
+          "id": "op",
+          "ok": {
+            "zone": {
+              "group": "sysop",
+              "level": "sysop",
+              "capabilities": [
+                "arena_bots",
+                "arena_comods",
+                "arena_controls",
+                "arena_features",
+                "arena_privacy",
+                "arena_scripts",
+                "arena_settings",
+                "arena_upload",
+                "zonelink_arena",
+                "zonelink_arenas",
+                "zonelink_features",
+                "zonelink_link",
+                "zonelink_zone"
+              ]
+            },
+            "arenas": []
+          }
+        }
+      }
+    },
+    {
+      "id": "ans-my-rights-plain",
+      "description": "my_rights needs only a binding: a plain player gets default and no arenas.",
+      "section": "my_rights",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.2.0"
+          },
+          "players": 5,
+          "arenas": [
+            {
+              "name": "duel",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "TeleportDelay",
+                  "value": "250"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "duel.lvl"
+                },
+                {
+                  "section": "Modules",
+                  "key": "AttachModules",
+                  "value": "fg_wz"
+                },
+                {
+                  "section": "General",
+                  "key": "LevelFiles",
+                  "value": "duel.lvz"
+                },
+                {
+                  "section": "General",
+                  "key": "ScoreGroup",
+                  "value": "pub"
+                },
+                {
+                  "section": "general",
+                  "key": "needcap",
+                  "value": "privarena"
+                },
+                {
+                  "section": "General",
+                  "key": "MaxPlayers",
+                  "value": "16"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletDamageLevel",
+                  "value": "200"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletAliveTime",
+                  "value": "550"
+                }
+              ],
+              "map": {
+                "name": "duel.lvl",
+                "data_hex": "000000000100100402001104"
+              },
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "696e76656e746564206c6576656c2066696c65206f6e65"
+                },
+                {
+                  "name": "gone.lvz",
+                  "missing": true
+                }
+              ]
+            },
+            {
+              "name": "Pub",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Hi"
+                }
+              ],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read"
+        ],
+        "bindings": {
+          "b_nova": "Nova Pilot",
+          "b_sys": "Zone Sysop",
+          "b_none": "Kite Flyer"
+        },
+        "request": {
+          "type": "req",
+          "id": "in",
+          "binding": "b_none",
+          "op": "my_rights",
+          "args": {}
+        },
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {}
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "type": "res",
+          "id": "in",
+          "ok": {
+            "zone": {
+              "group": "default",
+              "level": "default",
+              "capabilities": []
+            },
+            "arenas": []
+          }
+        }
+      }
+    },
+    {
+      "id": "ans-my-rights-unbound",
+      "description": "my_rights with a binding the zone does not have is unknown_binding.",
+      "section": "my_rights",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.2.0"
+          },
+          "players": 5,
+          "arenas": [
+            {
+              "name": "duel",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "TeleportDelay",
+                  "value": "250"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "duel.lvl"
+                },
+                {
+                  "section": "Modules",
+                  "key": "AttachModules",
+                  "value": "fg_wz"
+                },
+                {
+                  "section": "General",
+                  "key": "LevelFiles",
+                  "value": "duel.lvz"
+                },
+                {
+                  "section": "General",
+                  "key": "ScoreGroup",
+                  "value": "pub"
+                },
+                {
+                  "section": "general",
+                  "key": "needcap",
+                  "value": "privarena"
+                },
+                {
+                  "section": "General",
+                  "key": "MaxPlayers",
+                  "value": "16"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletDamageLevel",
+                  "value": "200"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletAliveTime",
+                  "value": "550"
+                }
+              ],
+              "map": {
+                "name": "duel.lvl",
+                "data_hex": "000000000100100402001104"
+              },
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "696e76656e746564206c6576656c2066696c65206f6e65"
+                },
+                {
+                  "name": "gone.lvz",
+                  "missing": true
+                }
+              ]
+            },
+            {
+              "name": "Pub",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Hi"
+                }
+              ],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "read"
+        ],
+        "bindings": {
+          "b_nova": "Nova Pilot",
+          "b_sys": "Zone Sysop",
+          "b_none": "Kite Flyer"
+        },
+        "request": {
+          "type": "req",
+          "id": "nd",
+          "binding": "b_gone",
+          "op": "my_rights",
+          "args": {}
+        },
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {}
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "type": "res",
+          "id": "nd",
+          "error": {
+            "code": "unknown_binding",
+            "message": ""
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "ans-my-rights-scope",
+      "description": "my_rights is in scope read: a zone that allows only arenas refuses it.",
+      "section": "my_rights",
+      "op": "answer",
+      "input": {
+        "zone": {
+          "name": "Example Zone",
+          "software": {
+            "name": "example-server",
+            "version": "1.2.0"
+          },
+          "players": 5,
+          "arenas": [
+            {
+              "name": "duel",
+              "live": true,
+              "players": 2,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "TeleportDelay",
+                  "value": "250"
+                },
+                {
+                  "section": "General",
+                  "key": "Map",
+                  "value": "duel.lvl"
+                },
+                {
+                  "section": "Modules",
+                  "key": "AttachModules",
+                  "value": "fg_wz"
+                },
+                {
+                  "section": "General",
+                  "key": "LevelFiles",
+                  "value": "duel.lvz"
+                },
+                {
+                  "section": "General",
+                  "key": "ScoreGroup",
+                  "value": "pub"
+                },
+                {
+                  "section": "general",
+                  "key": "needcap",
+                  "value": "privarena"
+                },
+                {
+                  "section": "General",
+                  "key": "MaxPlayers",
+                  "value": "16"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletDamageLevel",
+                  "value": "200"
+                },
+                {
+                  "section": "Bullet",
+                  "key": "BulletAliveTime",
+                  "value": "550"
+                }
+              ],
+              "map": {
+                "name": "duel.lvl",
+                "data_hex": "000000000100100402001104"
+              },
+              "level_files": [
+                {
+                  "name": "duel.lvz",
+                  "data_hex": "696e76656e746564206c6576656c2066696c65206f6e65"
+                },
+                {
+                  "name": "gone.lvz",
+                  "missing": true
+                }
+              ]
+            },
+            {
+              "name": "Pub",
+              "live": false,
+              "players": 0,
+              "settings": [
+                {
+                  "section": "Misc",
+                  "key": "GreetMessage",
+                  "value": "Hi"
+                }
+              ],
+              "map": null,
+              "level_files": []
+            },
+            {
+              "name": "base",
+              "live": true,
+              "players": 3,
+              "settings": [],
+              "map": null,
+              "level_files": []
+            }
+          ]
+        },
+        "scopes": [
+          "arenas"
+        ],
+        "bindings": {
+          "b_nova": "Nova Pilot",
+          "b_sys": "Zone Sysop",
+          "b_none": "Kite Flyer"
+        },
+        "request": {
+          "type": "req",
+          "id": "pe",
+          "binding": "b_nova",
+          "op": "my_rights",
+          "args": {}
+        },
+        "group_defs": {
+          "mod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings",
+              "seeprivfreq"
+            ]
+          },
+          "smod": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots"
+            ]
+          },
+          "sysop": {
+            "level": "sysop",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload",
+              "seeprivfreq",
+              "managebots",
+              "insmod",
+              "zonelink_arena",
+              "zonelink_arenas",
+              "zonelink_features",
+              "zonelink_link",
+              "zonelink_zone"
+            ]
+          },
+          "arenaowner": {
+            "level": "smod",
+            "capabilities": [
+              "arena_bots",
+              "arena_comods",
+              "arena_controls",
+              "arena_features",
+              "arena_privacy",
+              "arena_scripts",
+              "arena_settings",
+              "arena_upload"
+            ]
+          },
+          "arenacomod": {
+            "level": "mod",
+            "capabilities": [
+              "arena_bots",
+              "arena_controls",
+              "arena_settings"
+            ]
+          },
+          "referee": {
+            "level": "mod",
+            "capabilities": [
+              "seeprivfreq"
+            ]
+          },
+          "arenastaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_arenas"
+            ]
+          },
+          "featurestaff": {
+            "level": "smod",
+            "capabilities": [
+              "zonelink_features",
+              "zonelink_zone"
+            ]
+          },
+          "reader": {
+            "level": "default",
+            "capabilities": [
+              "zonelink_arena"
+            ]
+          }
+        },
+        "staff": {
+          "global": null,
+          "arenas": {}
+        },
+        "records": [
+          {
+            "name": "frostbite",
+            "owner": "frost byte",
+            "state": "suspended",
+            "template": "default",
+            "pitch": "Ice map.",
+            "reason": "Pitch broke the rules.",
+            "comods": [
+              "sleet"
+            ]
+          },
+          {
+            "name": "oldyard",
+            "owner": "old hand",
+            "state": "archived",
+            "template": "default",
+            "pitch": "An old favourite.",
+            "reason": null
+          },
+          {
+            "name": "rockpit",
+            "owner": "rock fan",
+            "state": "requested",
+            "template": "default",
+            "pitch": "Tight tunnels.",
+            "reason": null
+          },
+          {
+            "name": "skyhall",
+            "owner": "nova pilot",
+            "state": "active",
+            "template": "default",
+            "pitch": "Open sky, long lanes.",
+            "reason": null,
+            "comods": [
+              "ash vane"
+            ]
+          },
+          {
+            "name": "swamp",
+            "owner": "nova pilot",
+            "state": "declined",
+            "template": "default",
+            "pitch": "Wet and slow.",
+            "reason": "Too like another arena."
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "type": "res",
+          "id": "pe",
+          "error": {
+            "code": "scope_denied",
+            "message": ""
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

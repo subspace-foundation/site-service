@@ -71,6 +71,11 @@ impl From<LinkError> for ApiError {
                 "unknown_op",
                 "The site does not relay that operation.".into(),
             ),
+            LinkError::BadAnswer => (
+                StatusCode::BAD_GATEWAY,
+                "zone_bad_answer",
+                "The zone's answer could not be read.".into(),
+            ),
             LinkError::Zone(z) => {
                 let status = match z.code.as_str() {
                     "forbidden" | "scope_denied" => StatusCode::FORBIDDEN,
@@ -605,6 +610,26 @@ fn zone_facts(info: &Map<String, Value>, installed: &[Value]) -> Option<ZoneFact
         features,
         modules: f.modules,
     })
+}
+
+/// `GET /api/me/zones/{zone_id}/rights[?binding=]` (zone-link 0.28.0 `my_rights`): what the
+/// account's player may do in the zone, asked of the zone at this request and kept nowhere.
+/// Answers `{"ok": <rights>}`, or `{"ok": null}` when the zone does not offer `my_rights`
+/// (`docs/api.md`).
+pub(crate) async fn rights(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(zone_id): Path<String>,
+    query: Result<axum::extract::Query<CatalogueQuery>, axum::extract::rejection::QueryRejection>,
+) -> ApiResult<Json<Value>> {
+    let axum::extract::Query(q) = query.map_err(|e| ApiError::bad_request_text(&e.body_text()))?;
+    let link = link(&st)?;
+    let acct = session_account(&st, &headers).await?;
+    take_all(&st, &[(Scope::ZoneRequests, &acct.id.to_string())])?;
+    let rights = link
+        .my_rights(acct.id, &zone_id, q.binding.as_deref())
+        .await?;
+    Ok(Json(json!({ "ok": rights })))
 }
 
 /// `GET /api/me/zones/{zone_id}/catalogue[?binding=]`: the Foundation's feature catalogue, each

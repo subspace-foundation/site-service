@@ -17,6 +17,7 @@
 //! stored sealed with a key from the environment ([`LinkKey`]).
 
 pub mod proto;
+pub mod rights;
 mod seal;
 
 use std::collections::{HashMap, HashSet};
@@ -33,6 +34,7 @@ use site_accounts::Clock;
 use tokio::sync::{mpsc, oneshot};
 
 pub use proto::{ArenaEvent, ArenaRecord, ErrorObj, Frame, Software};
+pub use rights::MyRights;
 pub use seal::LinkKey;
 
 /// How long a claim or bind code works, in seconds (the spec's limit is 10 minutes).
@@ -59,13 +61,15 @@ pub const BIND_TRIES_PER_ZONE: u32 = 60;
 pub const BIND_WINDOW: i64 = 3600;
 /// How long the site waits before answering a failed bind.
 pub const BIND_FAIL_PAUSE: Duration = Duration::from_secs(1);
-/// The operations of zone-link 0.1.0, all read-only, that the site relays.
+/// The operations of zone-link 0.1.0, and since 0.28.0 [`rights::OP`] (`my_rights`), all
+/// read-only (scope `read`), that the site relays.
 pub const READ_OPS: &[&str] = &[
     "zone_info",
     "list_arenas",
     "get_settings",
     "get_map",
     "list_files",
+    rights::OP,
 ];
 /// The feature operations of zone-link 0.2.0 (scope `features`) that the site relays.
 pub const FEATURE_OPS: &[&str] = &[
@@ -376,6 +380,8 @@ pub enum LinkError {
     UnknownOp,
     /// The zone answered with an error.
     Zone(ErrorObj),
+    /// The zone's answer is not what the op answers (so far only checked for `my_rights`).
+    BadAnswer,
 }
 
 impl From<rusqlite::Error> for LinkError {
@@ -706,6 +712,44 @@ impl Link {
         if !READ_OPS.contains(&op) && !FEATURE_OPS.contains(&op) && !ARENA_OPS.contains(&op) {
             return Err(LinkError::UnknownOp);
         }
+        let binding = self.binding_for(account_id, zone_id, binding)?;
+        self.send_on(zone_id, binding, op, args)
+    }
+
+    /// Since zone-link 0.28.0: what the account's player in a zone (`binding`, or its first
+    /// binding there) may do there, asked of the zone now and kept nowhere. `Ok(None)` when the
+    /// zone does not offer `my_rights` (it is older), so a page offers its tools as before; a
+    /// zone's refusal is [`LinkError::Zone`], an answer that is not a `my_rights` result
+    /// [`LinkError::BadAnswer`]. Each op is still the zone's to decide.
+    pub async fn my_rights(
+        &self,
+        account_id: i64,
+        zone_id: &str,
+        binding: Option<&str>,
+    ) -> Result<Option<MyRights>, LinkError> {
+        let binding = self.binding_for(account_id, zone_id, binding)?;
+        let offered = lock(&self.live)
+            .get(zone_id)
+            .ok_or(LinkError::Offline)?
+            .ops
+            .iter()
+            .any(|o| o == rights::OP);
+        if !offered {
+            return Ok(None);
+        }
+        let call = self.send_on(zone_id, binding, rights::OP, Map::new())?;
+        let ok = self.answer(call).await?;
+        rights::parse(&ok).map(Some).ok_or(LinkError::BadAnswer)
+    }
+
+    /// The account's binding to act as in a zone: `binding`, which must be one of the account's
+    /// there, or else its first there.
+    fn binding_for(
+        &self,
+        account_id: i64,
+        zone_id: &str,
+        binding: Option<&str>,
+    ) -> Result<String, LinkError> {
         let binding: Option<String> = lock(&self.db)
             .query_row(
                 "SELECT binding_id FROM link_bindings
@@ -715,14 +759,11 @@ impl Link {
                 |r| r.get(0),
             )
             .optional()?;
-        let Some(binding) = binding else {
-            return Err(if self.visible(account_id, zone_id)? {
-                LinkError::NoBinding
-            } else {
-                LinkError::NotFound
-            });
-        };
-        self.send_on(zone_id, binding, op, args)
+        match binding {
+            Some(b) => Ok(b),
+            None if self.visible(account_id, zone_id)? => Err(LinkError::NoBinding),
+            None => Err(LinkError::NotFound),
+        }
     }
 
     /// Sends a request to a zone as `binding`.

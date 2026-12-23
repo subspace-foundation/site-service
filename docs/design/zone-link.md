@@ -64,11 +64,16 @@ both copies later.
   proof is compared in constant time; an unknown zone and a wrong proof get the same
   `unauthorized`.
 - A request is relayed as the account's binding in that zone (the first, or the one named), with
-  at most 8 in flight per zone. The site relays the five read ops, the seven feature ops and the
+  at most 8 in flight per zone. The site relays the five read ops (and since 0.28.0 `my_rights`),
+  the seven feature ops and the
   sixteen arena ops (the owner writes and `arena_content` among them), nothing else; it waits 10
   seconds for a read op, 60 for `configure_feature`, `remove_feature` and the arena ops that
   change records or arenas, 90 for the owner writes that fetch a file, 180 for the ops that fetch
   a bundle.
+- `my_rights` (0.28.0) is read by the spec's rules (`site_link::rights`) and kept nowhere: each
+  call to `/api/me/zones/{zone_id}/rights` asks the zone again. A level, source or record state the
+  site does not know reads as unknown, and capability names the spec does not have are dropped; a
+  zone that lists no `my_rights` in its `hello` is not asked.
 - `arena_event` frames (0.3.0) are checked member by member (a bad one closes the connection) and
   kept in `link_arena_events` (schema 5), the last 2000 per zone; `link_arenas` holds the owner,
   state, pitch and creation time they imply, for the public arena list and log. The site keeps
