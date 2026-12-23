@@ -13,8 +13,8 @@ unchanged, from commit 52ed6ca34f6915429f1998c47576d661ed26ceda (zone-link 0.11.
 a megabyte, so it is not copied.
 
 `my_rights.json` holds the `rights` cases and then the `my_rights` `answer` cases of
-`staff-levels.json` (zone-link 0.28.0: the results of `my_rights`), each copied unchanged, from
-subspace-extensions commit 072e2d6974d6c0cc7bc279051384d4787deacf5e. The site reads their results
+`staff-levels.json` (zone-link 0.28.1: the results of `my_rights`), each copied unchanged, from
+subspace-extensions commit 717d0ca979e1033f5afe1c299546279508869ac0. The site reads their results
 with `rights::parse` and relays the `answer` cases' frames; the rest of `staff-levels.json` is the
 zone's side and is several megabytes, so it is not copied.
 

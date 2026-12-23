@@ -476,10 +476,19 @@ shows each player the tools they have:
   entry for each arena where they have an arena group or own or co-moderate a record, sorted by
   name, with their effective group there, its level, where it comes from (`zone`, `staff`, `owner`
   or `comod`), the record's state when it is theirs, and the capabilities that hold for an op
-  naming that arena. An arena with no entry has the zone-wide group's.
+  naming that arena. An arena with no entry has the zone-wide group's. Since 0.28.1 an entry from
+  the staff list names the base name it covers (`duel` also covers `duel2`), and `(public)` the
+  zone's public arenas; an owner's or co-mod's entry names exactly the record's arena.
 - **The site trusts nothing beyond the answer.** A level, source or record state the site does not
   know is `null`, and capability names the spec does not have are left out. A second entry for an
-  arena, or one without an arena name, group or capability list, is left out.
+  arena (the first stands), or one without an arena name, group or capability list, is left out.
+  An answer with more than 4096 arena entries is `502 zone_bad_answer`.
+- **Use this route, not `ops`.** `POST .../ops` with `op: "my_rights"` relays the zone's answer as
+  it came, unread and unfiltered. Pages show rights from `GET .../rights` only.
+- **Group names are the zone's text.** A group name is 1 to 64 characters with no control
+  characters, but it may hold bidirectional characters (right-to-left marks, overrides,
+  isolates). A page shows it isolated (in its own `<bdi>`, or `unicode-bidi: isolate`) so it
+  cannot reorder the text around it.
 - **Nothing is kept.** Each call asks the zone again; a page asks again rather than remember. A
   capability does not make an op succeed: the zone checks every request afresh, with its
   operator's switches.

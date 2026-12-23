@@ -3241,12 +3241,48 @@ async fn rights_are_asked_of_the_zone_for_the_account_s_player_each_time() {
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     assert_eq!(body["error"]["code"], "zone_bad_answer", "{body}");
 
-    // a binding that is not the account's, and a query the route does not take
+    // a binding that does not exist, and a query the route does not take
     let (status, body) = s
         .call(Method::GET, &format!("{path}?binding=b_other"), None)
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["code"], "no_binding", "{body}");
+
+    // another account's real binding in this zone: refused, and the zone is not asked
+    let (_, code) = s
+        .call_as(
+            &s.other,
+            Method::POST,
+            "/api/me/link-codes",
+            Some(json!({"kind": "bind"})),
+        )
+        .await;
+    send(
+        &mut ws,
+        Frame::Bind {
+            reference: "b1".into(),
+            code: proto::normalize_code(code["code"].as_str().expect("code")).expect("code"),
+            name: "Vega".into(),
+        },
+    )
+    .await;
+    let Frame::Bound { binding, .. } = next_frame(&mut ws).await else {
+        panic!("bound");
+    };
+    let (status, body) = s
+        .call(Method::GET, &format!("{path}?binding={binding}"), None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "no_binding", "{body}");
+    let quiet =
+        tokio::time::timeout(std::time::Duration::from_millis(200), next_frame(&mut ws)).await;
+    assert!(quiet.is_err(), "nothing was relayed");
+    // and its owner may ask for theirs
+    let theirs = format!("{path}?binding={binding}");
+    let app = s.call_as(&s.other, Method::GET, &theirs, None);
+    let zone = answer_one(&mut ws, "my_rights", json!({}), Ok(mine.clone()));
+    let ((status, body), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK, "{body}");
     let (status, _) = s.call(Method::GET, &format!("{path}?arena=x"), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }

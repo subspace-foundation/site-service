@@ -7,6 +7,8 @@
 //! not know reads as unknown (`null`), and a capability name it does not know is dropped. A
 //! capability in the answer never makes an op succeed; the zone still decides each request.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -14,6 +16,11 @@ use crate::proto::ARENA_STATES;
 
 /// The op's name.
 pub const OP: &str = "my_rights";
+
+/// The most `arenas` entries a `my_rights` answer may have. A zone is untrusted and a `res` frame
+/// may be up to 4 MiB, room for tens of thousands of small entries; no player has an arena group
+/// or a record in anywhere near this many arenas, so a longer list is not a `my_rights` result.
+pub const MAX_ARENAS: usize = 4096;
 
 /// The capabilities the spec names (its "Capabilities" table), in byte order. Only these are
 /// read from an answer.
@@ -98,10 +105,16 @@ pub struct ZoneRights {
     pub capabilities: Vec<String>,
 }
 
+/// The name an `arenas` entry uses for the staff list's entry of a zone's public arenas (whose
+/// names are all digits), since zone-link 0.28.1.
+pub const PUBLIC: &str = "(public)";
+
 /// One arena where the player has an arena group or a record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ArenaRights {
-    /// The arena's name, in lower case.
+    /// The arena's name, in lower case. Since zone-link 0.28.1 an entry from the staff list names
+    /// the base name it covers (`duel` for `duel2` too), or [`PUBLIC`] for the public arenas; an
+    /// entry from a record names exactly that arena.
     pub arena: String,
     /// The player's effective group there.
     pub group: String,
@@ -126,8 +139,9 @@ pub struct MyRights {
 }
 
 impl MyRights {
-    /// The entry for `arena` (any case), if the answer has one. Without one the player's
-    /// zone-wide group holds there.
+    /// The entry named exactly `arena` (any case; [`PUBLIC`] for the public arenas' staff entry),
+    /// if the answer has one. It does not map a numbered copy to its base name: the zone decides
+    /// which entry holds where.
     pub fn arena(&self, arena: &str) -> Option<&ArenaRights> {
         let arena = arena.to_ascii_lowercase();
         self.arenas.iter().find(|a| a.arena == arena)
@@ -135,9 +149,10 @@ impl MyRights {
 }
 
 /// Reads a `my_rights` result: `None` when it is not one (no `zone` object with a group name and
-/// a capability list, or no `arenas` list). An arena entry that is not one (no arena name, no
-/// group name or no capability list) is left out, as are a second entry for the same arena and
-/// capability names the spec does not have. Other members are ignored.
+/// a capability list, no `arenas` list, or one longer than [`MAX_ARENAS`]). An arena entry that
+/// is not one (no arena name, no group name or no capability list) is left out, as are a second
+/// entry for the same arena (the first stands) and capability names the spec does not have.
+/// Other members are ignored. The work is `O(n log n)` in the number of entries.
 pub fn parse(ok: &Map<String, Value>) -> Option<MyRights> {
     let zone = ok.get("zone")?.as_object()?;
     let zone = ZoneRights {
@@ -145,24 +160,28 @@ pub fn parse(ok: &Map<String, Value>) -> Option<MyRights> {
         level: level(zone),
         capabilities: capabilities(zone)?,
     };
-    let mut arenas: Vec<ArenaRights> = Vec::new();
-    for entry in ok.get("arenas")?.as_array()? {
+    let list = ok.get("arenas")?.as_array()?;
+    if list.len() > MAX_ARENAS {
+        return None;
+    }
+    let mut arenas: BTreeMap<String, ArenaRights> = BTreeMap::new();
+    for entry in list {
         let Some(a) = entry.as_object().and_then(arena) else {
             continue;
         };
-        if !arenas.iter().any(|b| b.arena == a.arena) {
-            arenas.push(a);
-        }
+        arenas.entry(a.arena.clone()).or_insert(a);
     }
-    arenas.sort_by(|a, b| a.arena.cmp(&b.arena));
-    Some(MyRights { zone, arenas })
+    Some(MyRights {
+        zone,
+        arenas: arenas.into_values().collect(),
+    })
 }
 
 fn arena(entry: &Map<String, Value>) -> Option<ArenaRights> {
     let name = entry
         .get("arena")?
         .as_str()
-        .filter(|n| is_arena_name(n))?
+        .filter(|n| *n == PUBLIC || is_arena_name(n))?
         .to_ascii_lowercase();
     Some(ArenaRights {
         arena: name,

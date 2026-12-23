@@ -140,7 +140,7 @@ fn join_link_vectors() {
 fn my_rights_vectors() {
     let v: Value = serde_json::from_str(include_str!("vectors/my_rights.json")).expect("json");
     assert_eq!(v["spec"], "zone-link");
-    assert_eq!(v["spec_version"], "0.28.0");
+    assert_eq!(v["spec_version"], "0.28.1");
     let (mut results, mut refusals) = (0, 0);
     for c in v["cases"].as_array().expect("cases") {
         let id = c["id"].as_str().expect("id");
@@ -168,7 +168,39 @@ fn my_rights_vectors() {
         assert_eq!(serde_json::to_value(&got).expect("json"), ok, "{id}");
         results += 1;
     }
-    assert_eq!((results, refusals), (27, 2));
+    assert_eq!((results, refusals), (28, 2));
+}
+
+/// A long answer is read in `O(n log n)` and a list past [`rights::MAX_ARENAS`] is refused, so an
+/// untrusted zone's 4 MiB answer costs the site little.
+#[test]
+fn my_rights_reads_a_long_answer_quickly_and_refuses_a_longer_one() {
+    let entry = |i: usize| {
+        json!({"arena": format!("a{i}"), "group": "mod", "level": "mod", "from": "staff",
+               "record": null, "capabilities": ["arena_settings"]})
+    };
+    // every entry for one arena: the first stands
+    let mut same: Vec<Value> = (0..rights::MAX_ARENAS).map(|_| entry(1)).collect();
+    same[0]["group"] = json!("first");
+    let ok = json!({"zone": {"group": "default", "capabilities": []}, "arenas": same});
+    let got = rights::parse(ok.as_object().expect("obj")).expect("rights");
+    assert_eq!(got.arenas.len(), 1);
+    assert_eq!(got.arenas[0].group, "first");
+
+    // as many distinct arenas as allowed, out of order
+    let list: Vec<Value> = (0..rights::MAX_ARENAS).rev().map(entry).collect();
+    let ok = json!({"zone": {"group": "default", "capabilities": []}, "arenas": list});
+    let start = std::time::Instant::now();
+    let got = rights::parse(ok.as_object().expect("obj")).expect("rights");
+    let took = start.elapsed();
+    assert_eq!(got.arenas.len(), rights::MAX_ARENAS);
+    assert!(got.arenas.windows(2).all(|w| w[0].arena < w[1].arena));
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+
+    // one more is not a my_rights result
+    let list: Vec<Value> = (0..=rights::MAX_ARENAS).map(entry).collect();
+    let ok = json!({"zone": {"group": "default", "capabilities": []}, "arenas": list});
+    assert!(rights::parse(ok.as_object().expect("obj")).is_none());
 }
 
 /// What [`site_link::rights::parse`] does with what the spec does not say: unknown words read as
