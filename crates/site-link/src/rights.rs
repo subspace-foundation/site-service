@@ -1,0 +1,216 @@
+//! `my_rights` (spec `zone-link` 0.28.0, "Staff levels and scopes"): what a binding's player may
+//! do in a zone, as the zone decides it at that request.
+//!
+//! The site keeps no copy of anyone's rights and asks again rather than remember an answer: a
+//! later request is checked afresh by the zone, whatever this one said. So [`parse`] only reads
+//! what the zone sent, and trusts nothing beyond it: a level, a source or a record state it does
+//! not know reads as unknown (`null`), and a capability name it does not know is dropped. A
+//! capability in the answer never makes an op succeed; the zone still decides each request.
+
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use crate::proto::ARENA_STATES;
+
+/// The op's name.
+pub const OP: &str = "my_rights";
+
+/// The capabilities the spec names (its "Capabilities" table), in byte order. Only these are
+/// read from an answer.
+pub const CAPABILITIES: &[&str] = &[
+    "arena_bots",
+    "arena_comods",
+    "arena_controls",
+    "arena_features",
+    "arena_privacy",
+    "arena_scripts",
+    "arena_settings",
+    "arena_upload",
+    "zonelink_arena",
+    "zonelink_arenas",
+    "zonelink_features",
+    "zonelink_link",
+    "zonelink_zone",
+];
+
+/// A staff level, lowest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    /// Every player.
+    Default,
+    /// Moderators.
+    Mod,
+    /// Super moderators.
+    Smod,
+    /// The zone's operators.
+    Sysop,
+}
+
+impl Level {
+    /// The level the spec calls `s`, if it is one.
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "default" => Level::Default,
+            "mod" => Level::Mod,
+            "smod" => Level::Smod,
+            "sysop" => Level::Sysop,
+            _ => return None,
+        })
+    }
+}
+
+/// Where an arena's effective group comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    /// The zone-wide group, which outranks the arena group.
+    Zone,
+    /// The staff list's entry for the arena.
+    Staff,
+    /// The arena's record: its owner.
+    Owner,
+    /// The arena's record: one of its co-mods.
+    Comod,
+}
+
+impl Source {
+    /// The source the spec calls `s`, if it is one.
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "zone" => Source::Zone,
+            "staff" => Source::Staff,
+            "owner" => Source::Owner,
+            "comod" => Source::Comod,
+            _ => return None,
+        })
+    }
+}
+
+/// The player's zone-wide group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ZoneRights {
+    /// The group's name, as the zone gave it.
+    pub group: String,
+    /// Its level, or `None` when the zone gave one the site does not know.
+    pub level: Option<Level>,
+    /// The capabilities it has that the spec names, in byte order.
+    pub capabilities: Vec<String>,
+}
+
+/// One arena where the player has an arena group or a record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ArenaRights {
+    /// The arena's name, in lower case.
+    pub arena: String,
+    /// The player's effective group there.
+    pub group: String,
+    /// Its level, or `None` when unknown.
+    pub level: Option<Level>,
+    /// Where that group comes from, or `None` when unknown.
+    pub from: Option<Source>,
+    /// The state of the arena's record when the player owns it or co-moderates it, else `None`
+    /// (also for a state the site does not know).
+    pub record: Option<String>,
+    /// Every capability the spec names that holds for an op naming this arena, in byte order.
+    pub capabilities: Vec<String>,
+}
+
+/// A `my_rights` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MyRights {
+    /// The zone-wide group.
+    pub zone: ZoneRights,
+    /// The arenas with an arena group or a record, sorted by name, none twice.
+    pub arenas: Vec<ArenaRights>,
+}
+
+impl MyRights {
+    /// The entry for `arena` (any case), if the answer has one. Without one the player's
+    /// zone-wide group holds there.
+    pub fn arena(&self, arena: &str) -> Option<&ArenaRights> {
+        let arena = arena.to_ascii_lowercase();
+        self.arenas.iter().find(|a| a.arena == arena)
+    }
+}
+
+/// Reads a `my_rights` result: `None` when it is not one (no `zone` object with a group name and
+/// a capability list, or no `arenas` list). An arena entry that is not one (no arena name, no
+/// group name or no capability list) is left out, as are a second entry for the same arena and
+/// capability names the spec does not have. Other members are ignored.
+pub fn parse(ok: &Map<String, Value>) -> Option<MyRights> {
+    let zone = ok.get("zone")?.as_object()?;
+    let zone = ZoneRights {
+        group: group(zone)?,
+        level: level(zone),
+        capabilities: capabilities(zone)?,
+    };
+    let mut arenas: Vec<ArenaRights> = Vec::new();
+    for entry in ok.get("arenas")?.as_array()? {
+        let Some(a) = entry.as_object().and_then(arena) else {
+            continue;
+        };
+        if !arenas.iter().any(|b| b.arena == a.arena) {
+            arenas.push(a);
+        }
+    }
+    arenas.sort_by(|a, b| a.arena.cmp(&b.arena));
+    Some(MyRights { zone, arenas })
+}
+
+fn arena(entry: &Map<String, Value>) -> Option<ArenaRights> {
+    let name = entry
+        .get("arena")?
+        .as_str()
+        .filter(|n| is_arena_name(n))?
+        .to_ascii_lowercase();
+    Some(ArenaRights {
+        arena: name,
+        group: group(entry)?,
+        level: level(entry),
+        from: entry
+            .get("from")
+            .and_then(Value::as_str)
+            .and_then(Source::parse),
+        record: entry
+            .get("record")
+            .and_then(Value::as_str)
+            .filter(|s| ARENA_STATES.contains(s))
+            .map(str::to_owned),
+        capabilities: capabilities(entry)?,
+    })
+}
+
+/// An arena name (spec "Operations"): 1–15 of `A`–`Z`, `a`–`z`, `0`–`9` and `-`.
+fn is_arena_name(s: &str) -> bool {
+    (1..=15).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+}
+
+/// A group's name: 1–64 characters, none of them a control character.
+fn group(m: &Map<String, Value>) -> Option<String> {
+    m.get("group")?
+        .as_str()
+        .filter(|g| (1..=64).contains(&g.chars().count()) && !g.chars().any(char::is_control))
+        .map(str::to_owned)
+}
+
+fn level(m: &Map<String, Value>) -> Option<Level> {
+    m.get("level")
+        .and_then(Value::as_str)
+        .and_then(Level::parse)
+}
+
+/// The list's names the spec has, in byte order, none twice; `None` when it is not a list.
+fn capabilities(m: &Map<String, Value>) -> Option<Vec<String>> {
+    let mut caps: Vec<String> = m
+        .get("capabilities")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|c| CAPABILITIES.contains(c))
+        .map(str::to_owned)
+        .collect();
+    caps.sort();
+    caps.dedup();
+    Some(caps)
+}

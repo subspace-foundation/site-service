@@ -129,7 +129,12 @@ impl Zone {
 
     /// Reconnects with a proof made from `secret`; the site's answer and whether it closed.
     fn prove(&mut self, zone_id: &str, secret: &[u8]) -> (Vec<Frame>, bool) {
-        let out = self.say(&hello(Some(zone_id), None));
+        self.prove_offering(zone_id, secret, site_link::READ_OPS)
+    }
+
+    /// [`Zone::prove`], for a zone that offers only `ops`.
+    fn prove_offering(&mut self, zone_id: &str, secret: &[u8], ops: &[&str]) -> (Vec<Frame>, bool) {
+        let out = self.say(&hello_offering(Some(zone_id), None, ops));
         let Some(Frame::Challenge { nonce }) = out.first().cloned() else {
             panic!("challenge: {out:?}");
         };
@@ -143,13 +148,22 @@ impl Zone {
 }
 
 fn hello(zone_id: Option<&str>, claim: Option<(&str, Option<&str>)>) -> Frame {
+    hello_offering(zone_id, claim, site_link::READ_OPS)
+}
+
+/// A `hello` that lists `ops`.
+fn hello_offering(
+    zone_id: Option<&str>,
+    claim: Option<(&str, Option<&str>)>,
+    ops: &[&str],
+) -> Frame {
     Frame::Hello {
         protocol: 1,
         software: Software {
             name: "test-zone".into(),
             version: "1.0.0".into(),
         },
-        ops: site_link::READ_OPS.iter().map(|s| s.to_string()).collect(),
+        ops: ops.iter().map(|s| s.to_string()).collect(),
         scopes: vec!["read".into()],
         zone_id: zone_id.map(str::to_owned),
         claim: claim.map(|(code, name)| Claim {
@@ -1976,4 +1990,134 @@ fn a_reason_with_a_bidi_override_is_cleared_and_emoji_names_and_pitches_are_kept
             .name,
         None
     );
+}
+
+/// The `my_rights` answer cases of zone-link 0.28.0 (`vectors/my_rights.json`), as the zone's
+/// `res` frame for the request it gets.
+fn my_rights_answers() -> Vec<(String, Value)> {
+    let v: Value = serde_json::from_str(include_str!("vectors/my_rights.json")).expect("json");
+    v["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .filter(|c| c["op"] == "answer")
+        .map(|c| {
+            (
+                c["id"].as_str().expect("id").to_owned(),
+                c["expect"]["ok"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn my_rights_is_asked_of_the_zone_and_read_by_the_spec() {
+    let s = site("rights");
+    let nova = s.member("Nova", "nova@example.org");
+    let vega = s.member("Vega", "vega@example.org");
+    let (mut z, zone_id, _) = s.linked(nova, Some("Nova"));
+    let mine = s.link.zones(nova).expect("zones")[0].bindings[0]
+        .binding
+        .clone();
+    let answers = my_rights_answers();
+    assert_eq!(answers.len(), 5);
+    for (id, res) in answers {
+        let link = s.link.clone();
+        let zid = zone_id.clone();
+        let task = tokio::spawn(async move { link.my_rights(nova, &zid, None).await });
+        let req = loop {
+            tokio::task::yield_now().await;
+            if let (frames, _) = z.drain()
+                && let Some(Frame::Req {
+                    id,
+                    binding,
+                    op,
+                    args,
+                }) = frames.into_iter().next()
+            {
+                assert_eq!(op, "my_rights", "{id}");
+                assert_eq!(binding, mine, "{id}");
+                assert!(args.is_empty(), "{id}: no arguments");
+                break id;
+            }
+        };
+        let mut res = res;
+        res["id"] = json!(req);
+        assert!(z.session.on_text(&res.to_string()));
+        let got = task.await.expect("task");
+        match (&res["ok"], &res["error"]) {
+            (Value::Object(ok), _) => {
+                let got = got.unwrap_or_else(|e| panic!("{id}: {e:?}")).expect(&id);
+                assert_eq!(
+                    &serde_json::to_value(&got).expect("json"),
+                    &Value::Object(ok.clone()),
+                    "{id}"
+                );
+            }
+            (_, e) => {
+                let code = e["code"].as_str().expect("code");
+                assert_eq!(got, Err(LinkError::Zone(ErrorObj::new(code, ""))), "{id}");
+            }
+        }
+    }
+
+    // only the account's own bindings, and a zone that is connected
+    assert_eq!(
+        s.link.my_rights(vega, &zone_id, None).await,
+        Err(LinkError::NotFound)
+    );
+    assert_eq!(
+        s.link.my_rights(nova, &zone_id, Some("b_other")).await,
+        Err(LinkError::NoBinding)
+    );
+    drop(z);
+    assert_eq!(
+        s.link.my_rights(nova, &zone_id, None).await,
+        Err(LinkError::Offline)
+    );
+}
+
+#[tokio::test]
+async fn my_rights_of_a_zone_that_does_not_offer_it_is_none_and_asks_nothing() {
+    let s = site("rights-old");
+    let nova = s.member("Nova", "nova@example.org");
+    let (z, zone_id, secret) = s.linked(nova, Some("Nova"));
+    drop(z);
+    let older: Vec<&str> = site_link::READ_OPS
+        .iter()
+        .copied()
+        .filter(|o| *o != "my_rights")
+        .collect();
+    let mut z = s.zone();
+    let (out, closed) = z.prove_offering(&zone_id, &secret, &older);
+    assert!(!closed, "{out:?}");
+    assert_eq!(s.link.my_rights(nova, &zone_id, None).await, Ok(None));
+    assert!(z.drain().0.is_empty(), "nothing sent to the zone");
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_my_rights_is_a_bad_answer() {
+    let s = site("rights-bad");
+    let nova = s.member("Nova", "nova@example.org");
+    let (mut z, zone_id, _) = s.linked(nova, Some("Nova"));
+    let link = s.link.clone();
+    let zid = zone_id.clone();
+    let task = tokio::spawn(async move { link.my_rights(nova, &zid, None).await });
+    let req = loop {
+        tokio::task::yield_now().await;
+        if let (frames, _) = z.drain()
+            && let Some(Frame::Req { id, .. }) = frames.into_iter().next()
+        {
+            break id;
+        }
+    };
+    let mut ok = Map::new();
+    ok.insert("arenas".into(), json!([]));
+    let res = Frame::Res {
+        id: req,
+        ok: Some(ok),
+        error: None,
+    };
+    assert!(z.session.on_text(&res.to_text()));
+    assert_eq!(task.await.expect("task"), Err(LinkError::BadAnswer));
 }

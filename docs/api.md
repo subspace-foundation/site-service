@@ -66,7 +66,8 @@ Times are Unix seconds.
 | `GET /api/me/zones` | | `200 {zones: [{zone_id, owner, online, software, ops, scopes, linked_at, seen_at, bindings: [{binding, name, bound_at}]}]}`: zones the account linked or has a player bound in |
 | `DELETE /api/me/zones/{zone_id}` | | `204`; the owner revokes the zone (it hears `revoked` and is refused after) |
 | `DELETE /api/me/bindings/{binding}` | | `204`; the site stops using this binding |
-| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`, `adopt_arena` (0.20.1), `create_arena`, `set_arena_limit`, `list_arena_limits` (0.21.0), or the owner writes `set_arena_settings`, `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content`, or the bot ops `list_bots` and `set_bots`, or the co-moderator ops `add_arena_comod` and `remove_arena_comod`, or the owner feature ops `install_arena_feature`, `set_arena_feature_settings` and `remove_arena_feature`, or the control ops `arena_controls`, `set_arena_privacy`, `restart_arena`, `cancel_restart` and `set_arena_messages` (spec `zone-link` 0.21.0; see [Feature operations](#feature-operations), [Arenas](#arenas), [Owner writes](#owner-writes), [Owner features](#owner-features), [Bots](#bots), [Co-moderators](#co-moderators) and [Arena controls](#arena-controls)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`, `section`, `key`, `index`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
+| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, `my_rights` (0.28.0), or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`, `adopt_arena` (0.20.1), `create_arena`, `set_arena_limit`, `list_arena_limits` (0.21.0), or the owner writes `set_arena_settings`, `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content`, or the bot ops `list_bots` and `set_bots`, or the co-moderator ops `add_arena_comod` and `remove_arena_comod`, or the owner feature ops `install_arena_feature`, `set_arena_feature_settings` and `remove_arena_feature`, or the control ops `arena_controls`, `set_arena_privacy`, `restart_arena`, `cancel_restart` and `set_arena_messages` (spec `zone-link` 0.21.0; see [Feature operations](#feature-operations), [Arenas](#arenas), [Owner writes](#owner-writes), [Owner features](#owner-features), [Bots](#bots), [Co-moderators](#co-moderators) and [Arena controls](#arena-controls)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`, `section`, `key`, `index`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
+| `GET /api/me/zones/{zone_id}/rights[?binding=]` | | `200 {ok: {zone, arenas}}`: what the account's player there (that binding, or its first) may do, asked of the zone now; `200 {ok: null}` when the zone does not offer `my_rights` (see [Staff rights](#staff-rights)). The zone's refusal is `zone_error` as for `ops`; `502 zone_bad_answer` when its answer is not a `my_rights` result |
 | `GET /api/me/zones/{zone_id}/catalogue[?binding=]` | | `200 {features: [...], blocked, installed_known}`: the Foundation's feature catalogue, each entry marked for this zone (see [Feature operations](#feature-operations)) |
 | `GET /api/arenas[?zone=&q=&name=&after=&limit=]` | | Public; a session is optional (a signed-in viewer also gets its own hidden and invite-only arenas). `200 {arenas: [...], next}`: the [arena directory](#the-arena-directory), active owned arenas of every linked zone that are not hidden or invite only, most recently changed first. `400 bad_request` for a bad query |
 | `GET /api/zones/{zone_id}/arenas` | | Public, no session. `200 {arenas: [{name, owner, pitch, created, comods}]}`: the linked zone's active owned arenas that are not hidden or invite only, each with its co-moderators (player names in lower case, `[]` for none), by name (see [Arenas](#arenas)); `404 not_found` for a zone that is not linked |
@@ -453,6 +454,38 @@ may (the owner and staff for all of them; co-moderators of an active arena for a
   `privacy` with `privacy` and `invited` (how many names, never the names), `restart` with `at`
   (`null` when cancelled), `restarted`, and `messages` with `greeting` (whether there is one) and
   `timed` (how many), never the text.
+
+## Staff rights
+
+Since `zone-link` 0.28.0 a zone's staff have the classic levels (`default`, `mod`, `smod`,
+`sysop`), and staff whom the zone names for one arena may use the owner ops there at their level.
+`GET /api/me/zones/{zone_id}/rights` asks the zone `my_rights` for the account's player, so a page
+shows each player the tools they have:
+
+```json
+{"ok": {
+  "zone": {"group": "default", "level": "default", "capabilities": []},
+  "arenas": [
+    {"arena": "skyhall", "group": "arenaowner", "level": "smod", "from": "owner",
+     "record": "active", "capabilities": ["arena_bots", "arena_settings"]}
+  ]
+}}
+```
+
+- **`zone`** is the player's zone-wide group, its level and its capabilities; **`arenas`** has one
+  entry for each arena where they have an arena group or own or co-moderate a record, sorted by
+  name, with their effective group there, its level, where it comes from (`zone`, `staff`, `owner`
+  or `comod`), the record's state when it is theirs, and the capabilities that hold for an op
+  naming that arena. An arena with no entry has the zone-wide group's.
+- **The site trusts nothing beyond the answer.** A level, source or record state the site does not
+  know is `null`, and capability names the spec does not have are left out. A second entry for an
+  arena, or one without an arena name, group or capability list, is left out.
+- **Nothing is kept.** Each call asks the zone again; a page asks again rather than remember. A
+  capability does not make an op succeed: the zone checks every request afresh, with its
+  operator's switches.
+- **Older zones.** A zone before 0.28.0 lists no `my_rights` in its ops, and the answer is
+  `{"ok": null}`: offer the tools as before and let the zone decide.
+- **Limits.** Each call counts towards the account's zone requests, as `ops` does.
 
 ## Owner uploads
 
