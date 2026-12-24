@@ -745,3 +745,63 @@ fn guests_log_in_through_the_biller_under_their_own_names() {
     );
     biller.stop();
 }
+
+/// Withdrawing a connected zone's trust reaches it within moments, with no restart: the running
+/// biller drops the zone, whose reconnect is checked against the table as it is now. A zone whose
+/// trust didn't change stays connected.
+#[test]
+fn a_connected_zone_whose_trust_is_withdrawn_is_dropped_and_checked_again() {
+    let s = site("trust-withdrawn");
+    s.member("Nova", "nova@example.org");
+    let z = s.zones();
+    let off_pw = z.trust("zone-off").expect("trust");
+    let gone_pw = z.trust("zone-gone").expect("trust");
+    let kept_pw = z.trust("zone-kept").expect("trust");
+    for id in ["zone-off", "zone-kept"] {
+        assert!(z.set_token_logins(id, true).expect("set"));
+    }
+    let biller = site_biller::spawn_watching(
+        &s.path,
+        "127.0.0.1:0".parse().expect("addr"),
+        s.clock.clone(),
+        Duration::from_millis(100),
+    )
+    .expect("biller");
+    let mut off = Zone::dial(biller.addr());
+    assert!(off.log_in(&off_pw));
+    assert_eq!(off.trusted(1, "Nova"), login_result::OK);
+    off.logoff(1);
+    let mut gone = Zone::dial(biller.addr());
+    assert!(gone.log_in(&gone_pw));
+    let mut kept = Zone::dial(biller.addr());
+    assert!(kept.log_in(&kept_pw));
+
+    // The CLI's changes, made on its own connection to the database.
+    assert!(z.set_token_logins("zone-off", false).expect("clear"));
+    assert!(z.revoke("zone-gone").expect("revoke"));
+
+    let dropped = |zone: &mut Zone| {
+        zone.gone
+            || zone
+                .pump(Duration::from_secs(5), |e| {
+                    matches!(e, Event::Disconnected(_))
+                })
+                .is_some()
+    };
+    assert!(dropped(&mut off), "token logins turned off");
+    assert!(dropped(&mut gone), "revoked");
+    assert!(!kept.gone, "unchanged");
+
+    // Reconnecting, the zone without token-login trust has its token logins refused, and the
+    // revoked zone isn't let in.
+    let mut off = Zone::dial(biller.addr());
+    assert!(off.log_in(&off_pw));
+    assert_eq!(off.trusted(2, "Nova"), login_result::INVALID_PASSWORD);
+    let mut gone = Zone::dial(biller.addr());
+    assert!(!gone.log_in(&gone_pw));
+
+    // The unchanged zone kept its connection and its trust throughout.
+    assert_eq!(kept.trusted(3, "Nova"), login_result::OK);
+    assert!(!kept.gone);
+    biller.stop();
+}

@@ -28,9 +28,17 @@ pub struct ZoneRow {
     pub token_logins: bool,
 }
 
+/// What decides a zone's key and trust ([`SiteZones::states`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ZoneState {
+    password_hash: Vec<u8>,
+    revoked_at: Option<i64>,
+    token_logins: bool,
+}
+
 /// The key the biller knows a zone by when its token logins are honoured: its id and a tab. A zone
 /// id has no control characters, so no other zone's id is ever this key.
-fn token_key(zone_id: &str) -> String {
+pub(crate) fn token_key(zone_id: &str) -> String {
     format!("{zone_id}\ttoken logins")
 }
 
@@ -44,7 +52,9 @@ fn token_key(zone_id: &str) -> String {
 /// token holder in as their pilot name with no password. Such a zone can log in as any of its
 /// chat-token holders, so the trust is given zone by zone. The biller tells a zone with it from
 /// one without by the key [`ZonePasswords::zone_for`] gives at the zone's connect, so setting or
-/// clearing it takes effect at the zone's next connect.
+/// clearing it takes effect at the zone's next connect. The running biller drops a connected zone
+/// whose password, revocation or token-login trust changes ([`crate::CentralBiller`]), so the
+/// change reaches it within a few seconds.
 pub struct SiteZones {
     db: Mutex<Connection>,
     clock: Arc<dyn Clock>,
@@ -88,8 +98,8 @@ impl SiteZones {
         Ok(password)
     }
 
-    /// Shuts a zone out: its password stops working at its next connect, and its token-login
-    /// trust is cleared. False if no such zone is trusted now.
+    /// Shuts a zone out: its password stops working at its next connect (a running biller drops
+    /// it within a few seconds, [`crate::CentralBiller`]), and its token-login trust is cleared. False if no such zone is trusted now.
     pub fn revoke(&self, zone_id: &str) -> Result<bool> {
         Ok(self.db().execute(
             "UPDATE biller_zones SET revoked_at = ?2, token_logins = 0
@@ -98,8 +108,9 @@ impl SiteZones {
         )? == 1)
     }
 
-    /// Gives a trusted zone token-login trust, or takes it away, from the zone's next connect. A
-    /// new password keeps it; revoking the zone clears it. False if no such zone is trusted now.
+    /// Gives a trusted zone token-login trust, or takes it away, from the zone's next connect (a
+    /// running biller drops it within a few seconds, [`crate::CentralBiller`]). A new password
+    /// keeps it; revoking the zone clears it. False if no such zone is trusted now.
     pub fn set_token_logins(&self, zone_id: &str, on: bool) -> Result<bool> {
         Ok(self.db().execute(
             "UPDATE biller_zones SET token_logins = ?2 WHERE zone_id = ?1 AND revoked_at IS NULL",
@@ -121,6 +132,25 @@ impl SiteZones {
                 revoked_at: r.get(2)?,
                 token_logins: r.get(3)?,
             })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// What decides each zone's key and trust, by id: its password's hash, when it was revoked,
+    /// and its token-login trust. The running biller compares these to notice a change.
+    pub(crate) fn states(&self) -> Result<std::collections::BTreeMap<String, ZoneState>> {
+        let db = self.db();
+        let mut st = db
+            .prepare("SELECT zone_id, password_hash, revoked_at, token_logins FROM biller_zones")?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                ZoneState {
+                    password_hash: r.get(1)?,
+                    revoked_at: r.get(2)?,
+                    token_logins: r.get(3)?,
+                },
+            ))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

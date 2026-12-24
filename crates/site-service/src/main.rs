@@ -262,14 +262,15 @@ fn biller_zone(args: &[String]) -> Result<(), String> {
             }
             if on {
                 println!(
-                    "The biller honours token logins from zone {id} from its next connect. The zone \
-                     can then log in as any of its chat-token holders. If the zone was first trusted \
-                     after the site service started, restart the service first."
+                    "The biller honours token logins from zone {id} within a few seconds: a running \
+                     biller drops the zone, which reconnects with the trust. The zone can then log in \
+                     as any of its chat-token holders. If the zone was first trusted after the site \
+                     service started, restart the service first."
                 );
             } else {
                 println!(
-                    "The biller refuses token logins from zone {id} from its next connect. To cut \
-                     the zone off at once, restart the site service now."
+                    "The biller refuses token logins from zone {id} within a few seconds: a running \
+                     biller drops the zone, which reconnects without the trust."
                 );
             }
             Ok(())

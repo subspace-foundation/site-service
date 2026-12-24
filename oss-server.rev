@@ -1,4 +1,4 @@
-04fa6ee16facba60686b07ba07ea76482a874f7e
+348eba3d655f5f6f134f3a85c6b4f516b514ed16
 # The oss-server commit this repository builds oss-biller from (first line). oss-biller is a path
 # dependency on a sibling checkout (../oss-server, with ../oss-core beside it at the commit named in
 # that oss-server commit's oss-core.rev); CI checks both out there. To build locally, check out
