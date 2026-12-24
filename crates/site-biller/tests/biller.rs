@@ -757,6 +757,7 @@ fn a_connected_zone_whose_trust_is_withdrawn_is_dropped_and_checked_again() {
     let off_pw = z.trust("zone-off").expect("trust");
     let gone_pw = z.trust("zone-gone").expect("trust");
     let kept_pw = z.trust("zone-kept").expect("trust");
+    let old_pw = z.trust("zone-new").expect("trust");
     for id in ["zone-off", "zone-kept"] {
         assert!(z.set_token_logins(id, true).expect("set"));
     }
@@ -775,10 +776,13 @@ fn a_connected_zone_whose_trust_is_withdrawn_is_dropped_and_checked_again() {
     assert!(gone.log_in(&gone_pw));
     let mut kept = Zone::dial(biller.addr());
     assert!(kept.log_in(&kept_pw));
+    let mut renewed = Zone::dial(biller.addr());
+    assert!(renewed.log_in(&old_pw));
 
     // The CLI's changes, made on its own connection to the database.
     assert!(z.set_token_logins("zone-off", false).expect("clear"));
     assert!(z.revoke("zone-gone").expect("revoke"));
+    let new_pw = z.trust("zone-new").expect("a new password");
 
     let dropped = |zone: &mut Zone| {
         zone.gone
@@ -790,6 +794,7 @@ fn a_connected_zone_whose_trust_is_withdrawn_is_dropped_and_checked_again() {
     };
     assert!(dropped(&mut off), "token logins turned off");
     assert!(dropped(&mut gone), "revoked");
+    assert!(dropped(&mut renewed), "given a new password");
     assert!(!kept.gone, "unchanged");
 
     // Reconnecting, the zone without token-login trust has its token logins refused, and the
@@ -799,6 +804,10 @@ fn a_connected_zone_whose_trust_is_withdrawn_is_dropped_and_checked_again() {
     assert_eq!(off.trusted(2, "Nova"), login_result::INVALID_PASSWORD);
     let mut gone = Zone::dial(biller.addr());
     assert!(!gone.log_in(&gone_pw));
+    let mut renewed = Zone::dial(biller.addr());
+    assert!(!renewed.log_in(&old_pw), "the old password");
+    let mut renewed = Zone::dial(biller.addr());
+    assert!(renewed.log_in(&new_pw), "the new password");
 
     // The unchanged zone kept its connection and its trust throughout.
     assert_eq!(kept.trusted(3, "Nova"), login_result::OK);

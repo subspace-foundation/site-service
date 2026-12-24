@@ -131,9 +131,13 @@ password check alone. The site's side:
   `BillerHandle::drop_zone` (oss-server#596) with both keys the zone may have connected under (its
   id and its token-login key). The table is already changed, so the zone's reconnect gets the key
   `zone_for` now gives: none after `revoke` or for the old password, its id after `off`. A drop
-  the biller doesn't answer within its second is logged and tried again at the next read. So
-  `off`, `revoke` and a new password cut a connected zone off within a few seconds, with no
-  restart.
+  the biller doesn't answer within its second is logged and tried again at the next read. A
+  zone first seen at a read counts as changed (it may have been trusted, connected and revoked
+  since the last one), so a fresh trust costs one needless drop. So `off`, `revoke` and a new
+  password cut a connected zone off within a few seconds, with no restart; `on` reaches the zone
+  when it reconnects, after its `Billing:RetryInterval` (180 s by default). A change undone between two reads (two seconds) is not seen: token logins set `on`, the zone
+  reconnecting by itself, and `off` again before the next read leaves it connected with the trust
+  until its next connect.
 - A trusted login still meets everything but the password: a name no account holds is refused
   (a marked login never makes an account), and an account whose email is not confirmed is
   `banned` to the biller, which refuses it before any password check. It uses up no game pass

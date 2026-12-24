@@ -31,9 +31,9 @@ pub struct ZoneRow {
 /// What decides a zone's key and trust ([`SiteZones::states`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ZoneState {
-    password_hash: Vec<u8>,
-    revoked_at: Option<i64>,
-    token_logins: bool,
+    pub(crate) password_hash: Vec<u8>,
+    pub(crate) revoked_at: Option<i64>,
+    pub(crate) token_logins: bool,
 }
 
 /// The key the biller knows a zone by when its token logins are honoured: its id and a tab. A zone
@@ -53,8 +53,8 @@ pub(crate) fn token_key(zone_id: &str) -> String {
 /// chat-token holders, so the trust is given zone by zone. The biller tells a zone with it from
 /// one without by the key [`ZonePasswords::zone_for`] gives at the zone's connect, so setting or
 /// clearing it takes effect at the zone's next connect. The running biller drops a connected zone
-/// whose password, revocation or token-login trust changes ([`crate::CentralBiller`]), so the
-/// change reaches it within a few seconds.
+/// whose password, revocation or token-login trust changes ([`crate::CentralBiller`]), so a
+/// cut-off reaches it within a few seconds.
 pub struct SiteZones {
     db: Mutex<Connection>,
     clock: Arc<dyn Clock>,
@@ -99,7 +99,8 @@ impl SiteZones {
     }
 
     /// Shuts a zone out: its password stops working at its next connect (a running biller drops
-    /// it within a few seconds, [`crate::CentralBiller`]), and its token-login trust is cleared. False if no such zone is trusted now.
+    /// it within a few seconds, [`crate::CentralBiller`]), and its token-login trust is cleared.
+    /// False if no such zone is trusted now.
     pub fn revoke(&self, zone_id: &str) -> Result<bool> {
         Ok(self.db().execute(
             "UPDATE biller_zones SET revoked_at = ?2, token_logins = 0
@@ -109,7 +110,8 @@ impl SiteZones {
     }
 
     /// Gives a trusted zone token-login trust, or takes it away, from the zone's next connect (a
-    /// running biller drops it within a few seconds, [`crate::CentralBiller`]). A new password
+    /// running biller drops it within a few seconds, [`crate::CentralBiller`], and it reconnects
+    /// after its `Billing:RetryInterval`). A new password
     /// keeps it; revoking the zone clears it. False if no such zone is trusted now.
     pub fn set_token_logins(&self, zone_id: &str, on: bool) -> Result<bool> {
         Ok(self.db().execute(

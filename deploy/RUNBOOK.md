@@ -184,9 +184,12 @@ SITE_DATABASE=/srv/site-service/data/site.db /srv/site-service/site-service bill
 ```
 
 `off` takes it away. A new password keeps it, and `revoke` clears it. The running service reads
-the zone table every few seconds and drops a connected zone whose password, revocation or
-token-login trust changed; the zone reconnects by itself and is checked again, so each of these
-reaches it within a few seconds, with no restart. The biller reads which zones may have it when the
+the zone table every two seconds and drops a connected zone whose password, revocation or
+token-login trust changed, so `off`, `revoke` and a new password cut a connected zone off within a
+few seconds, with no restart. The zone reconnects by itself after its `Billing:RetryInterval`
+(180 s by default) and is checked again, so `on` reaches it then. A change undone between two reads (two seconds) is not seen: token logins set `on`, the zone
+reconnecting by itself, and `off` again before the next read leaves it connected with the trust
+until its next connect. The biller reads which zones may have it when the
 service starts, so for a zone first trusted after the last start, restart the service before its token
 logins work. A zone with token-login trust can log in as any player who has a chat token, with no
 password, so give it only to a zone whose operators you trust with every account that plays there.

@@ -108,6 +108,12 @@ pub const WATCH_INTERVAL: Duration = Duration::from_secs(2);
 /// revocation, token-login trust set or cleared). The zone reconnects by itself, and
 /// [`SiteZones`] gives it its key as the database has it now: no trust once revoked, no
 /// token-login trust once cleared, nothing for an old password. Stopped when dropped.
+///
+/// A cut-off (`off`, revocation, a new password) reaches a connected zone within
+/// [`WATCH_INTERVAL`]; trust given (`on`) reaches it when it reconnects, after its own
+/// `Billing:RetryInterval`. A change undone between two reads is not seen: token logins set `on`,
+/// the zone reconnecting by itself, and `off` again before the next read leaves it connected with
+/// the trust until its next connect.
 pub struct CentralBiller {
     addr: SocketAddr,
     handle: Option<Arc<BillerHandle>>,
@@ -215,39 +221,112 @@ fn watch(
         }
         match zones.states() {
             Ok(now) => {
-                for (id, state) in &now {
-                    if last.get(id).is_some_and(|was| was != state) {
-                        pending.insert(id.clone());
-                    }
-                }
+                changed(&last, &now, &mut pending);
                 last = now;
             }
             Err(e) => tracing::warn!(target: "biller", "reading the zone table failed: {e}"),
         }
-        pending.retain(|id| {
-            let mut dropped = 0;
-            for key in [id.clone(), zones::token_key(id)] {
-                match biller.drop_zone(&key) {
-                    Some(n) => dropped += n,
-                    None => {
-                        tracing::warn!(
-                            target: "biller",
-                            zone = %id,
-                            "the biller didn't answer dropping the zone; trying again"
-                        );
-                        return true;
-                    }
+        drain(&mut pending, |key| biller.drop_zone(key));
+    }
+}
+
+/// Adds to `pending` every zone in `now` whose state isn't as in `last`, a zone first seen
+/// included: it may have been trusted, connected and revoked since the last read.
+fn changed(
+    last: &BTreeMap<String, zones::ZoneState>,
+    now: &BTreeMap<String, zones::ZoneState>,
+    pending: &mut BTreeSet<String>,
+) {
+    for (id, state) in now {
+        if last.get(id) != Some(state) {
+            pending.insert(id.clone());
+        }
+    }
+}
+
+/// Drops each pending zone by both keys it may have connected under, with `drop_zone`; a zone
+/// whose drop wasn't answered (`None`) stays pending, to be tried again at the next read.
+fn drain(pending: &mut BTreeSet<String>, mut drop_zone: impl FnMut(&str) -> Option<usize>) {
+    pending.retain(|id| {
+        let mut dropped = 0;
+        for key in [id.clone(), zones::token_key(id)] {
+            match drop_zone(&key) {
+                Some(n) => dropped += n,
+                None => {
+                    tracing::warn!(
+                        target: "biller",
+                        zone = %id,
+                        "the biller didn't answer dropping the zone; trying again"
+                    );
+                    return true;
                 }
             }
-            if dropped > 0 {
-                tracing::info!(
-                    target: "biller",
-                    zone = %id,
-                    dropped,
-                    "dropped the zone: its trust changed, and it is checked again as it reconnects"
-                );
-            }
-            false
+        }
+        if dropped > 0 {
+            tracing::info!(
+                target: "biller",
+                zone = %id,
+                dropped,
+                "dropped the zone: its trust changed, and it is checked again as it reconnects"
+            );
+        }
+        false
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(hash: u8, revoked_at: Option<i64>, token_logins: bool) -> zones::ZoneState {
+        zones::ZoneState {
+            password_hash: vec![hash],
+            revoked_at,
+            token_logins,
+        }
+    }
+
+    #[test]
+    fn a_zone_is_pending_when_new_or_changed_in_any_way() {
+        let last = BTreeMap::from([
+            ("same".to_owned(), state(1, None, true)),
+            ("password".to_owned(), state(1, None, false)),
+            ("revoked".to_owned(), state(1, None, false)),
+            ("token".to_owned(), state(1, None, true)),
+        ]);
+        let now = BTreeMap::from([
+            ("same".to_owned(), state(1, None, true)),
+            ("password".to_owned(), state(2, None, false)),
+            ("revoked".to_owned(), state(1, Some(5), false)),
+            ("token".to_owned(), state(1, None, false)),
+            ("new".to_owned(), state(1, Some(5), false)),
+        ]);
+        let mut pending = BTreeSet::new();
+        changed(&last, &now, &mut pending);
+        assert_eq!(
+            pending.into_iter().collect::<Vec<_>>(),
+            ["new", "password", "revoked", "token"]
+        );
+    }
+
+    #[test]
+    fn a_drop_the_biller_does_not_answer_is_tried_again() {
+        let mut pending = BTreeSet::from(["z".to_owned()]);
+        let mut asked = Vec::new();
+        drain(&mut pending, |key| {
+            asked.push(key.to_owned());
+            None
         });
+        assert_eq!(pending.len(), 1, "still pending");
+        drain(&mut pending, |key| {
+            asked.push(key.to_owned());
+            Some(1)
+        });
+        assert!(pending.is_empty(), "dropped");
+        assert_eq!(
+            asked,
+            ["z", "z", "z\ttoken logins"],
+            "both keys, once answered"
+        );
     }
 }
