@@ -15,7 +15,13 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+/// The largest worker reply read.
 const MAX: usize = 20 * 1024 * 1024;
+/// The largest job sent to the worker, as the worker's README gives its limits for `POST /jobs`: a
+/// `render` job carries a model of up to 20 MiB as base64, with 64 KiB for its other fields.
+const RENDER_JOB_MAX: usize = (20 * 1024 * 1024usize).div_ceil(3) * 4 + 64 * 1024;
+/// The largest job of any other kind.
+const JOB_MAX: usize = 3 * 1024 * 1024;
 type Reply = (StatusCode, Vec<u8>);
 pub(crate) type Worker =
     Arc<dyn Fn(String, Option<Value>) -> BoxFuture<'static, Option<Reply>> + Send + Sync>;
@@ -120,13 +126,50 @@ fn decode(bytes: &[u8]) -> ApiResult<Value> {
     serde_json::from_slice(bytes).map_err(|_| unavailable())
 }
 
+/// What the site can do with the worker, from the worker's `/health` (`{ok, kinds, providers:
+/// {pixellab, tripo, blender}}`): `render` when it makes `render` jobs and Blender runs, `prompt`
+/// when it makes `ship` jobs and PixelLab is set up, `tripo` when it makes `tripo` jobs and both
+/// Tripo and Blender are set up. Any other shape is a worker error.
 pub(crate) async fn status(State(st): State<AppState>) -> ApiResult<Json<Value>> {
     let (_, bytes) = request(&st, "/health".into(), None).await?;
     let health = decode(&bytes)?;
-    let flag = |key: &str| health[key].as_bool().ok_or_else(unavailable);
-    Ok(Json(
-        json!({"render":flag("render")?,"prompt":flag("prompt")?,"tripo":flag("tripo")?}),
-    ))
+    if health["ok"] != true {
+        return Err(unavailable());
+    }
+    let kinds = health["kinds"].as_array().ok_or_else(unavailable)?;
+    let makes = |kind: &str| kinds.iter().any(|k| k == kind);
+    let set_up = |provider: &str| {
+        health["providers"][provider]
+            .as_bool()
+            .ok_or_else(unavailable)
+    };
+    let (pixellab, tripo, blender) = (set_up("pixellab")?, set_up("tripo")?, set_up("blender")?);
+    Ok(Json(json!({
+        "render": makes("render") && blender,
+        "prompt": makes("ship") && pixellab,
+        "tripo": makes("tripo") && tripo && blender,
+    })))
+}
+
+fn too_large(message: &'static str) -> ApiError {
+    ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", message)
+}
+
+/// The length of a job as the worker is sent it.
+fn sent_len(job: &Value) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, job).expect("a JSON value serializes");
+    count.0
 }
 
 fn origin(headers: &HeaderMap) -> ApiResult<()> {
@@ -148,31 +191,40 @@ pub(crate) async fn create(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let account = session_account(&st, &headers).await?;
     origin(&headers)?;
-    let bytes = to_bytes(body, MAX).await.map_err(|_| {
-        ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "too_large",
-            "A job is at most 20 MiB.",
-        )
-    })?;
+    const RENDER_TOO_LARGE: &str = "A render job is at most 28 MB as sent: a model of up to 20 MiB, as base64, and its options.";
+    const TOO_LARGE: &str = "A job is at most 3 MiB, or a render job 28 MB.";
+    let bytes = to_bytes(body, RENDER_JOB_MAX)
+        .await
+        .map_err(|_| too_large(TOO_LARGE))?;
     let mut job: Value = serde_json::from_slice(&bytes)
         .map_err(|_| ApiError::bad_request_text("Expected a JSON job."))?;
-    let scope = match job["kind"].as_str() {
-        Some("render") => Scope::ShipLabRender,
-        Some("front" | "turn") => Scope::ShipLabTweak,
+    let (kind, scope) = match job["kind"].as_str() {
+        Some("render") => ("render", Scope::ShipLabRender),
+        Some("front") => ("front", Scope::ShipLabTweak),
+        Some("turn") => ("turn", Scope::ShipLabTweak),
         Some("graphic")
             if matches!(
                 job["mode"].as_str(),
                 Some("procedural" | "picture" | "random")
             ) =>
         {
-            Scope::ShipLabTweak
+            ("graphic", Scope::ShipLabTweak)
         }
         _ => return Err(not_found().await),
     };
-    take_all(&st, &[(scope, &account.id.to_string())])?;
     job["account_id"] = account.id.into();
-    let (code, bytes) = request(&st, "/jobs".into(), Some(job)).await?;
+    // The worker takes a body's limit from the kind in its address, so it reads a large render
+    // only when the address names it; the size it checks is the job as sent, account id included.
+    let (max, message) = if kind == "render" {
+        (RENDER_JOB_MAX, RENDER_TOO_LARGE)
+    } else {
+        (JOB_MAX, "A job is at most 3 MiB.")
+    };
+    if sent_len(&job) > max {
+        return Err(too_large(message));
+    }
+    take_all(&st, &[(scope, &account.id.to_string())])?;
+    let (code, bytes) = request(&st, format!("/jobs?kind={kind}"), Some(job)).await?;
     Ok((code, Json(decode(&bytes)?)))
 }
 
