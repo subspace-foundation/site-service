@@ -785,7 +785,7 @@ Origin (403). Another account's job looks like a missing job (404).
   Any other `/health` reply returns 502.
 - `POST /api/me/shiplab/jobs` takes a JSON job, with the worker's limits on the job as sent to it
   (the account id included): a `render` job at most 28,027,564 bytes, which is a model of up to
-  20 MiB (20,971,520 bytes) as base64 and 64 KiB for its options; any other job at most 3 MiB.
+  20 MiB (20,971,520 bytes) as base64 and 64 KiB for its options; any other job at most 3 MiB (3,145,728 bytes).
   Larger returns 413 and uses up no job.
   `kind: "render"` allows six jobs per hour per account. `front`, `turn` and `graphic`
   share 120 per hour per account. Free graphic modes are `random`, `procedural` and
@@ -800,7 +800,7 @@ Origin (403). Another account's job looks like a missing job (404).
   contacting the worker. The usual Armory file checks and limits apply.
 
 The site posts to the worker's `/jobs?kind=<kind>` with the numeric `account_id` set from the
-session; the worker reads a body over 3 MB only when the address names its kind.
+session; the worker reads a body over 3 MiB only when the address names its kind.
 The worker must bind each id to that owner and return `account_id` and `kind` on
 `GET /jobs/{id}`. Finished jobs include an Armory `credit` object and, for graphics,
 `sheet`. `GET /jobs/{id}/file` supplies the raw result. The worker must accept HTTP/1.0

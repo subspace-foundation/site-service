@@ -170,6 +170,16 @@ async fn free_jobs_and_private_results() {
     .await;
     assert_eq!(at_limit["error"]["code"], "too_large");
     call(&app, JOBS, &nova, Some(front_of(3 * 1024 * 1024)), 413).await;
+    // Just under 3 MiB as sent, account id included.
+    let front_frame = front_of(0).to_string().len() + r#","account_id":"#.len() + 20;
+    call(
+        &app,
+        JOBS,
+        &nova,
+        Some(front_of(3 * 1024 * 1024 - front_frame)),
+        200,
+    )
+    .await;
     assert_eq!(
         call(&app, JOBS, &nova, Some(render_of(MODEL_20_MIB)), 200).await["id"],
         "one"
@@ -181,7 +191,7 @@ async fn free_jobs_and_private_results() {
         );
     }
     call(&app, JOBS, &nova, render, 429).await;
-    for i in 0..120 {
+    for i in 0..119 {
         let job = match i % 3 {
             0 => json!({"kind":"front"}),
             1 => json!({"kind":"turn"}),
