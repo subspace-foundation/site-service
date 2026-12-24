@@ -575,6 +575,9 @@ fn a_token_login_logs_in_only_from_a_zone_with_token_login_trust() {
         "no password bookkeeping"
     );
 
+    // A guest too, kept online past the time an unclaimed guest name is held.
+    assert_eq!(open.trusted(10, "guest"), login_result::OK);
+
     // A zone without it: the marker is only an empty password.
     let mut plain = Zone::dial(biller.addr());
     assert!(plain.log_in(&plain_pw));
@@ -602,6 +605,34 @@ fn a_token_login_logs_in_only_from_a_zone_with_token_login_trust() {
     assert!(late.log_in(&late_pw));
     assert_eq!(late.trusted(9, "Nova"), login_result::INVALID_PASSWORD);
     biller.stop();
+}
+
+/// oss-biller looks up a login's score once the login has gone through, and a trusted login
+/// skips the password check that marks a guest online: the lookup marks it, so the guest keeps
+/// its name past [`site_biller::guests::UNCLAIMED_SECS`].
+#[test]
+fn a_guest_is_online_once_its_login_looks_up_its_score() {
+    let s = site("guest-score");
+    let u = s.users();
+    let unclaimed = u.user("guest").expect("guest").expect("issued");
+    let logged_in = u.user("guest").expect("guest").expect("issued");
+    assert_eq!(
+        u.score(logged_in.id, 1).expect("score"),
+        None,
+        "a guest keeps no scores"
+    );
+    s.clock.advance(site_biller::guests::UNCLAIMED_SECS + 1);
+    drop(u.user("guest").expect("a later guest")); // tidies the guest book
+    assert_eq!(
+        u.user_by_id(unclaimed.id).expect("lookup"),
+        None,
+        "never logged in"
+    );
+    assert_eq!(
+        u.user_by_id(logged_in.id).expect("lookup").map(|g| g.name),
+        Some(logged_in.name),
+        "online"
+    );
 }
 
 #[test]

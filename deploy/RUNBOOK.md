@@ -184,7 +184,9 @@ SITE_DATABASE=/srv/site-service/data/site.db /srv/site-service/site-service bill
 ```
 
 `off` takes it away; both take effect at the zone's next connect to the biller. A new password
-keeps it, and `revoke` clears it. The biller reads which zones may have it when the service
+keeps it, and `revoke` clears it. A zone that stays connected keeps the trust it connected with,
+so to cut a zone off at once, turn its token logins off (or revoke it) and then restart the
+service. The biller reads which zones may have it when the service
 starts, so for a zone first trusted after the last start, restart the service before its token
 logins work. A zone with token-login trust can log in as any player who has a chat token, with no
 password, so give it only to a zone whose operators you trust with every account that plays there.

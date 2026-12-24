@@ -267,7 +267,10 @@ fn biller_zone(args: &[String]) -> Result<(), String> {
                      after the site service started, restart the service first."
                 );
             } else {
-                println!("The biller refuses token logins from zone {id} from its next connect.");
+                println!(
+                    "The biller refuses token logins from zone {id} from its next connect. To cut \
+                     the zone off at once, restart the site service now."
+                );
             }
             Ok(())
         }

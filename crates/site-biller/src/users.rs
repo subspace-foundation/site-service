@@ -311,6 +311,14 @@ impl UserStore for SiteUsers {
     }
 
     fn score(&self, id: u32, score_id: u32) -> Result<Option<Score>> {
+        // oss-biller looks up the score once a login has gone through, and only then, password
+        // checked or not: a zone's trusted login (zone-link "Token logins through a biller")
+        // stands in for check_password, which marks a guest online on the other path. A guest
+        // keeps no scores.
+        if is_guest(id) {
+            self.guests().log_in(id);
+            return Ok(None);
+        }
         self.db
             .query_row(
                 "SELECT kills, deaths, flags, points, flag_points FROM biller_scores
