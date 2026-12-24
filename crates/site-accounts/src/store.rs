@@ -39,7 +39,14 @@ use crate::error::Error;
 ///   invite-only arenas.
 /// - 17: the features board (`board_items`, `board_votes`, `board_milestones`); see
 ///   `crate::board`.
-pub const SCHEMA_VERSION: i64 = 17;
+/// - 18: a biller zone's token-login trust (`biller_zones.token_logins`, off for every zone).
+pub const SCHEMA_VERSION: i64 = 18;
+
+/// A zone the central biller honours chat-token logins from (zone-link "Token logins through a
+/// biller"). Off for every zone until set with `site-service biller-zone token-logins`.
+const SCHEMA_18: &str = "
+ALTER TABLE biller_zones ADD COLUMN token_logins INTEGER NOT NULL DEFAULT 0;
+";
 
 const SCHEMA_15: &str = "
 CREATE TABLE shiplab_keeps (
@@ -765,6 +772,12 @@ impl Store {
             let tx = self.db.transaction()?;
             tx.execute_batch(SCHEMA_17)?;
             tx.execute_batch("PRAGMA user_version = 17")?;
+            tx.commit()?;
+        }
+        if version < 18 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_18)?;
+            tx.execute_batch("PRAGMA user_version = 18")?;
             tx.commit()?;
         }
         Ok(())
@@ -2239,9 +2252,11 @@ impl Tx<'_> {
 
 #[cfg(test)]
 mod tests {
-    /// Takes a full database back before schema 16 (and 17), for a test of an older one.
-    const DROP_16: &str =
-        "DROP TABLE board_votes; DROP TABLE board_milestones; DROP TABLE board_items;
+    /// Takes a full database back before schema 18.
+    const DROP_18: &str = "ALTER TABLE biller_zones DROP COLUMN token_logins;";
+    /// Takes a full database back before schema 16 (and 17 and 18), for a test of an older one.
+    const DROP_16: &str = "ALTER TABLE biller_zones DROP COLUMN token_logins;
+                           DROP TABLE board_votes; DROP TABLE board_milestones; DROP TABLE board_items;
                            ALTER TABLE link_arenas DROP COLUMN privacy;";
     /// Drops schema 14's tables, as the first step back to an older database.
     const DROP_14: &str = "DROP TABLE IF EXISTS shiplab_keeps; DROP TABLE IF EXISTS armory_patches; DROP TABLE IF EXISTS armory_cells;
@@ -2473,6 +2488,40 @@ mod tests {
     }
 
     #[test]
+    fn schema_18_leaves_every_biller_zone_without_token_logins() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v17-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v17.db");
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).expect("new"));
+        {
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_18).expect("back before schema 18");
+            c.execute_batch(
+                "PRAGMA user_version = 17;
+                 INSERT INTO biller_zones (zone_id, password_hash, trusted_at, revoked_at)
+                 VALUES ('zone-a', x'01', 5, NULL), ('zone-b', x'02', 5, 9);",
+            )
+            .expect("v17");
+        }
+        let s = Store::open(&path).expect("migrate");
+        let v: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("version");
+        assert_eq!(v, SCHEMA_VERSION);
+        let rows: Vec<(String, i64)> =
+            s.db.prepare("SELECT zone_id, token_logins FROM biller_zones ORDER BY zone_id")
+                .expect("prepare")
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .expect("query")
+                .collect::<rusqlite::Result<_>>()
+                .expect("rows");
+        assert_eq!(rows, [("zone-a".to_owned(), 0), ("zone-b".to_owned(), 0)]);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn schema_17_adds_the_board_with_its_first_milestones() {
         let dir = std::env::temp_dir().join(format!("site-accounts-v16-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
@@ -2481,6 +2530,7 @@ mod tests {
         drop(Store::open(&path).expect("new"));
         {
             let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_18).expect("back before schema 18");
             c.execute_batch(
                 "DROP TABLE board_votes; DROP TABLE board_milestones; DROP TABLE board_items;
                  PRAGMA user_version = 16;

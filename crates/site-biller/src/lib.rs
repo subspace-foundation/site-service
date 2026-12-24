@@ -7,7 +7,8 @@
 //! - The login name `guest` (any password) logs in under a fresh quirky space name for that
 //!   session only ([`guests`]).
 //! - [`SiteZones`] gives every trusted zone its own biller password ([`ZonePasswords`]), so one
-//!   zone can be let in or shut out on its own.
+//!   zone can be let in or shut out on its own, and says which zones' token logins (zone-link
+//!   "Token logins through a biller") the biller honours: none unless set zone by zone.
 //! - [`spawn`] runs the biller on its own thread and UDP socket.
 //!
 //! Both open their own connection to the site's database, which [`site_accounts::Accounts::open`]
@@ -109,6 +110,8 @@ pub fn spawn(
         password: None,
         registration: Registration::Closed,
         identity: IDENTITY.to_vec(),
+        trusted_zones: zones.token_login_keys().map_err(io)?,
+        trust_password_zone: false,
         zones: Some(ZoneCheck(Arc::new(zones))),
     };
     BillerHandle::spawn(addr, Biller::new(users, cfg))

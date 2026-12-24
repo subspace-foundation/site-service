@@ -274,6 +274,62 @@ fn each_zone_has_its_own_password_and_can_be_shut_out_alone() {
     assert!(z.trust("").is_err());
 }
 
+#[test]
+fn token_login_trust_is_off_set_zone_by_zone_and_cleared_by_revoking() {
+    let s = site("token-trust");
+    let z = s.zones();
+    let a = z.trust("zone-a").expect("trust");
+    let b = z.trust("zone-b").expect("trust");
+    assert!(
+        z.list().expect("list").iter().all(|r| !r.token_logins),
+        "off by default"
+    );
+    let keys = z.token_login_keys().expect("keys");
+    assert_eq!(keys.len(), 2);
+    assert!(
+        !keys.contains("zone-a") && !keys.contains("zone-b"),
+        "{keys:?}"
+    );
+
+    assert!(z.set_token_logins("zone-a", true).expect("set"));
+    let a_key = z.zone_for(&a).expect("known");
+    assert_ne!(a_key, "zone-a");
+    assert!(
+        keys.contains(&a_key),
+        "the key is one the biller started with"
+    );
+    assert_eq!(
+        z.zone_for(&b).as_deref(),
+        Some("zone-b"),
+        "zone b unchanged"
+    );
+    let rows = z.list().expect("list");
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.zone_id.as_str(), r.token_logins))
+            .collect::<Vec<_>>(),
+        [("zone-a", true), ("zone-b", false)]
+    );
+
+    // A new password keeps it; clearing it gives the plain id back.
+    let a2 = z.trust("zone-a").expect("new password");
+    assert_eq!(z.zone_for(&a2).as_ref(), Some(&a_key));
+    assert!(z.set_token_logins("zone-a", false).expect("clear"));
+    assert_eq!(z.zone_for(&a2).as_deref(), Some("zone-a"));
+
+    // Revoking clears it, and a revoked or unknown zone can't be given it.
+    assert!(z.set_token_logins("zone-a", true).expect("set"));
+    assert!(z.revoke("zone-a").expect("revoke"));
+    assert!(!z.set_token_logins("zone-a", true).expect("revoked"));
+    assert!(!z.set_token_logins("zone-c", true).expect("unknown"));
+    let a3 = z.trust("zone-a").expect("trusted again");
+    assert_eq!(
+        z.zone_for(&a3).as_deref(),
+        Some("zone-a"),
+        "trusted again, without it"
+    );
+}
+
 // --- end to end over UDP ----------------------------------------------------------------------
 
 /// A zone's end of the billing link, scripted.
@@ -383,8 +439,19 @@ impl Zone {
         self.pump(Duration::from_millis(200), |_| false);
     }
 
+    /// A trusted login (zone-link "Token logins through a biller"): an empty password and the
+    /// marker; the biller's result code.
+    fn trusted(&mut self, cid: u32, name: &str) -> u8 {
+        self.login(cid, name, "", oss_biller::TRUSTED_LOGIN_MARKER)
+            .0
+    }
+
     /// A player login; the biller's result code and the name it answers with.
     fn player_answer(&mut self, cid: u32, name: &str, password: &str) -> (u8, String) {
+        self.login(cid, name, password, 0)
+    }
+
+    fn login(&mut self, cid: u32, name: &str, password: &str, marker: u16) -> (u8, String) {
         self.send(&ServerToBiller::UserLogin(UserLogin {
             make_new: 0,
             ip: [127, 0, 0, 1],
@@ -393,7 +460,7 @@ impl Zone {
             connection_id: cid,
             machine_id: 1,
             timezone: 0,
-            timezone_high: 0,
+            timezone_high: marker,
             unknown: 0,
             sysop: 0,
             client_version: 40,
@@ -447,11 +514,93 @@ fn a_site_account_logs_in_through_the_biller_from_a_trusted_zone() {
         login_result::INVALID_PASSWORD,
         "a game pass works once"
     );
-    assert_eq!(zone.player(5, "Vega", PW), login_result::INVALID_PASSWORD);
+    // An unconfirmed account's names are banned to the biller, before any password check.
+    assert_eq!(zone.player(5, "Vega", PW), login_result::BANNED);
     assert_eq!(
         zone.player(6, "Rigel", PW),
         login_result::NO_NEW_CONNECTIONS
     );
+    biller.stop();
+}
+
+/// The account row's password hash, to show a login left it alone.
+fn password_hash(s: &Site, email: &str) -> String {
+    rusqlite::Connection::open(&s.path)
+        .expect("open")
+        .query_row(
+            "SELECT password_hash FROM accounts WHERE email = ?1",
+            [email],
+            |r| r.get(0),
+        )
+        .expect("hash")
+}
+
+#[test]
+fn a_token_login_logs_in_only_from_a_zone_with_token_login_trust() {
+    let s = site("token-e2e");
+    let session = s.member("Nova", "nova@example.org");
+    s.signed_up("Vega", "vega@example.org"); // never confirmed
+    let z = s.zones();
+    let open_pw = z.trust("zone-open").expect("trust");
+    let plain_pw = z.trust("zone-plain").expect("trust");
+    assert!(z.set_token_logins("zone-open", true).expect("set"));
+    let biller = site_biller::spawn(
+        &s.path,
+        "127.0.0.1:0".parse().expect("addr"),
+        s.clock.clone(),
+    )
+    .expect("biller");
+    let pass = s.accounts.game_pass(&session.token, "Nova").expect("pass");
+    let hash = password_hash(&s, "nova@example.org");
+
+    // A zone with the trust logs the name in, with its bans and names still applied.
+    let mut open = Zone::dial(biller.addr());
+    assert!(open.log_in(&open_pw));
+    assert_eq!(open.trusted(1, "Nova"), login_result::OK);
+    assert_eq!(
+        open.login(2, "nova", "", oss_biller::TRUSTED_LOGIN_MARKER)
+            .1,
+        "Nova",
+        "as the name as chosen"
+    );
+    assert_eq!(open.trusted(3, "Vega"), login_result::BANNED, "unconfirmed");
+    assert_eq!(
+        open.trusted(4, "Rigel"),
+        login_result::NEW_USER,
+        "no account owns it"
+    );
+    assert_eq!(
+        hash,
+        password_hash(&s, "nova@example.org"),
+        "no password bookkeeping"
+    );
+
+    // A zone without it: the marker is only an empty password.
+    let mut plain = Zone::dial(biller.addr());
+    assert!(plain.log_in(&plain_pw));
+    assert_eq!(plain.trusted(5, "Nova"), login_result::INVALID_PASSWORD);
+
+    // Neither used up the game pass.
+    assert_eq!(plain.player(6, "Nova", &pass.pass), login_result::OK);
+
+    // Cleared, it stops at the zone's next connect; given to the plain zone, it starts there.
+    assert!(z.set_token_logins("zone-open", false).expect("clear"));
+    assert!(z.set_token_logins("zone-plain", true).expect("set"));
+    drop(open);
+    drop(plain);
+    let mut open = Zone::dial(biller.addr());
+    assert!(open.log_in(&open_pw));
+    assert_eq!(open.trusted(7, "Nova"), login_result::INVALID_PASSWORD);
+    let mut plain = Zone::dial(biller.addr());
+    assert!(plain.log_in(&plain_pw));
+    assert_eq!(plain.trusted(8, "Nova"), login_result::OK);
+
+    // A zone first trusted after the biller started waits for a restart.
+    let late_pw = z.trust("zone-late").expect("trust");
+    assert!(z.set_token_logins("zone-late", true).expect("set"));
+    let mut late = Zone::dial(biller.addr());
+    assert!(late.log_in(&late_pw));
+    assert_eq!(late.trusted(9, "Nova"), login_result::INVALID_PASSWORD);
     biller.stop();
 }
 

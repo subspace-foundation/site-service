@@ -17,7 +17,9 @@ use crate::{Result, StoreError, connect, refused};
 ///   its own play time, banner, squad, `?chat` channels and scores. When a name passes to another
 ///   account, all of that starts afresh, so nothing of its old holder follows it.
 /// - A name logs in with its account's password, or once with a live game pass for that name.
-///   An account whose email address is not confirmed cannot log in.
+///   An account whose email address is not confirmed cannot log in: its names are `banned` to
+///   the biller, which refuses them before any password check, so a zone's trusted login (which
+///   stands in for the password check) cannot log one in either.
 /// - Names and passwords are made on the site: [`UserStore::create_user`] and
 ///   [`UserStore::set_password`] are refused (`?password` in game answers "not changed").
 /// - `guest` logs in under a fresh guest name, for that session only ([`crate::guests`]).
@@ -27,7 +29,8 @@ pub struct SiteUsers {
     guests: Mutex<GuestBook>,
 }
 
-const USER_COLS: &str = "b.biller_id, n.name, n.created_at, b.seconds, b.banner, b.squad, b.chats";
+const USER_COLS: &str = "b.biller_id, n.name, n.created_at, b.seconds, b.banner, b.squad, b.chats,
+    NOT (a.email IS NULL OR a.email_verified_at IS NOT NULL)";
 
 /// The biller rows whose name is still held by the account they were made for.
 const LIVE: &str = "biller_users b JOIN pilot_names n
@@ -42,7 +45,7 @@ fn user_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
         banner: r.get(4)?,
         squad: r.get(5)?,
         chats: r.get(6)?,
-        banned: false,
+        banned: r.get(7)?,
     })
 }
 
@@ -193,7 +196,10 @@ impl UserStore for SiteUsers {
         }
         self.db
             .query_row(
-                &format!("SELECT {USER_COLS} FROM {LIVE} WHERE b.biller_id = ?1"),
+                &format!(
+                    "SELECT {USER_COLS} FROM {LIVE} JOIN accounts a ON a.id = n.account_id
+                     WHERE b.biller_id = ?1"
+                ),
                 params![id],
                 user_row,
             )
