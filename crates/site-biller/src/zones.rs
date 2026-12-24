@@ -1,5 +1,6 @@
-//! Every trusted zone's own biller password.
+//! Every trusted zone's own biller password, and whether the biller honours its token logins.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -23,12 +24,27 @@ pub struct ZoneRow {
     pub trusted_at: i64,
     /// When it was shut out, if it was.
     pub revoked_at: Option<i64>,
+    /// Whether the biller honours its token logins ([`SiteZones::set_token_logins`]).
+    pub token_logins: bool,
+}
+
+/// The key the biller knows a zone by when its token logins are honoured: its id and a tab. A zone
+/// id has no control characters, so no other zone's id is ever this key.
+fn token_key(zone_id: &str) -> String {
+    format!("{zone_id}\ttoken logins")
 }
 
 /// The zones' biller passwords, stored as SHA-256 hashes.
 ///
 /// A password is made here, shown once to whoever sets the zone up, and put in that zone's
 /// `Billing:Password`. Giving a zone a new password, or revoking it, touches no other zone.
+///
+/// A zone may also have **token-login trust**, off by default: the biller then honours its
+/// trusted logins (zone-link "Token logins through a biller"), which log a site account's chat
+/// token holder in as their pilot name with no password. Such a zone can log in as any of its
+/// chat-token holders, so the trust is given zone by zone. The biller tells a zone with it from
+/// one without by the key [`ZonePasswords::zone_for`] gives at the zone's connect, so setting or
+/// clearing it takes effect at the zone's next connect.
 pub struct SiteZones {
     db: Mutex<Connection>,
     clock: Arc<dyn Clock>,
@@ -72,40 +88,68 @@ impl SiteZones {
         Ok(password)
     }
 
-    /// Shuts a zone out: its password stops working at its next connect. False if no such zone
-    /// is trusted now.
+    /// Shuts a zone out: its password stops working at its next connect, and its token-login
+    /// trust is cleared. False if no such zone is trusted now.
     pub fn revoke(&self, zone_id: &str) -> Result<bool> {
         Ok(self.db().execute(
-            "UPDATE biller_zones SET revoked_at = ?2 WHERE zone_id = ?1 AND revoked_at IS NULL",
+            "UPDATE biller_zones SET revoked_at = ?2, token_logins = 0
+             WHERE zone_id = ?1 AND revoked_at IS NULL",
             params![zone_id.trim(), self.clock.now()],
+        )? == 1)
+    }
+
+    /// Gives a trusted zone token-login trust, or takes it away, from the zone's next connect. A
+    /// new password keeps it; revoking the zone clears it. False if no such zone is trusted now.
+    pub fn set_token_logins(&self, zone_id: &str, on: bool) -> Result<bool> {
+        Ok(self.db().execute(
+            "UPDATE biller_zones SET token_logins = ?2 WHERE zone_id = ?1 AND revoked_at IS NULL",
+            params![zone_id.trim(), on],
         )? == 1)
     }
 
     /// Every zone ever trusted, by id.
     pub fn list(&self) -> Result<Vec<ZoneRow>> {
         let db = self.db();
-        let mut st = db
-            .prepare("SELECT zone_id, trusted_at, revoked_at FROM biller_zones ORDER BY zone_id")?;
+        let mut st = db.prepare(
+            "SELECT zone_id, trusted_at, revoked_at, token_logins FROM biller_zones
+             ORDER BY zone_id",
+        )?;
         let rows = st.query_map([], |r| {
             Ok(ZoneRow {
                 zone_id: r.get(0)?,
                 trusted_at: r.get(1)?,
                 revoked_at: r.get(2)?,
+                token_logins: r.get(3)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+
+    /// The keys of the zones whose token logins the biller may honour: every zone ever trusted,
+    /// as [`ZonePasswords::zone_for`] gives it while the zone has token-login trust. The biller
+    /// takes this list when it starts, so a zone first trusted after that has its token logins
+    /// honoured only once the biller restarts; clearing the trust needs no restart.
+    pub fn token_login_keys(&self) -> Result<BTreeSet<String>> {
+        Ok(self
+            .list()?
+            .into_iter()
+            .map(|z| token_key(&z.zone_id))
+            .collect())
+    }
 }
 
 impl ZonePasswords for SiteZones {
+    /// The zone's id, or, while it has token-login trust, its token-login key.
     fn zone_for(&self, password: &str) -> Option<String> {
         self.db()
             .query_row(
-                "SELECT zone_id FROM biller_zones WHERE password_hash = ?1 AND revoked_at IS NULL",
+                "SELECT zone_id, token_logins FROM biller_zones
+                 WHERE password_hash = ?1 AND revoked_at IS NULL",
                 params![&hash(password)[..]],
-                |r| r.get(0),
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
             )
             .optional()
+            .map(|z| z.map(|(id, token)| if token { token_key(&id) } else { id }))
             .unwrap_or_else(|e| {
                 tracing::warn!(target: "biller", "zone lookup failed: {e}");
                 None

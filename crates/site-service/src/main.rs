@@ -1,6 +1,6 @@
 //! `site-service`: runs the API. Settings come from the environment (`deploy/RUNBOOK.md`).
 //!
-//! `site-service biller-zone trust|revoke|list [<zone-id>]` manages the central biller's zone
+//! `site-service biller-zone trust|revoke|token-logins|list [<zone-id>] [on|off]` manages the central biller's zone
 //! passwords in `SITE_DATABASE` and exits. `site-service names <name>...` says which pilot names a
 //! confirmed account holds (`taken <name>` or `free <name>` per line) and exits.
 
@@ -31,7 +31,7 @@ async fn main() {
         Some("names") => names(&args[1..]),
         Some(other) => Err(format!(
             "unknown command {other:?}; run with no arguments to serve, \
-             `biller-zone trust|revoke|list [<zone-id>]` or `names <name>...`"
+             `biller-zone trust|revoke|token-logins|list [<zone-id>] [on|off]` or `names <name>...`"
         )),
     };
     if let Err(e) = done {
@@ -216,7 +216,8 @@ async fn serve() -> Result<(), String> {
 }
 
 /// `biller-zone trust <id>` prints a new password for the zone (its old one stops working);
-/// `revoke <id>` shuts the zone out; `list` shows every zone.
+/// `revoke <id>` shuts the zone out; `token-logins <id> on|off` sets whether the biller honours
+/// the zone's token logins; `list` shows every zone.
 fn biller_zone(args: &[String]) -> Result<(), String> {
     let path = match std::env::var("SITE_DATABASE").as_deref() {
         Ok("") | Ok(":memory:") | Err(_) => {
@@ -231,7 +232,8 @@ fn biller_zone(args: &[String]) -> Result<(), String> {
     );
     let zones = site_biller::SiteZones::open(&path, Arc::new(SystemClock))
         .map_err(|e| format!("opening the database: {e}"))?;
-    let usage = "usage: site-service biller-zone trust|revoke|list [<zone-id>]";
+    let usage = "usage: site-service biller-zone trust <zone-id> | revoke <zone-id> | \
+                 token-logins <zone-id> on|off | list";
     match (args.first().map(String::as_str), args.get(1)) {
         (Some("trust"), Some(id)) if args.len() == 2 => {
             let pw = zones.trust(id).map_err(|e| e.to_string())?;
@@ -249,11 +251,38 @@ fn biller_zone(args: &[String]) -> Result<(), String> {
                 Err(format!("no trusted zone {id}"))
             }
         }
+        (Some("token-logins"), Some(id)) if args.len() == 3 => {
+            let on = match args[2].as_str() {
+                "on" => true,
+                "off" => false,
+                _ => return Err(usage.into()),
+            };
+            if !zones.set_token_logins(id, on).map_err(|e| e.to_string())? {
+                return Err(format!("no trusted zone {id}"));
+            }
+            if on {
+                println!(
+                    "The biller honours token logins from zone {id} from its next connect. The zone \
+                     can then log in as any of its chat-token holders. If the zone was first trusted \
+                     after the site service started, restart the service first."
+                );
+            } else {
+                println!(
+                    "The biller refuses token logins from zone {id} from its next connect. To cut \
+                     the zone off at once, restart the site service now."
+                );
+            }
+            Ok(())
+        }
         (Some("list"), None) => {
             for z in zones.list().map_err(|e| e.to_string())? {
-                match z.revoked_at {
-                    None => println!("{}\ttrusted since {}", z.zone_id, z.trusted_at),
-                    Some(t) => println!("{}\trevoked at {t}", z.zone_id),
+                match (z.revoked_at, z.token_logins) {
+                    (None, false) => println!("{}\ttrusted since {}", z.zone_id, z.trusted_at),
+                    (None, true) => println!(
+                        "{}\ttrusted since {}, with token logins",
+                        z.zone_id, z.trusted_at
+                    ),
+                    (Some(t), _) => println!("{}\trevoked at {t}", z.zone_id),
                 }
             }
             Ok(())

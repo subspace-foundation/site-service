@@ -107,6 +107,43 @@ Every trusted zone gets its own biller password, so revoking one zone touches no
 - oss-biller's `BillerConfig::zones` is the lookup the engine calls with the password a
   connecting zone sends (oss-server#87).
 
+### Token-login trust
+
+A zone whose webstatus bridge has verified a site account's chat token for a name may log that
+name in through the biller with no password, as a **trusted login** (zone-link "Token logins
+through a biller", oss-server#473): an empty password and the marker `54 5a` in the login's
+`timezone_high`. oss-biller honours the marker only from a zone its `BillerConfig::trusted_zones`
+names, by the key `zone_for` gave that zone's password, and a trusted login stands in for the
+password check alone. The site's side:
+
+- `biller_zones.token_logins` (schema 18), off for every zone, set and cleared with
+  `site-service biller-zone token-logins <zone-id> on|off`. A new password keeps it; revoking the
+  zone clears it.
+- `zone_for` gives a zone with the flag a key of its own, its id and a tab (no zone id has a
+  control character, so no other zone's id is that key), and `trusted_zones` holds that key for
+  every zone in the table when the biller starts. So setting or clearing the flag takes effect at
+  the zone's next connect; a zone first trusted after the biller started has its token logins
+  refused until the service restarts.
+- **A connected zone keeps the trust it connected with.** oss-biller looks a zone's key up only
+  at its connect, and gives the site no way to drop one zone's connection, so `off`, `revoke`
+  and a new password reach a zone only when it next connects. A zone that stays connected keeps
+  its token logins until then. To cut a zone off at once, turn its trust off (or revoke it) and
+  restart the service. A handle to drop one zone is oss-server#596.
+- A trusted login still meets everything but the password: a name no account holds is refused
+  (a marked login never makes an account), and an account whose email is not confirmed is
+  `banned` to the biller, which refuses it before any password check. It uses up no game pass
+  and changes no password hash, since `check_password` is not called. A `guest` it logs in is
+  marked online by the login's score lookup, as `check_password` marks one on the other path.
+- oss-biller makes a token login's session read-only: it refuses `?password`, the squad
+  commands that change anything and `?chat=` (`?find`, `?squad`, `?squadlist` and a bare
+  `?chat` still answer), and keeps none of its banner or demographics.
+- From a zone without the flag the marker is only an empty password, refused as a wrong one;
+  oss-biller logs it.
+
+**Security.** A zone with token-login trust can log in as any of its chat-token holders, with no
+password, so the trust is given zone by zone and is off by default. oss-biller also refuses the
+trust to a zone that connected with an empty password, or whose key another connected zone shares.
+
 ## Threads and storage
 
 The biller thread opens its own SQLite connection to the same database (WAL mode lets the two

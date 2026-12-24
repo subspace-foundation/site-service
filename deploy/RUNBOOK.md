@@ -175,6 +175,22 @@ old one stops working at the zone's next connect. `biller-zone revoke zone-a` sh
 and `biller-zone list` shows every zone. In this protocol a zone sees each player's password on its
 way to the biller, so trust only zones whose operators you trust with them.
 
+A zone that lets site accounts log in with a chat token through its webstatus bridge (its
+`[Billing] TrustedLogins = 1`) also needs **token-login trust** here, which is off for every zone
+until you set it:
+
+```bash
+SITE_DATABASE=/srv/site-service/data/site.db /srv/site-service/site-service biller-zone token-logins zone-a on
+```
+
+`off` takes it away; both take effect at the zone's next connect to the biller. A new password
+keeps it, and `revoke` clears it. A zone that stays connected keeps the trust it connected with,
+so to cut a zone off at once, turn its token logins off (or revoke it) and then restart the
+service. The biller reads which zones may have it when the service
+starts, so for a zone first trusted after the last start, restart the service before its token
+logins work. A zone with token-login trust can log in as any player who has a chat token, with no
+password, so give it only to a zone whose operators you trust with every account that plays there.
+
 A zone on the biller gives staff rights by name (its `staff.conf`), so whoever holds a name on the
 site holds those rights there. Before moving a zone onto the biller, make sure each of its staff
 names is held by the right confirmed account. `names` says which are taken, never by whom:
