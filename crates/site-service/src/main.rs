@@ -245,7 +245,10 @@ fn biller_zone(args: &[String]) -> Result<(), String> {
         }
         (Some("revoke"), Some(id)) if args.len() == 2 => {
             if zones.revoke(id).map_err(|e| e.to_string())? {
-                println!("Zone {id} is shut out from its next connect.");
+                println!(
+                    "Zone {id} is shut out: a running biller drops it within a few seconds, and it \
+                     isn't let back in."
+                );
                 Ok(())
             } else {
                 Err(format!("no trusted zone {id}"))
@@ -262,14 +265,16 @@ fn biller_zone(args: &[String]) -> Result<(), String> {
             }
             if on {
                 println!(
-                    "The biller honours token logins from zone {id} from its next connect. The zone \
-                     can then log in as any of its chat-token holders. If the zone was first trusted \
-                     after the site service started, restart the service first."
+                    "The biller honours token logins from zone {id} once it reconnects: a running \
+                     biller drops it within a few seconds, and the zone reconnects after its \
+                     Billing:RetryInterval (180 s by default). The zone can then log in as any of \
+                     its chat-token holders. If the zone was first trusted after the site service \
+                     started, restart the service first."
                 );
             } else {
                 println!(
-                    "The biller refuses token logins from zone {id} from its next connect. To cut \
-                     the zone off at once, restart the site service now."
+                    "The biller refuses token logins from zone {id} within a few seconds: a running \
+                     biller drops the zone, which reconnects without the trust."
                 );
             }
             Ok(())

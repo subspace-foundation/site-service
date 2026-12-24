@@ -124,11 +124,20 @@ password check alone. The site's side:
   every zone in the table when the biller starts. So setting or clearing the flag takes effect at
   the zone's next connect; a zone first trusted after the biller started has its token logins
   refused until the service restarts.
-- **A connected zone keeps the trust it connected with.** oss-biller looks a zone's key up only
-  at its connect, and gives the site no way to drop one zone's connection, so `off`, `revoke`
-  and a new password reach a zone only when it next connects. A zone that stays connected keeps
-  its token logins until then. To cut a zone off at once, turn its trust off (or revoke it) and
-  restart the service. A handle to drop one zone is oss-server#596.
+- **A changed zone is dropped, and checked again as it reconnects.** oss-biller looks a zone's
+  key up only at its connect, and the CLI that changes the table is a separate process. So the
+  service reads the zone table every two seconds (`site_biller::WATCH_INTERVAL`) and, for each
+  zone whose password hash, revocation or token-login flag changed, calls oss-biller's
+  `BillerHandle::drop_zone` (oss-server#596) with both keys the zone may have connected under (its
+  id and its token-login key). The table is already changed, so the zone's reconnect gets the key
+  `zone_for` now gives: none after `revoke` or for the old password, its id after `off`. A drop
+  the biller doesn't answer within its second is logged and tried again at the next read. A
+  zone first seen at a read counts as changed (it may have been trusted, connected and revoked
+  since the last one), so a fresh trust costs one needless drop. So `off`, `revoke` and a new
+  password cut a connected zone off within a few seconds, with no restart; `on` reaches the zone
+  when it reconnects, after its `Billing:RetryInterval` (180 s by default). A change undone between two reads (two seconds) is not seen: token logins set `on`, the zone
+  reconnecting by itself, and `off` again before the next read leaves it connected with the trust
+  until its next connect.
 - A trusted login still meets everything but the password: a name no account holds is refused
   (a marked login never makes an account), and an account whose email is not confirmed is
   `banned` to the biller, which refuses it before any password check. It uses up no game pass
