@@ -776,8 +776,17 @@ routes return 404. The job routes require a session (401) and both POSTs require
 Origin (403). Another account's job looks like a missing job (404).
 
 - `GET /api/shiplab/status` is public. It returns only the boolean flags
-  `{render, prompt, tripo}` from the worker's `/health`.
-- `POST /api/me/shiplab/jobs` takes a JSON job up to 20 MiB including encoded data (413).
+  `{render, prompt, tripo}`, read from the worker's `/health`
+  (`{ok, kinds, providers: {pixellab, tripo, blender}}`):
+  - `render`: the worker makes `render` jobs and `providers.blender` is true;
+  - `prompt`: it makes `ship` jobs and `providers.pixellab` is true;
+  - `tripo`: it makes `tripo` jobs and both `providers.tripo` and `providers.blender` are true.
+
+  Any other `/health` reply returns 502.
+- `POST /api/me/shiplab/jobs` takes a JSON job, with the worker's limits on the job as sent to it
+  (the account id included): a `render` job at most 28,027,564 bytes, which is a model of up to
+  20 MiB (20,971,520 bytes) as base64 and 64 KiB for its options; any other job at most 3 MiB (3,145,728 bytes).
+  Larger returns 413 and uses up no job.
   `kind: "render"` allows six jobs per hour per account. `front`, `turn` and `graphic`
   share 120 per hour per account. Free graphic modes are `random`, `procedural` and
   `picture`. Other kinds and modes return 404. Empty buckets return 429 with
@@ -790,7 +799,8 @@ Origin (403). Another account's job looks like a missing job (404).
   Keeping the same job again returns 409 with `{"error":"already_kept"}` without
   contacting the worker. The usual Armory file checks and limits apply.
 
-The site posts to the worker's `/jobs` with the numeric `account_id` set from the session.
+The site posts to the worker's `/jobs?kind=<kind>` with the numeric `account_id` set from the
+session; the worker reads a body over 3 MiB only when the address names its kind.
 The worker must bind each id to that owner and return `account_id` and `kind` on
 `GET /jobs/{id}`. Finished jobs include an Armory `credit` object and, for graphics,
 `sheet`. `GET /jobs/{id}/file` supplies the raw result. The worker must accept HTTP/1.0

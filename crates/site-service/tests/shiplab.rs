@@ -17,6 +17,11 @@ use tower::ServiceExt;
 const ORIGIN: &str = "https://example.org";
 const JOBS: &str = "/api/me/shiplab/jobs";
 const STATUS: &str = "/api/shiplab/status";
+/// The worker's limit on a `render` job as sent (its README, `POST /jobs`): a model of up to 20 MiB
+/// as base64, and 64 KiB for its options.
+const RENDER_JOB_MAX: usize = (20 * 1024 * 1024usize).div_ceil(3) * 4 + 64 * 1024;
+/// A model of exactly 20 MiB, as base64.
+const MODEL_20_MIB: usize = (20 * 1024 * 1024usize).div_ceil(3) * 4;
 
 fn state() -> AppState {
     let clock = Arc::new(ManualClock::at(1_800_000_000));
@@ -93,14 +98,19 @@ async fn free_jobs_and_private_results() {
             let value = match path.as_str() {
                 "/jobs/down" => return (StatusCode::SERVICE_UNAVAILABLE, vec![]),
                 "/jobs/pending" => json!({"account_id":owner,"kind":"render"}),
-                "/health" => json!({"render":true,"prompt":false,"tripo":false,"internal":42}),
-                "/jobs" => {
+                "/health" => json!({
+                    "ok": true,
+                    "kinds": ["render", "front", "turn", "graphic"],
+                    "providers": {"pixellab": false, "tripo": true, "blender": true},
+                }),
+                p if p.starts_with("/jobs?kind=") => {
                     let job = body.expect("job");
                     assert_eq!(job["account_id"], owner);
                     assert!(matches!(
                         job["kind"].as_str(),
                         Some("render" | "front" | "turn" | "graphic")
                     ));
+                    assert_eq!(Some(&p["/jobs?kind=".len()..]), job["kind"].as_str());
                     json!({"id":"one"})
                 }
                 "/jobs/one" => {
@@ -143,22 +153,45 @@ async fn free_jobs_and_private_results() {
         404,
     )
     .await;
+    // The worker's limits, on the job as it is sent: a render job's model may be 20 MiB as
+    // base64, any other job at most 3 MiB. Refused jobs use up none of the hour's jobs.
+    let render_of = |n: usize| json!({"kind":"render","model":"A".repeat(n)});
+    let front_of = |n: usize| json!({"kind":"front","picture":"A".repeat(n)});
+    let frame = render_of(0).to_string().len();
+    call(&app, JOBS, &nova, Some(render_of(RENDER_JOB_MAX)), 413).await;
+    // Within the limit as the player sent it, over it once the site adds the account id.
+    let at_limit = call(
+        &app,
+        JOBS,
+        &nova,
+        Some(render_of(RENDER_JOB_MAX - frame)),
+        413,
+    )
+    .await;
+    assert_eq!(at_limit["error"]["code"], "too_large");
+    call(&app, JOBS, &nova, Some(front_of(3 * 1024 * 1024)), 413).await;
+    // Just under 3 MiB as sent, account id included.
+    let front_frame = front_of(0).to_string().len() + r#","account_id":"#.len() + 20;
     call(
         &app,
         JOBS,
         &nova,
-        Some(json!({"kind":"render","data":"a".repeat(20*1024*1024)})),
-        413,
+        Some(front_of(3 * 1024 * 1024 - front_frame)),
+        200,
     )
     .await;
-    for _ in 0..6 {
+    assert_eq!(
+        call(&app, JOBS, &nova, Some(render_of(MODEL_20_MIB)), 200).await["id"],
+        "one"
+    );
+    for _ in 0..5 {
         assert_eq!(
             call(&app, JOBS, &nova, render.clone(), 200).await["id"],
             "one"
         );
     }
     call(&app, JOBS, &nova, render, 429).await;
-    for i in 0..120 {
+    for i in 0..119 {
         let job = match i % 3 {
             0 => json!({"kind":"front"}),
             1 => json!({"kind":"turn"}),
@@ -254,12 +287,12 @@ async fn worker_replies_that_do_not_decode_and_jobs_it_refuses() {
                     0 => (StatusCode::OK, b"not json".to_vec()),
                     _ => (
                         StatusCode::OK,
-                        json!({"render":"yes","prompt":false,"tripo":false})
+                        json!({"ok":true,"kinds":["render"],"providers":{"pixellab":false,"tripo":false,"blender":"yes"}})
                             .to_string()
                             .into_bytes(),
                     ),
                 },
-                "/jobs" => {
+                "/jobs?kind=render" => {
                     let job = body.expect("job");
                     assert_eq!(job["account_id"], owner);
                     match j.fetch_add(1, Ordering::Relaxed) {
@@ -273,7 +306,7 @@ async fn worker_replies_that_do_not_decode_and_jobs_it_refuses() {
         }
     };
     let app = router(st.with_shiplab_worker(worker));
-    // A health reply that does not decode, then one whose render is not a boolean.
+    // A health reply that does not decode, then one whose blender is not a boolean.
     for _ in 0..2 {
         assert_eq!(
             call(&app, STATUS, "", None, 502).await["error"]["code"],
@@ -295,6 +328,66 @@ async fn worker_replies_that_do_not_decode_and_jobs_it_refuses() {
         call(&app, &format!("{JOBS}/one"), &nova, None, 502).await["error"]["code"],
         "worker_error"
     );
+}
+
+/// The site's status from the worker's `/health`, as the worker's README gives it.
+#[tokio::test]
+async fn status_reads_the_workers_health() {
+    let replies = [
+        // Everything set up.
+        (
+            json!({"ok":true,"kinds":["render","ship","tripo"],"providers":{"pixellab":true,"tripo":true,"blender":true}}),
+            Some(json!({"render":true,"prompt":true,"tripo":true})),
+        ),
+        // No Blender: no renders, and no Tripo models, which Blender renders.
+        (
+            json!({"ok":true,"kinds":["render","ship","tripo"],"providers":{"pixellab":true,"tripo":true,"blender":false}}),
+            Some(json!({"render":false,"prompt":true,"tripo":false})),
+        ),
+        // Providers set up for kinds this worker doesn't make.
+        (
+            json!({"ok":true,"kinds":["front","graphic"],"providers":{"pixellab":true,"tripo":true,"blender":true}}),
+            Some(json!({"render":false,"prompt":false,"tripo":false})),
+        ),
+        // Kinds it makes, with their providers not set up.
+        (
+            json!({"ok":true,"kinds":["render","ship","tripo"],"providers":{"pixellab":false,"tripo":false,"blender":true}}),
+            Some(json!({"render":true,"prompt":false,"tripo":false})),
+        ),
+        // Shapes the worker doesn't answer: the site's old flags, a missing provider, no kinds, not ok.
+        (json!({"render":true,"prompt":false,"tripo":false}), None),
+        (
+            json!({"ok":true,"kinds":["render"],"providers":{"pixellab":false,"blender":true}}),
+            None,
+        ),
+        (
+            json!({"ok":true,"providers":{"pixellab":false,"tripo":false,"blender":true}}),
+            None,
+        ),
+        (
+            json!({"ok":false,"kinds":["render"],"providers":{"pixellab":false,"tripo":false,"blender":true}}),
+            None,
+        ),
+    ];
+    let next = Arc::new(AtomicUsize::new(0));
+    let health: Vec<Value> = replies.iter().map(|(h, _)| h.clone()).collect();
+    let n = next.clone();
+    let worker = move |path: String, _body: Option<Value>| {
+        assert_eq!(path, "/health");
+        let reply = health[n.fetch_add(1, Ordering::Relaxed)].to_string();
+        async move { (StatusCode::OK, reply.into_bytes()) }
+    };
+    let app = router(state().with_shiplab_worker(worker));
+    for (health, expected) in replies {
+        match expected {
+            Some(flags) => assert_eq!(call(&app, STATUS, "", None, 200).await, flags, "{health}"),
+            None => assert_eq!(
+                call(&app, STATUS, "", None, 502).await["error"]["code"],
+                "worker_error",
+                "{health}"
+            ),
+        }
+    }
 }
 
 fn png(w: u32, h: u32) -> Vec<u8> {
