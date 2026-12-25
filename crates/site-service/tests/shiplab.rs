@@ -170,8 +170,19 @@ async fn free_jobs_and_private_results() {
     .await;
     assert_eq!(at_limit["error"]["code"], "too_large");
     call(&app, JOBS, &nova, Some(front_of(3 * 1024 * 1024)), 413).await;
-    // Just under 3 MiB as sent, account id included.
-    let front_frame = front_of(0).to_string().len() + r#","account_id":"#.len() + 20;
+    // Exactly at each kind's limit as sent, the account id the site adds included, is accepted
+    // (the worker refuses only a job over it); one byte more is refused.
+    let id_member = r#","account_id":"#.len() + owner.to_string().len();
+    let front_frame = front_of(0).to_string().len() + id_member;
+    let over = call(
+        &app,
+        JOBS,
+        &nova,
+        Some(front_of(3 * 1024 * 1024 - front_frame + 1)),
+        413,
+    )
+    .await;
+    assert_eq!(over["error"]["message"], "A job is at most 3 MiB.");
     call(
         &app,
         JOBS,
@@ -180,11 +191,33 @@ async fn free_jobs_and_private_results() {
         200,
     )
     .await;
+    let render_frame = frame + id_member;
+    let over = call(
+        &app,
+        JOBS,
+        &nova,
+        Some(render_of(RENDER_JOB_MAX - render_frame + 1)),
+        413,
+    )
+    .await;
+    assert_eq!(
+        over["error"]["message"],
+        "A render job is at most 26.7 MiB as sent: a model of up to 20 MiB, as base64, and its options."
+    );
+    call(
+        &app,
+        JOBS,
+        &nova,
+        Some(render_of(RENDER_JOB_MAX - render_frame)),
+        200,
+    )
+    .await;
     assert_eq!(
         call(&app, JOBS, &nova, Some(render_of(MODEL_20_MIB)), 200).await["id"],
         "one"
     );
-    for _ in 0..5 {
+    // two of the hour's six render jobs are used
+    for _ in 0..4 {
         assert_eq!(
             call(&app, JOBS, &nova, render.clone(), 200).await["id"],
             "one"
