@@ -191,8 +191,8 @@ pub(crate) async fn create(
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let account = session_account(&st, &headers).await?;
     origin(&headers)?;
-    const RENDER_TOO_LARGE: &str = "A render job is at most 28 MB as sent: a model of up to 20 MiB, as base64, and its options.";
-    const TOO_LARGE: &str = "A job is at most 3 MiB, or a render job 28 MB.";
+    const RENDER_TOO_LARGE: &str = "A render job is at most 26.7 MiB as sent: a model of up to 20 MiB, as base64, and its options.";
+    const TOO_LARGE: &str = "A job is at most 3 MiB, or a render job 26.7 MiB.";
     let bytes = to_bytes(body, RENDER_JOB_MAX)
         .await
         .map_err(|_| too_large(TOO_LARGE))?;
