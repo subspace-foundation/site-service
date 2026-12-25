@@ -225,8 +225,8 @@ pub const ARENA_EVENT_KINDS: &[&str] = &[
 ];
 
 /// The kinds of `changed` event the site knows and keeps a summary of: zone-link 0.4.0's owner
-/// writes, 0.5.0's owner features, 0.6.0's bots, 0.10.0's co-moderators, 0.27.0's owner scripts
-/// and 0.32.0's timers. Since 0.6.0 `what` is open: a kind not here
+/// writes, 0.5.0's owner features, 0.6.0's bots, 0.10.0's co-moderators, 0.27.0's owner scripts,
+/// 0.32.0's timers and 0.41.0's owner zone pack looks. Since 0.6.0 `what` is open: a kind not here
 /// is kept with its `what` alone and shown generically.
 pub const CHANGE_WHATS: &[&str] = &[
     "settings",
@@ -241,6 +241,7 @@ pub const CHANGE_WHATS: &[&str] = &[
     "comods",
     "script",
     "timers",
+    "zone_pack",
 ];
 
 /// A valid `zone_info.play_url` (zone-link 0.7.0): 9–512 bytes of printable ASCII, `https://` in
@@ -759,6 +760,27 @@ pub fn change_summary(change: &Map<String, Value>) -> Value {
             if let Some(e) = change.get("enabled").and_then(Value::as_bool) {
                 out.insert("enabled".into(), e.into());
             }
+        }
+        // The owner zone pack looks (zone-link 0.41.0): which pack, and the names of the look
+        // values set or removed, never their text: 64 names of at most 48 characters, so the
+        // summary always fits in [`CHANGE_MAX`] with its `pack_id`.
+        "zone_pack" => {
+            out.insert("pack_id".into(), short(change.get("pack_id"), 128));
+            let mut keys: Vec<String> = change
+                .get("settings")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(|m| m.keys())
+                .filter(|k| !k.is_empty())
+                .map(|k| k.chars().take(48).collect())
+                .collect();
+            keys.sort();
+            keys.dedup();
+            keys.truncate(64);
+            out.insert(
+                "keys".into(),
+                Value::Array(keys.into_iter().map(Value::String).collect()),
+            );
         }
         // The owner timers (zone-link 0.32.0): how many the arena has now.
         "timers" => {

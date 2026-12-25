@@ -505,6 +505,43 @@ async fn the_zone_pack_ops_are_relayed_and_the_zone_s_refusal_passed_on() {
 }
 
 #[test]
+fn an_owner_zone_pack_change_keeps_its_pack_and_keys_never_their_text() {
+    // zone-link 0.41.0: {"what": "zone_pack", "pack_id", "settings": {key: text or null}}
+    assert!(proto::CHANGE_WHATS.contains(&"zone_pack"));
+    let change = json!({"what": "zone_pack", "pack_id": "example.hud",
+                        "settings": {"look.title": "Hello there", "look.accent": null},
+                        "extra": "not kept"});
+    let Value::Object(change) = change else {
+        unreachable!()
+    };
+    assert_eq!(
+        proto::change_summary(&change),
+        json!({"what": "zone_pack", "pack_id": "example.hud",
+               "keys": ["look.accent", "look.title"]})
+    );
+    // bounded: at most 64 keys, each cut to 48 characters, so it fits in CHANGE_MAX with its pack
+    let many: Map<String, Value> = (0..100)
+        .map(|i| (format!("look.{i:03}{}", "x".repeat(80)), json!("v")))
+        .collect();
+    let change: Map<String, Value> = [
+        ("what".to_owned(), json!("zone_pack")),
+        ("pack_id".to_owned(), json!("example.hud")),
+        ("settings".to_owned(), Value::Object(many)),
+    ]
+    .into_iter()
+    .collect();
+    let summary = proto::change_summary(&change);
+    assert_eq!(summary["pack_id"], "example.hud");
+    let keys = summary["keys"].clone();
+    let keys = keys.as_array().expect("keys");
+    assert_eq!(keys.len(), 64);
+    assert!(
+        keys.iter()
+            .all(|k| k.as_str().is_some_and(|k| k.chars().count() == 48))
+    );
+}
+
+#[test]
 fn the_owner_script_and_timer_changes_are_known_kinds() {
     // change_summary keeps a summary of both (zone-link 0.27.0 and 0.32.0)
     for what in ["script", "timers"] {

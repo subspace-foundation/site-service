@@ -343,7 +343,8 @@ the other arena ops; the zone decides who may write what (`OwnerWrites`, `OwnerS
 `Sources`) and checks every file it fetches.
 
 - **From the site's own pages.** The five writes need the site's `Origin`; `arena_content` is a
-  read and does not.
+  read and does not, and nor does a dry run of `set_arena_settings` (`dry_run` `true`, 0.14.0),
+  which changes nothing and is relayed as a read ([Owner zone pack looks](#owner-zone-pack-looks)).
 - **Waits.** 90 seconds for `set_arena_map`, `add_arena_file` and `set_arena_pack` (the zone gives
   a fetch 30 seconds, then checks the file and waits its turn), 60 for the other writes.
 - **Limits.** 60 writes an hour per account and zone, apart from the staff ops; the zone's
@@ -390,9 +391,11 @@ other arena ops; the zone decides who may, and which settings an owner may set (
 - **Stages.** With `Accept: text/event-stream`, `install_arena_feature` answers with its stages as
   server-sent events, as `install_feature` does. The site waits 180 seconds for it, 60 for the
   other two.
-- **From the site's own pages.** All three need the site's `Origin`.
+- **From the site's own pages.** All three need the site's `Origin`, except a dry run of
+  `set_arena_feature_settings` (`dry_run` `true`, 0.30.0), which changes nothing and is relayed
+  as a read ([Owner zone pack looks](#owner-zone-pack-looks)).
 - **Limits.** All three count with the owner writes, 60 an hour per account and zone, as the zone
-  counts them towards its `WritesPerMinute`.
+  counts them towards its `WritesPerMinute`; a dry run does not.
 - **Refusals.** `not_for_owners` (a bundle with no `[owner]` table), `bad_settings` (with
   `error.detail.settings`), `unmet` and the bundle checks are `422 zone_error`;
   `already_installed`, `not_installed`, `wrong_version` (another version is installed),
@@ -506,6 +509,9 @@ as its rights say) and whether its operator allows it (`OwnerWrites` `look`).
   read timeout.
 - **Refusals.** `bad_settings` (with `settings`) is `422 zone_error`; `no_such_pack` is `404`;
   `name_refused` is `409`, as for the other owner ops.
+- **The log.** A `changed` event with `what` `zone_pack` is kept as its summary only: `pack_id`
+  and `keys`, the look values' names that the change set or removed (at most 64, each cut to 48 characters, in byte order),
+  never their text.
 
 ## Staff rights
 
