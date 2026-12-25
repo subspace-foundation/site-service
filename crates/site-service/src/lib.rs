@@ -39,6 +39,10 @@ use site_accounts::{Account, Accounts, Clock, Error, GamePass, Session, rules};
 
 /// Largest request body accepted, in bytes. Every request is a few short fields.
 pub const BODY_LIMIT: usize = 16 * 1024;
+/// Largest body of a relayed zone op, in bytes: an owner script's source is up to 64 KiB of
+/// UTF-8 (zone-link 0.27.0), which JSON may double with escapes, and a full timer list
+/// (0.32.0) passes 16 KiB too.
+pub const OPS_BODY_LIMIT: usize = 192 * 1024;
 
 /// What the handlers share.
 #[derive(Clone)]
@@ -200,7 +204,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/link-codes", post(link::new_code))
         .route("/api/me/zones", get(link::zones))
         .route("/api/me/zones/{zone_id}", delete(link::revoke))
-        .route("/api/me/zones/{zone_id}/ops", post(link::op))
+        .route(
+            "/api/me/zones/{zone_id}/ops",
+            post(link::op).layer(DefaultBodyLimit::max(OPS_BODY_LIMIT)),
+        )
         .route("/api/me/zones/{zone_id}/rights", get(link::rights))
         .route(
             "/api/me/zones/{zone_id}/catalogue",

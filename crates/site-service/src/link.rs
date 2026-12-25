@@ -114,6 +114,13 @@ impl From<LinkError> for ApiError {
                     // or no restart to cancel.
                     "bad_time" => StatusCode::UNPROCESSABLE_ENTITY,
                     "no_restart" => StatusCode::CONFLICT,
+                    // The owner script ops' refusals (zone-link 0.27.0): a source that does not
+                    // compile, or a script the arena does not have.
+                    "compile_failed" => StatusCode::UNPROCESSABLE_ENTITY,
+                    "no_such_script" => StatusCode::NOT_FOUND,
+                    // The owner timer ops' refusal (zone-link 0.32.0): a timer that breaks the
+                    // rules.
+                    "bad_timer" => StatusCode::UNPROCESSABLE_ENTITY,
                     _ => StatusCode::BAD_GATEWAY,
                 };
                 // The zone's own words, kept short; `zone_error` marks where they came from.
@@ -149,6 +156,11 @@ const DETAIL_MEMBERS: &[&str] = &[
     // `bad_value` says which setting.
     "section",
     "key",
+    // `compile_failed` gives the compiler's first error, `[{"line", "message"}]` (zone-link
+    // 0.27.0).
+    "errors",
+    // `bad_timer` says which member of the timer at `index` (zone-link 0.32.0).
+    "field",
 ];
 /// The most of a zone's error detail the site passes on, serialized.
 pub(crate) const DETAIL_MAX: usize = 4096;

@@ -737,6 +737,36 @@ pub fn change_summary(change: &Map<String, Value>) -> Value {
             let at = change.get("at").and_then(Value::as_u64);
             out.insert("at".into(), at.map_or(Value::Null, Value::from));
         }
+        // The owner script ops (zone-link 0.27.0): which script, its source's hash and whether
+        // it is enabled, never the source. A wipe (`script_data`) keeps only `what`, as any
+        // other kind does.
+        "script" => {
+            let name = change
+                .get("script")
+                .and_then(Value::as_str)
+                .filter(|n| is_script_name(n));
+            if let Some(n) = name {
+                out.insert("script".into(), n.into());
+            }
+            let sha = change
+                .get("sha256")
+                .and_then(Value::as_str)
+                .filter(|h| is_hex64(h));
+            out.insert("sha256".into(), sha.map_or(Value::Null, Value::from));
+            if let Some(e) = change.get("enabled").and_then(Value::as_bool) {
+                out.insert("enabled".into(), e.into());
+            }
+        }
+        // The owner timers (zone-link 0.32.0): how many the arena has now.
+        "timers" => {
+            if let Some(n) = change
+                .get("timers")
+                .and_then(Value::as_u64)
+                .filter(|n| *n <= 16)
+            {
+                out.insert("timers".into(), n.into());
+            }
+        }
         "messages" => {
             if let Some(g) = change.get("greeting").and_then(Value::as_bool) {
                 out.insert("greeting".into(), g.into());
@@ -837,6 +867,15 @@ pub fn is_name(s: &str) -> bool {
 /// The longest player name a frame may carry, in characters. Zones keep names longer than a site
 /// account's pilot names (up to 23 on oss-server), so this is the spec's bound, not the site's.
 pub const NAME_MAX: usize = 24;
+
+/// A script name (zone-link 0.27.0): `game`, or 1–32 of `a`–`z`, `0`–`9`, `_` and `-` starting
+/// with a letter, as results write it, in lower case.
+fn is_script_name(s: &str) -> bool {
+    (1..=32).contains(&s.len())
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+}
 
 fn is_hex64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
