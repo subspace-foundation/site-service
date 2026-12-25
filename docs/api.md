@@ -66,7 +66,7 @@ Times are Unix seconds.
 | `GET /api/me/zones` | | `200 {zones: [{zone_id, owner, online, software, ops, scopes, linked_at, seen_at, bindings: [{binding, name, bound_at}]}]}`: zones the account linked or has a player bound in |
 | `DELETE /api/me/zones/{zone_id}` | | `204`; the owner revokes the zone (it hears `revoked` and is refused after) |
 | `DELETE /api/me/bindings/{binding}` | | `204`; the site stops using this binding |
-| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, `my_rights` (0.28.0), or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, the zone-pack ops `list_zone_packs` and `configure_zone_pack` (0.23.0), or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`, `adopt_arena` (0.20.1), `create_arena`, `set_arena_limit`, `list_arena_limits` (0.21.0), or the owner writes `set_arena_settings`, `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content`, or the bot ops `list_bots` and `set_bots`, or the co-moderator ops `add_arena_comod` and `remove_arena_comod`, or the owner feature ops `install_arena_feature`, `set_arena_feature_settings` and `remove_arena_feature`, or the control ops `arena_controls`, `set_arena_privacy`, `restart_arena`, `cancel_restart` and `set_arena_messages`, or the owner script ops `list_arena_scripts`, `get_arena_script`, `set_arena_script`, `remove_arena_script`, `set_arena_script_enabled`, `arena_script_log` and `wipe_arena_script_data` (0.27.0), or the owner timer ops `get_arena_timers` and `set_arena_timers` (0.32.0) (spec `zone-link` 0.21.0; see [Feature operations](#feature-operations), [Arenas](#arenas), [Owner writes](#owner-writes), [Owner features](#owner-features), [Bots](#bots), [Co-moderators](#co-moderators), [Arena controls](#arena-controls) and [Owner scripts and timers](#owner-scripts-and-timers)). The session is checked before the body is read; the body may then be up to 192 KiB, for a script's source, and must arrive within 30 seconds (`408 request_timeout`). Other JSON requests keep 16 KiB; the upload routes, which take a file as the body, have their own limits (an owner upload 2 MiB for a map and 5 MiB for a file or pack, an Armory file up to 5 MiB by kind) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`, `section`, `key`, `index`, `errors`, `field`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
+| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, `my_rights` (0.28.0), or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, the zone-pack ops `list_zone_packs` and `configure_zone_pack` (0.23.0), or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`, `adopt_arena` (0.20.1), `create_arena`, `set_arena_limit`, `list_arena_limits` (0.21.0), or the owner writes `set_arena_settings`, `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content`, or the bot ops `list_bots` and `set_bots`, or the co-moderator ops `add_arena_comod` and `remove_arena_comod`, or the owner feature ops `install_arena_feature`, `set_arena_feature_settings` and `remove_arena_feature`, or the control ops `arena_controls`, `set_arena_privacy`, `restart_arena`, `cancel_restart` and `set_arena_messages`, or the owner script ops `list_arena_scripts`, `get_arena_script`, `set_arena_script`, `remove_arena_script`, `set_arena_script_enabled`, `arena_script_log` and `wipe_arena_script_data` (0.27.0), or the owner timer ops `get_arena_timers` and `set_arena_timers` (0.32.0), or the owner look ops `arena_zone_packs` and `set_arena_zone_pack` (0.41.0) (spec `zone-link` 0.21.0; see [Feature operations](#feature-operations), [Arenas](#arenas), [Owner writes](#owner-writes), [Owner features](#owner-features), [Bots](#bots), [Co-moderators](#co-moderators), [Arena controls](#arena-controls), [Owner scripts and timers](#owner-scripts-and-timers) and [Owner zone pack looks](#owner-zone-pack-looks)). The session is checked before the body is read; the body may then be up to 192 KiB, for a script's source, and must arrive within 30 seconds (`408 request_timeout`). Other JSON requests keep 16 KiB; the upload routes, which take a file as the body, have their own limits (an owner upload 2 MiB for a map and 5 MiB for a file or pack, an Armory file up to 5 MiB by kind) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`, `section`, `key`, `index`, `errors`, `field`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
 | `GET /api/me/zones/{zone_id}/rights[?binding=]` | | `200 {ok: {zone, arenas}}`: what the account's player there (that binding, or its first) may do, asked of the zone now; `200 {ok: null}` when the zone does not offer `my_rights` (see [Staff rights](#staff-rights)). The zone's refusal is `zone_error` as for `ops`; `502 zone_bad_answer` when its answer is not a `my_rights` result |
 | `GET /api/me/zones/{zone_id}/catalogue[?binding=]` | | `200 {features: [...], blocked, installed_known}`: the Foundation's feature catalogue, each entry marked for this zone (see [Feature operations](#feature-operations)) |
 | `GET /api/arenas[?zone=&q=&name=&after=&limit=]` | | Public; a session is optional (a signed-in viewer also gets its own hidden and invite-only arenas). `200 {arenas: [...], next}`: the [arena directory](#the-arena-directory), active owned arenas of every linked zone that are not hidden or invite only, most recently changed first. `400 bad_request` for a bad query |
@@ -343,7 +343,8 @@ the other arena ops; the zone decides who may write what (`OwnerWrites`, `OwnerS
 `Sources`) and checks every file it fetches.
 
 - **From the site's own pages.** The five writes need the site's `Origin`; `arena_content` is a
-  read and does not.
+  read and does not, and nor does a dry run of `set_arena_settings` (`dry_run` `true`, 0.14.0),
+  which changes nothing and is relayed as a read ([Owner zone pack looks](#owner-zone-pack-looks)).
 - **Waits.** 90 seconds for `set_arena_map`, `add_arena_file` and `set_arena_pack` (the zone gives
   a fetch 30 seconds, then checks the file and waits its turn), 60 for the other writes.
 - **Limits.** 60 writes an hour per account and zone, apart from the staff ops; the zone's
@@ -390,9 +391,11 @@ other arena ops; the zone decides who may, and which settings an owner may set (
 - **Stages.** With `Accept: text/event-stream`, `install_arena_feature` answers with its stages as
   server-sent events, as `install_feature` does. The site waits 180 seconds for it, 60 for the
   other two.
-- **From the site's own pages.** All three need the site's `Origin`.
+- **From the site's own pages.** All three need the site's `Origin`, except a dry run of
+  `set_arena_feature_settings` (`dry_run` `true`, 0.30.0), which changes nothing and is relayed
+  as a read ([Owner zone pack looks](#owner-zone-pack-looks)).
 - **Limits.** All three count with the owner writes, 60 an hour per account and zone, as the zone
-  counts them towards its `WritesPerMinute`.
+  counts them towards its `WritesPerMinute`; a dry run does not.
 - **Refusals.** `not_for_owners` (a bundle with no `[owner]` table), `bad_settings` (with
   `error.detail.settings`), `unmet` and the bundle checks are `422 zone_error`;
   `already_installed`, `not_installed`, `wrong_version` (another version is installed),
@@ -486,6 +489,29 @@ whether its operator allows it (`OwnerScripts`, `OwnerWrites`), and passes on it
 - **The log.** Their `changed` events are kept as their summary only: `what` `script` with
   `script`, `sha256` (`null` once removed) and `enabled`, never the source; `script_data`, a
   wipe, alone; and `timers` with `timers`, how many the arena has, never their text.
+
+## Owner zone pack looks
+
+Since `zone-link` 0.41.0 an arena's owner may set their own arena's values for the look of one of
+the zone's packs. The site relays the **owner look ops** `arena_zone_packs` (`{name}`), the zone's
+packs that declare a look with the values set for the zone and for the arena, and
+`set_arena_zone_pack` (`{name, pack_id, settings, dry_run?}`), like the other arena ops, and
+passes on the zone's answers whole. The zone decides who may (the owner, co-moderators and staff
+as its rights say) and whether its operator allows it (`OwnerWrites` `look`).
+
+- **From the site's own pages.** `set_arena_zone_pack` changes an arena, so it needs the site's
+  `Origin`; `arena_zone_packs` does not.
+- **Limits.** `set_arena_zone_pack` counts with the owner writes, as the zone counts it towards
+  its `WritesPerMinute`; `arena_zone_packs` counts only towards the account's requests.
+- **Dry runs.** With `dry_run` `true`, `set_arena_zone_pack`, `set_arena_settings` and
+  `set_arena_feature_settings` change, count and log nothing at the zone, so the site relays
+  them as reads: they need no `Origin`, count only towards the account's requests, and wait the
+  read timeout.
+- **Refusals.** `bad_settings` (with `settings`) is `422 zone_error`; `no_such_pack` is `404`;
+  `name_refused` is `409`, as for the other owner ops.
+- **The log.** A `changed` event with `what` `zone_pack` is kept as its summary only: `pack_id`
+  and `keys`, the look values' names that the change set or removed (at most 64, each cut to 48 characters, in byte order),
+  never their text.
 
 ## Staff rights
 

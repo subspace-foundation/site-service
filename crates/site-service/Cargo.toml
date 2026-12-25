@@ -27,6 +27,8 @@ getrandom.workspace = true
 rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 
 [dev-dependencies]
+# a paused clock, for the ops route's 30-second body wait
+tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tower.workspace = true
