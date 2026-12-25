@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::Json;
+use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
@@ -24,6 +25,45 @@ use crate::{
 /// Send a ping this often; close a connection silent for [`IDLE`] (the spec's 30 and 90 s).
 const PING: Duration = Duration::from_secs(30);
 const IDLE: Duration = Duration::from_secs(90);
+
+/// Reads the ops route's JSON body: at most [`crate::OPS_BODY_LIMIT`] bytes, within
+/// [`crate::OPS_BODY_TIMEOUT`]. A body that is not JSON, not `application/json`, too long or too
+/// slow is the site's `bad_request` (`request_timeout` for too slow).
+async fn read_op_body(headers: &HeaderMap, body: Body, wait: Duration) -> ApiResult<OpBody> {
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|t| {
+            let t = t.trim();
+            t.eq_ignore_ascii_case("application/json")
+                || (t.len() > 5 && t[t.len() - 5..].eq_ignore_ascii_case("+json"))
+        });
+    if !json {
+        return Err(ApiError::bad_request_text(
+            "The request could not be read: Expected request with `Content-Type: application/json`",
+        ));
+    }
+    let bytes = tokio::time::timeout(wait, axum::body::to_bytes(body, crate::OPS_BODY_LIMIT))
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::REQUEST_TIMEOUT,
+                "request_timeout",
+                "The request's body did not arrive in time.".to_owned(),
+            )
+        })?
+        .map_err(|_| {
+            ApiError::bad_request_text("The request could not be read: length limit exceeded")
+        })?;
+    serde_json::from_slice(&bytes).map_err(|e| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            format!("The request could not be read: {e}"),
+        )
+    })
+}
 
 fn link(st: &AppState) -> ApiResult<Arc<Link>> {
     st.link().ok_or_else(|| {
@@ -463,11 +503,11 @@ pub(crate) async fn op(
     State(st): State<AppState>,
     headers: HeaderMap,
     Path(zone_id): Path<String>,
-    body: Result<Json<OpBody>, JsonRejection>,
+    body: Body,
 ) -> ApiResult<Response> {
-    let Json(mut b) = body.map_err(ApiError::bad_request)?;
     let link = link(&st)?;
     let acct = session_account(&st, &headers).await?;
+    let mut b = read_op_body(&headers, body, crate::OPS_BODY_TIMEOUT).await?;
     let fetching = FETCHING_OPS.contains(&b.op.as_str());
     let changes = site_link::changes_features(&b.op, &b.args);
     let arena_change = site_link::changes_arenas(&b.op);
@@ -963,4 +1003,42 @@ pub(crate) async fn arena_directory(
     // What a signed-in viewer gets depends on its session, so a cache keys on the cookie.
     h.insert(header::VARY, header::HeaderValue::from_static("Cookie"));
     Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt;
+
+    fn json_headers() -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::CONTENT_TYPE,
+            header::HeaderValue::from_static("application/json"),
+        );
+        h
+    }
+
+    #[tokio::test]
+    async fn a_body_that_stalls_is_given_up_on_after_the_wait() {
+        let chunk = axum::body::Bytes::from_static(b"{\"op\": \"zone_info\", ");
+        let stream = futures_util::stream::once(async move { Ok::<_, std::io::Error>(chunk) })
+            .chain(futures_util::stream::pending());
+        let wait = Duration::from_millis(100);
+        let started = Instant::now();
+        let r = read_op_body(&json_headers(), Body::from_stream(stream), wait).await;
+        let e = r.err().expect("given up on");
+        assert_eq!(e.status, StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(e.code, "request_timeout");
+        assert!(started.elapsed() >= wait);
+    }
+
+    #[tokio::test]
+    async fn a_whole_body_is_read() {
+        let body = Body::from(r#"{"op": "zone_info"}"#);
+        let Ok(b) = read_op_body(&json_headers(), body, Duration::from_secs(5)).await else {
+            panic!("read");
+        };
+        assert_eq!(b.op, "zone_info");
+    }
 }

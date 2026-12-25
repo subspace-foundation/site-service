@@ -225,7 +225,8 @@ pub const ARENA_EVENT_KINDS: &[&str] = &[
 ];
 
 /// The kinds of `changed` event the site knows and keeps a summary of: zone-link 0.4.0's owner
-/// writes, 0.5.0's owner features and 0.6.0's bots. Since 0.6.0 `what` is open: a kind not here
+/// writes, 0.5.0's owner features, 0.6.0's bots, 0.10.0's co-moderators, 0.27.0's owner scripts
+/// and 0.32.0's timers. Since 0.6.0 `what` is open: a kind not here
 /// is kept with its `what` alone and shown generically.
 pub const CHANGE_WHATS: &[&str] = &[
     "settings",
@@ -238,6 +239,8 @@ pub const CHANGE_WHATS: &[&str] = &[
     "feature_removed",
     "bots",
     "comods",
+    "script",
+    "timers",
 ];
 
 /// A valid `zone_info.play_url` (zone-link 0.7.0): 9–512 bytes of printable ASCII, `https://` in

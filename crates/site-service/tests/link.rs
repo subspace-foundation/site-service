@@ -3484,7 +3484,12 @@ async fn an_owner_script_s_full_source_is_relayed_and_a_body_past_the_ops_limit_
         Some(json!({"op": "set_arena_script", "args": args})),
     );
     let zone = answer_one(&mut ws, "set_arena_script", args.clone(), Ok(ok.clone()));
-    let ((status, answer), ()) = tokio::join!(app, zone);
+    // (a site that refused the source would leave the zone waiting: fail instead of hanging)
+    let ((status, answer), ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(app, zone)
+    })
+    .await
+    .expect("the source was relayed");
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["ok"], ok);
     // A body past the ops route's limit is refused before the zone hears of it.
@@ -3515,4 +3520,115 @@ async fn an_owner_script_s_full_source_is_relayed_and_a_body_past_the_ops_limit_
         let words = body["error"]["message"].as_str().unwrap_or_default();
         assert_eq!(words.contains("length limit"), past, "{pad}: {words}");
     }
+}
+
+/// A request to the ops route whose body sends `first` and then nothing more, never ending.
+fn stalled_op(s: &Site, zone_id: &str, session: &str, first: &str) -> Request<Body> {
+    let chunk = axum::body::Bytes::from(first.to_owned());
+    let stream = futures_util::stream::once(async move { Ok::<_, std::io::Error>(chunk) })
+        .chain(futures_util::stream::pending());
+    let mut req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/me/zones/{zone_id}/ops"))
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::COOKIE, format!("{COOKIE}={session}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from_stream(stream))
+        .expect("request");
+    req.extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+    let _ = s;
+    req
+}
+
+#[tokio::test]
+async fn the_ops_route_checks_the_session_before_it_reads_the_body() {
+    let s = site("ops-session-first", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    // A stranger's body that never ends is refused at once, without waiting for it.
+    let req = stalled_op(&s, &zone_id, "not a session", "{\"op\": \"zone_info\", ");
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        s.app.clone().oneshot(req),
+    )
+    .await
+    .expect("answered without reading the body")
+    .expect("response");
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    // So is a stranger's body past the ops limit: they are told to sign in, not that it is long.
+    let huge = json!({"op": "set_arena_script",
+                      "args": {"source": "x".repeat(site_service::OPS_BODY_LIMIT)}});
+    let (status, _) = s
+        .call_as(
+            "not a session",
+            Method::POST,
+            &format!("/api/me/zones/{zone_id}/ops"),
+            Some(huge),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // A body that is not sent as JSON is still the site's bad_request.
+    let mut req = stalled_op(&s, &zone_id, &s.session, "{}");
+    req.headers_mut()
+        .insert(header::CONTENT_TYPE, "text/plain".parse().expect("value"));
+    let res = s.app.clone().oneshot(req).await.expect("response");
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let quiet =
+        tokio::time::timeout(std::time::Duration::from_millis(200), next_frame(&mut ws)).await;
+    assert!(quiet.is_err(), "nothing was relayed");
+}
+
+#[tokio::test]
+async fn the_zone_pack_ops_are_relayed_and_a_configure_without_preview_is_a_change() {
+    let s = site("zone-pack-ops", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    let packs = json!({"packs": [{"id": "example.look", "version": "1.0.0"}]});
+    let app = s.call(Method::POST, &ops, Some(json!({"op": "list_zone_packs"})));
+    let zone = answer_one(&mut ws, "list_zone_packs", json!({}), Ok(packs.clone()));
+    let ((status, answer), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["ok"], packs);
+    // The zone's refusal without the `features` scope reaches the page.
+    let args = json!({"id": "example.look", "settings": {}});
+    let app = s.call(
+        Method::POST,
+        &ops,
+        Some(json!({"op": "configure_zone_pack", "args": args})),
+    );
+    let zone = answer_one(
+        &mut ws,
+        "configure_zone_pack",
+        args.clone(),
+        Err(json!({"code": "scope_denied", "message": "Staff only."})),
+    );
+    let ((status, answer), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["error"]["zone_code"], "scope_denied");
+    // A configure without preview changes the zone, so it comes only from the site's own pages;
+    // a preview changes nothing and may come from anywhere a read may.
+    let (status, _, body) = s
+        .post_raw(
+            &ops,
+            json!({"op": "configure_zone_pack", "args": args}),
+            &[("origin", "https://elsewhere.example")],
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("bad_origin"), "{body}");
+    let mut preview = args.clone();
+    preview["preview"] = json!(true);
+    let app = s.post_raw(
+        &ops,
+        json!({"op": "configure_zone_pack", "args": preview}),
+        &[],
+    );
+    let zone = answer_one(
+        &mut ws,
+        "configure_zone_pack",
+        preview.clone(),
+        Ok(json!({"changes": []})),
+    );
+    let ((status, _, body), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

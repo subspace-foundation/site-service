@@ -71,7 +71,9 @@ pub const READ_OPS: &[&str] = &[
     "list_files",
     rights::OP,
 ];
-/// The feature operations of zone-link 0.2.0 (scope `features`) that the site relays.
+/// The feature operations of zone-link 0.2.0 (scope `features`) that the site relays, and since
+/// 0.23.0 the zone-pack ops `list_zone_packs` and `configure_zone_pack`, which the zone allows
+/// only to staff.
 pub const FEATURE_OPS: &[&str] = &[
     "list_features",
     "check_feature",
@@ -80,6 +82,8 @@ pub const FEATURE_OPS: &[&str] = &[
     "update_feature",
     "remove_feature",
     "feature_log",
+    "list_zone_packs",
+    "configure_zone_pack",
 ];
 /// The arena operations of zone-link 0.3.0 (scope `arenas`) that the site relays. Any bound player
 /// may use the first four; the zone allows the rest only to staff whose global group has
@@ -248,22 +252,31 @@ const RECORDS_NOTED: usize = 64;
 /// `install_feature`, `update_feature`): the zone may take 60 seconds to fetch, then checks it,
 /// loads it in a throwaway host and waits up to 10 seconds per start.
 pub const FETCHING_TIMEOUT: Duration = Duration::from_secs(180);
-/// How long the site waits for `configure_feature` and `remove_feature`, which restart modules.
+/// How long the site waits for `configure_feature` and `remove_feature`, which restart modules,
+/// and for `configure_zone_pack` without `preview`.
 pub const CHANGE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Whether `op` with `args` changes features (spec: `install_feature`, `update_feature`,
-/// `remove_feature`, and `configure_feature` without `preview`).
+/// `remove_feature`, and `configure_feature` and, since 0.23.0, `configure_zone_pack` without
+/// `preview`).
 pub fn changes_features(op: &str, args: &Map<String, Value>) -> bool {
     match op {
         "install_feature" | "update_feature" | "remove_feature" => true,
-        "configure_feature" => args.get("preview") != Some(&Value::Bool(true)),
+        "configure_feature" | "configure_zone_pack" => !previews(args),
         _ => false,
     }
 }
 
-/// How long the site waits for `op`.
-pub fn timeout_for(op: &str) -> Duration {
+/// Whether a request's `args` ask for a preview, which changes nothing.
+fn previews(args: &Map<String, Value>) -> bool {
+    args.get("preview") == Some(&Value::Bool(true))
+}
+
+/// How long the site waits for `op` with `args`.
+pub fn timeout_for(op: &str, args: &Map<String, Value>) -> Duration {
     match op {
+        "configure_zone_pack" if previews(args) => REQUEST_TIMEOUT,
+        "configure_zone_pack" => CHANGE_TIMEOUT,
         "check_feature" | "install_feature" | "update_feature" | "install_arena_feature" => {
             FETCHING_TIMEOUT
         }
@@ -719,7 +732,7 @@ impl Link {
     }
 
     /// Relays a request to a zone, as one of the account's bindings there (`binding`, or the
-    /// first one), and waits for the answer ([`timeout_for`] the op).
+    /// first one), and waits for the answer ([`timeout_for`] the op and its args).
     pub async fn request(
         &self,
         account_id: i64,
@@ -827,7 +840,7 @@ impl Link {
                 stage: None,
             },
         );
-        let timeout = timeout_for(op);
+        let timeout = timeout_for(op, &args);
         {
             let req = Frame::Req {
                 id: id.clone(),
