@@ -43,6 +43,10 @@ pub const BODY_LIMIT: usize = 16 * 1024;
 /// UTF-8 (zone-link 0.27.0), which JSON may double with escapes, and a full timer list
 /// (0.32.0) passes 16 KiB too.
 pub const OPS_BODY_LIMIT: usize = 192 * 1024;
+/// How long the ops route waits for a request's body. It reads the body only after checking the
+/// session, as the upload routes do, so only a signed-in account can send one, and a slow one
+/// holds a connection's [`OPS_BODY_LIMIT`] for no longer than this.
+pub const OPS_BODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What the handlers share.
 #[derive(Clone)]
@@ -206,7 +210,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me/zones/{zone_id}", delete(link::revoke))
         .route(
             "/api/me/zones/{zone_id}/ops",
-            post(link::op).layer(DefaultBodyLimit::max(OPS_BODY_LIMIT)),
+            // The handler reads its own body, after the session, up to OPS_BODY_LIMIT.
+            post(link::op),
         )
         .route("/api/me/zones/{zone_id}/rights", get(link::rights))
         .route(

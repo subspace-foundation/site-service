@@ -467,6 +467,104 @@ async fn a_zone_that_does_not_answer_times_out() {
     assert_eq!(r.await, Err(LinkError::Timeout));
 }
 
+#[tokio::test]
+async fn the_zone_pack_ops_are_relayed_and_the_zone_s_refusal_passed_on() {
+    let s = site("zone-packs");
+    let nova = s.member("Nova", "nova@example.org");
+    let (mut z, zone_id, _) = s.linked(nova, Some("Nova"));
+    for op in ["list_zone_packs", "configure_zone_pack"] {
+        // (an op the site does not relay never reaches the zone: refused, not waited for)
+        let r = s
+            .link
+            .request(nova, &zone_id, Some("no such binding"), op, Map::new());
+        assert_ne!(r.await, Err(LinkError::UnknownOp), "{op}");
+        let got = relay(&s, &mut z, nova, &zone_id, op, |id, _| {
+            let mut ok = Map::new();
+            ok.insert("packs".into(), json!([]));
+            Frame::Res {
+                id,
+                ok: Some(ok),
+                error: None,
+            }
+        })
+        .await;
+        assert_eq!(got.expect(op)["packs"], json!([]), "{op}");
+        // without the `features` scope the zone refuses it, and the site passes that on
+        let got = relay(&s, &mut z, nova, &zone_id, op, |id, _| Frame::Res {
+            id,
+            ok: None,
+            error: Some(ErrorObj::new("scope_denied", "")),
+        })
+        .await;
+        assert_eq!(
+            got,
+            Err(LinkError::Zone(ErrorObj::new("scope_denied", ""))),
+            "{op}"
+        );
+    }
+}
+
+#[test]
+fn the_owner_script_and_timer_changes_are_known_kinds() {
+    // change_summary keeps a summary of both (zone-link 0.27.0 and 0.32.0)
+    for what in ["script", "timers"] {
+        assert!(proto::CHANGE_WHATS.contains(&what), "{what}");
+    }
+}
+
+#[test]
+fn configure_zone_pack_is_a_change_only_without_preview() {
+    let preview: Map<String, Value> = [("preview".to_owned(), json!(true))].into_iter().collect();
+    let none = Map::new();
+    for op in ["configure_zone_pack", "configure_feature"] {
+        assert!(site_link::changes_features(op, &none), "{op}");
+        assert!(!site_link::changes_features(op, &preview), "{op}");
+    }
+    assert!(!site_link::changes_features("list_zone_packs", &none));
+    assert_eq!(
+        site_link::timeout_for("configure_zone_pack", &none),
+        site_link::CHANGE_TIMEOUT
+    );
+    assert_eq!(
+        site_link::timeout_for("configure_zone_pack", &preview),
+        site_link::REQUEST_TIMEOUT
+    );
+    assert_eq!(
+        site_link::timeout_for("list_zone_packs", &none),
+        site_link::REQUEST_TIMEOUT
+    );
+    // configure_feature keeps the change timeout either way, as before
+    assert_eq!(
+        site_link::timeout_for("configure_feature", &preview),
+        site_link::CHANGE_TIMEOUT
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_zone_times_out_configure_zone_pack_at_the_change_timeout_only_without_preview() {
+    let s = site("zone-pack-timeout");
+    let nova = s.member("Nova", "nova@example.org");
+    let (_z, zone_id, _) = s.linked(nova, Some("Nova"));
+    for (preview, wait) in [
+        (false, site_link::CHANGE_TIMEOUT),
+        (true, site_link::REQUEST_TIMEOUT),
+    ] {
+        let mut args = Map::new();
+        args.insert("preview".into(), json!(preview));
+        let started = tokio::time::Instant::now();
+        let r = s
+            .link
+            .request(nova, &zone_id, None, "configure_zone_pack", args)
+            .await;
+        assert_eq!(r, Err(LinkError::Timeout), "{preview}");
+        let took = started.elapsed();
+        assert!(
+            took >= wait && took < wait + std::time::Duration::from_secs(1),
+            "{preview}: {took:?}"
+        );
+    }
+}
+
 #[test]
 fn revoking_a_zone_tells_it_and_refuses_it_after() {
     let s = site("revoke");
