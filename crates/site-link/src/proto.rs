@@ -762,8 +762,10 @@ pub fn change_summary(change: &Map<String, Value>) -> Value {
             }
         }
         // The owner zone pack looks (zone-link 0.41.0): which pack, and the names of the look
-        // values set or removed, never their text: 64 names of at most 48 characters, so the
-        // summary always fits in [`CHANGE_MAX`] with its `pack_id`.
+        // values set or removed, never their text: at most 64 names of at most 48 characters. With
+        // plain ASCII names that always fits in [`CHANGE_MAX`] with its `pack_id`; names that
+        // serialize longer (escaped or non-ASCII characters) can pass it, and the guard below
+        // then keeps only `what`.
         "zone_pack" => {
             out.insert("pack_id".into(), short(change.get("pack_id"), 128));
             let mut keys: Vec<String> = change
@@ -808,7 +810,8 @@ pub fn change_summary(change: &Map<String, Value>) -> Value {
     }
     let v = Value::Object(out);
     if v.to_string().len() > CHANGE_MAX {
-        // Only settings can get there (64 long values); keep what changed, not the values.
+        // Settings (64 long values) and a zone pack look with long escaped or non-ASCII names can
+        // get here; keep what changed, not the values or names.
         let mut o = Map::new();
         o.insert("what".into(), what.into());
         return Value::Object(o);

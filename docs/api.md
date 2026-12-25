@@ -537,6 +537,11 @@ shows each player the tools they have:
   naming that arena. An arena with no entry has the zone-wide group's. Since 0.28.1 an entry from
   the staff list names the base name it covers (`duel` also covers `duel2`), and `(public)` the
   zone's public arenas; an owner's or co-mod's entry names exactly the record's arena.
+- **Which entry an arena takes.** To find the rights for an arena, look up its entry from the
+  arena's side: a public arena (an all-digit name, such as `0`) takes the `(public)` entry; a
+  numbered copy (`duel2`) takes its base name's entry (`duel`); any other arena takes the entry
+  with its own name. An owner's or co-mod's entry still names exactly the record's arena. An
+  arena with none of these has the zone-wide group's.
 - **The site trusts nothing beyond the answer.** A level, source or record state the site does not
   know is `null`, and capability names the spec does not have are left out. A second entry for an
   arena (the first stands), or one without an arena name, group or capability list, is left out.

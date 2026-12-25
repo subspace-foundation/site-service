@@ -133,7 +133,7 @@ fn join_link_vectors() {
     }
 }
 
-/// `my_rights` results (zone-link 0.28.0): every `rights` case's result and every `my_rights`
+/// `my_rights` results (zone-link 0.28.1): every `rights` case's result and every `my_rights`
 /// answer, read by [`site_link::rights::parse`], comes back as the zone sent it, and the refusals
 /// are `res` frames with the spec's error.
 #[test]

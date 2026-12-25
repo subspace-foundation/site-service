@@ -2169,7 +2169,7 @@ fn a_reason_with_a_bidi_override_is_cleared_and_emoji_names_and_pitches_are_kept
     );
 }
 
-/// The `my_rights` answer cases of zone-link 0.28.0 (`vectors/my_rights.json`), as the zone's
+/// The `my_rights` answer cases of zone-link 0.28.1 (`vectors/my_rights.json`), as the zone's
 /// `res` frame for the request it gets.
 fn my_rights_answers() -> Vec<(String, Value)> {
     let v: Value = serde_json::from_str(include_str!("vectors/my_rights.json")).expect("json");
