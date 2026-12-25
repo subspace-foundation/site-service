@@ -99,7 +99,8 @@ pub const FEATURE_OPS: &[&str] = &[
 /// the [`CONTROL_OPS`], which the zone allows the owner, its co-moderators (all but
 /// `set_arena_privacy`) and staff. Since 0.27.0 the [`OWNER_SCRIPT_OPS`], and since 0.32.0 the
 /// [`OWNER_TIMER_OPS`], which the zone allows an arena's owner and staff (a co-moderator only the
-/// ones that read scripts, and timers as `arena_settings` says).
+/// ones that read scripts, and timers as `arena_settings` says). Since 0.41.0 the
+/// [`OWNER_LOOK_OPS`], an arena's own values for one of the zone's packs, read and set.
 pub const ARENA_OPS: &[&str] = &[
     "request_arena",
     "arena_status",
@@ -142,7 +143,25 @@ pub const ARENA_OPS: &[&str] = &[
     "wipe_arena_script_data",
     "get_arena_timers",
     "set_arena_timers",
+    "arena_zone_packs",
+    "set_arena_zone_pack",
 ];
+/// The owner look ops of zone-link 0.41.0: the zone's packs that declare a look, with the values
+/// set for the zone and for the arena (`arena_zone_packs`, which reads), and the arena's own
+/// values for one of them set (`set_arena_zone_pack`, an owner write unless it is a dry run).
+pub const OWNER_LOOK_OPS: &[&str] = &["arena_zone_packs", "set_arena_zone_pack"];
+/// The arena ops that take `dry_run`: since zone-link 0.14.0 `set_arena_settings`, since 0.30.0
+/// `set_arena_feature_settings` and since 0.41.0 `set_arena_zone_pack`. A dry run changes, counts,
+/// logs and appends nothing at the zone, so the site relays it as a read ([`dry_runs`]).
+pub const DRY_RUN_OPS: &[&str] = &[
+    "set_arena_settings",
+    "set_arena_feature_settings",
+    "set_arena_zone_pack",
+];
+/// Whether `op` with `args` is a dry run: one of the [`DRY_RUN_OPS`] with `dry_run` `true`.
+pub fn dry_runs(op: &str, args: &Map<String, Value>) -> bool {
+    DRY_RUN_OPS.contains(&op) && args.get("dry_run") == Some(&Value::Bool(true))
+}
 /// The owner script ops of zone-link 0.27.0: an arena's Lua scripts listed, read, saved (the zone
 /// compiles a source before it keeps it), removed, switched on and off, their log read, and their
 /// data wiped. The three that read count nowhere; the four that change are owner writes.
@@ -185,7 +204,8 @@ pub const CONTROL_OPS: &[&str] = &[
 /// the same `WritesPerMinute`, so the site relays them under the same rules. (`remove_arena_comod`
 /// is not counted there, so that a co-moderator can always step down.) The [`OWNER_FEATURE_OPS`]
 /// count there too (zone-link 0.5.0), and so do the [`CONTROL_OPS`] that change something
-/// (zone-link 0.16.0), the [`OWNER_SCRIPT_OPS`] that do (0.27.0) and `set_arena_timers` (0.32.0).
+/// (zone-link 0.16.0), the [`OWNER_SCRIPT_OPS`] that do (0.27.0), `set_arena_timers` (0.32.0)
+/// and `set_arena_zone_pack` (0.41.0). A dry run of one counts nowhere ([`owner_writes`]).
 pub const OWNER_WRITES: &[&str] = &[
     "set_arena_settings",
     "set_arena_map",
@@ -206,12 +226,19 @@ pub const OWNER_WRITES: &[&str] = &[
     "set_arena_script_enabled",
     "wipe_arena_script_data",
     "set_arena_timers",
+    "set_arena_zone_pack",
 ];
+/// Whether `op` with `args` is an owner write the site counts as the zone's `WritesPerMinute`
+/// does: one of the [`OWNER_WRITES`], and not a dry run.
+pub fn owner_writes(op: &str, args: &Map<String, Value>) -> bool {
+    OWNER_WRITES.contains(&op) && !dry_runs(op, args)
+}
 /// The arena ops that change a zone's records or an owned arena: `request_arena`, the staff ops
 /// (since zone-link 0.21.0 `set_arena_limit` too, which changes a player's limit) and the owner
-/// writes.
-pub fn changes_arenas(op: &str) -> bool {
+/// writes, but not a dry run of one ([`dry_runs`]).
+pub fn changes_arenas(op: &str, args: &Map<String, Value>) -> bool {
     ARENA_OPS.contains(&op)
+        && !dry_runs(op, args)
         && !matches!(
             op,
             "arena_status"
@@ -225,6 +252,7 @@ pub fn changes_arenas(op: &str) -> bool {
                 | "get_arena_script"
                 | "arena_script_log"
                 | "get_arena_timers"
+                | "arena_zone_packs"
         )
 }
 /// How long the site waits for an owner write that fetches a file: the zone gives the fetch 30
@@ -283,7 +311,7 @@ pub fn timeout_for(op: &str, args: &Map<String, Value>) -> Duration {
         "configure_feature" | "remove_feature" => CHANGE_TIMEOUT,
         "set_arena_map" | "add_arena_file" | "set_arena_pack" => OWNER_FETCH_TIMEOUT,
         // The zone carries out arena changes one at a time, so one may wait its turn.
-        op if changes_arenas(op) => CHANGE_TIMEOUT,
+        op if changes_arenas(op, args) => CHANGE_TIMEOUT,
         _ => REQUEST_TIMEOUT,
     }
 }

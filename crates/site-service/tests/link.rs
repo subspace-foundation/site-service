@@ -1296,6 +1296,18 @@ async fn every_arena_op_is_relayed_for_the_account_s_binding() {
             json!({"name": "duel-pit", "timers": [timer()]}),
             json!({"arena": "duel-pit", "timers": [timer()]}),
         ),
+        // The owner look ops (zone-link 0.41.0).
+        (
+            "arena_zone_packs",
+            json!({"name": "duel-pit"}),
+            json!({"arena": "duel-pit", "packs": [zone_pack_look()]}),
+        ),
+        (
+            "set_arena_zone_pack",
+            json!({"name": "duel-pit", "pack_id": "example.hud",
+                   "settings": {"accent": "teal"}}),
+            json!({"arena": "duel-pit", "changes": [], "pack": zone_pack_look()}),
+        ),
     ];
     assert_eq!(cases.len() + 1, site_link::ARENA_OPS.len());
     for (op, args, result) in cases {
@@ -1773,6 +1785,16 @@ async fn owner_writes_come_only_from_the_site_and_the_zone_s_refusals_reach_the_
     );
     let ((status, _, body), ()) = tokio::join!(app, zone);
     assert_eq!(status, StatusCode::OK, "{body}");
+    // A dry run changes nothing at the zone (zone-link 0.14.0, 0.30.0, 0.41.0), so it needs no
+    // Origin either.
+    for op in site_link::DRY_RUN_OPS {
+        let args = json!({"name": "duel-pit", "dry_run": true});
+        let ok = json!({"arena": "duel-pit", "dry_run": true, "changes": [], "refused": []});
+        let app = s.post_raw(&ops, json!({"op": op, "args": args}), &[]);
+        let zone = answer_one(&mut ws, op, args.clone(), Ok(ok));
+        let ((status, _, body), ()) = relayed(async { tokio::join!(app, zone) }).await;
+        assert_eq!(status, StatusCode::OK, "{op}: {body}");
+    }
 
     // Each refusal keeps its code, a fitting status and the members the spec gives it.
     let cases = [
@@ -1932,6 +1954,13 @@ fn timer() -> Value {
            "place": {"anchor": "tc", "dx": 0, "dy": 40}, "look": "clock", "colour": "#ffcc00",
            "team": null, "start": ["set"], "stop": [], "restart": ["end:wave"],
            "on_end": [{"do": "message", "text": "Here they come."}]})
+}
+
+/// A zone pack's entry as `arena_zone_packs` gives it (zone-link 0.41.0), invented.
+fn zone_pack_look() -> Value {
+    json!({"pack_id": "example.hud", "version": "1.0.0", "sha256": "ab".repeat(32),
+           "required": false, "zone": {}, "arena": {"accent": "teal"}, "feature": false,
+           "look": {"settings": [], "variants": []}})
 }
 
 /// What the control ops answer for duel-pit: its controls (zone-link 0.16.0).
@@ -2337,6 +2366,46 @@ async fn owner_writes_are_limited_per_account_and_zone_apart_from_staff_ops() {
         let app = s.call(Method::POST, &ops, Some(json!({"op": op, "args": name})));
         let zone = answer_one(&mut ws, op, name.clone(), Ok(ok));
         let ((status, answer), ()) = tokio::join!(app, zone);
+        assert_eq!(status, StatusCode::OK, "{op}: {answer}");
+    }
+    // set_arena_zone_pack counts with them (zone-link 0.41.0); arena_zone_packs only reads.
+    let look =
+        json!({"name": "duel-pit", "pack_id": "example.hud", "settings": {"accent": "teal"}});
+    let (status, answer) = s
+        .call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "set_arena_zone_pack", "args": look})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+    let packs = json!({"arena": "duel-pit", "packs": [zone_pack_look()]});
+    let app = s.call(
+        Method::POST,
+        &ops,
+        Some(json!({"op": "arena_zone_packs", "args": name})),
+    );
+    let zone = answer_one(&mut ws, "arena_zone_packs", name.clone(), Ok(packs));
+    let ((status, answer), ()) = relayed(async { tokio::join!(app, zone) }).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    // A dry run changes, counts and logs nothing at the zone (zone-link 0.14.0, 0.30.0,
+    // 0.41.0), so it is relayed as a read, even with the owner writes used up.
+    for (op, mut args) in [
+        (
+            "set_arena_settings",
+            json!({"name": "duel-pit", "settings": []}),
+        ),
+        (
+            "set_arena_feature_settings",
+            json!({"name": "duel-pit", "id": "example.round-mode", "settings": {"A": "1"}}),
+        ),
+        ("set_arena_zone_pack", look.clone()),
+    ] {
+        args["dry_run"] = json!(true);
+        let ok = json!({"arena": "duel-pit", "dry_run": true, "changes": [], "refused": []});
+        let app = s.call(Method::POST, &ops, Some(json!({"op": op, "args": args})));
+        let zone = answer_one(&mut ws, op, args.clone(), Ok(ok));
+        let ((status, answer), ()) = relayed(async { tokio::join!(app, zone) }).await;
         assert_eq!(status, StatusCode::OK, "{op}: {answer}");
     }
     // Staff ops have their own bucket.
@@ -3522,8 +3591,16 @@ async fn an_owner_script_s_full_source_is_relayed_and_a_body_past_the_ops_limit_
     }
 }
 
+/// Waits at most 5 seconds for a request and the zone's side of it: when the site refuses the
+/// request, the zone never sees it, and the test fails here instead of hanging.
+async fn relayed<T>(both: impl std::future::IntoFuture<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(5), both)
+        .await
+        .expect("relayed to the zone and answered")
+}
+
 /// A request to the ops route whose body sends `first` and then nothing more, never ending.
-fn stalled_op(s: &Site, zone_id: &str, session: &str, first: &str) -> Request<Body> {
+fn stalled_op(zone_id: &str, session: &str, first: &str) -> Request<Body> {
     let chunk = axum::body::Bytes::from(first.to_owned());
     let stream = futures_util::stream::once(async move { Ok::<_, std::io::Error>(chunk) })
         .chain(futures_util::stream::pending());
@@ -3537,8 +3614,27 @@ fn stalled_op(s: &Site, zone_id: &str, session: &str, first: &str) -> Request<Bo
         .expect("request");
     req.extensions_mut()
         .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
-    let _ = s;
     req
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_member_s_body_that_stalls_is_given_up_on_as_request_timeout() {
+    let s = site("ops-body-stalls", true).await;
+    let zone_id = "z-stalled";
+    let req = stalled_op(zone_id, &s.session, "{\"op\": \"zone_info\", ");
+    let started = tokio::time::Instant::now();
+    let res = tokio::time::timeout(
+        site_service::OPS_BODY_TIMEOUT * 2,
+        s.app.clone().oneshot(req),
+    )
+    .await
+    .expect("given up on, not hung")
+    .expect("response");
+    assert_eq!(res.status(), StatusCode::REQUEST_TIMEOUT);
+    assert!(started.elapsed() >= site_service::OPS_BODY_TIMEOUT);
+    let body = res.into_body().collect().await.expect("body").to_bytes();
+    let answer: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(answer["error"]["code"], "request_timeout", "{answer}");
 }
 
 #[tokio::test]
@@ -3546,7 +3642,7 @@ async fn the_ops_route_checks_the_session_before_it_reads_the_body() {
     let s = site("ops-session-first", true).await;
     let (mut ws, zone_id) = s.linked_zone().await;
     // A stranger's body that never ends is refused at once, without waiting for it.
-    let req = stalled_op(&s, &zone_id, "not a session", "{\"op\": \"zone_info\", ");
+    let req = stalled_op(&zone_id, "not a session", "{\"op\": \"zone_info\", ");
     let res = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         s.app.clone().oneshot(req),
@@ -3568,7 +3664,7 @@ async fn the_ops_route_checks_the_session_before_it_reads_the_body() {
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     // A body that is not sent as JSON is still the site's bad_request.
-    let mut req = stalled_op(&s, &zone_id, &s.session, "{}");
+    let mut req = stalled_op(&zone_id, &s.session, "{}");
     req.headers_mut()
         .insert(header::CONTENT_TYPE, "text/plain".parse().expect("value"));
     let res = s.app.clone().oneshot(req).await.expect("response");
@@ -3576,6 +3672,35 @@ async fn the_ops_route_checks_the_session_before_it_reads_the_body() {
     let quiet =
         tokio::time::timeout(std::time::Duration::from_millis(200), next_frame(&mut ws)).await;
     assert!(quiet.is_err(), "nothing was relayed");
+}
+
+#[tokio::test]
+async fn the_owner_look_op_s_refusals_reach_the_page() {
+    let s = site("owner-look-refusals", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    let args = json!({"name": "duel-pit", "pack_id": "example.hud", "settings": {"accent": "x"}});
+    for (code, status) in [
+        ("no_such_pack", StatusCode::NOT_FOUND),
+        ("bad_settings", StatusCode::UNPROCESSABLE_ENTITY),
+        ("name_refused", StatusCode::CONFLICT),
+    ] {
+        let app = s.call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "set_arena_zone_pack", "args": args})),
+        );
+        let zone = answer_one(
+            &mut ws,
+            "set_arena_zone_pack",
+            args.clone(),
+            Err(json!({"code": code, "message": "No."})),
+        );
+        let ((got, answer), ()) = tokio::join!(app, zone);
+        assert_eq!(got, status, "{code}: {answer}");
+        assert_eq!(answer["error"]["code"], "zone_error", "{code}");
+        assert_eq!(answer["error"]["zone_code"], code);
+    }
 }
 
 #[tokio::test]
@@ -3611,7 +3736,7 @@ async fn the_zone_pack_ops_are_relayed_and_a_configure_without_preview_is_a_chan
         .post_raw(
             &ops,
             json!({"op": "configure_zone_pack", "args": args}),
-            &[("origin", "https://elsewhere.example")],
+            &[],
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");

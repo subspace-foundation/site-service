@@ -161,6 +161,9 @@ impl From<LinkError> for ApiError {
                     // The owner timer ops' refusal (zone-link 0.32.0): a timer that breaks the
                     // rules.
                     "bad_timer" => StatusCode::UNPROCESSABLE_ENTITY,
+                    // The owner look op's refusal (zone-link 0.41.0): a pack that is not one of
+                    // the zone's own.
+                    "no_such_pack" => StatusCode::NOT_FOUND,
                     _ => StatusCode::BAD_GATEWAY,
                 };
                 // The zone's own words, kept short; `zone_error` marks where they came from.
@@ -510,7 +513,7 @@ pub(crate) async fn op(
     let mut b = read_op_body(&headers, body, crate::OPS_BODY_TIMEOUT).await?;
     let fetching = FETCHING_OPS.contains(&b.op.as_str());
     let changes = site_link::changes_features(&b.op, &b.args);
-    let arena_change = site_link::changes_arenas(&b.op);
+    let arena_change = site_link::changes_arenas(&b.op, &b.args);
     if fetching || changes || arena_change {
         // A change of features comes only from the site's own pages: the general check lets a
         // request without an Origin through, this one does not.
@@ -528,7 +531,8 @@ pub(crate) async fn op(
     }
     let acct_key = acct.id.to_string();
     let zone_key = format!("{}:{zone_id}", acct.id);
-    let owner_write = site_link::OWNER_WRITES.contains(&b.op.as_str());
+    // a dry run (zone-link 0.14.0, 0.30.0, 0.41.0) counts as the read it is
+    let owner_write = site_link::owner_writes(&b.op, &b.args);
     if (fetching || changes) && !owner_write {
         take_all(
             &st,
@@ -1026,7 +1030,12 @@ mod tests {
             .chain(futures_util::stream::pending());
         let wait = Duration::from_millis(100);
         let started = Instant::now();
-        let r = read_op_body(&json_headers(), Body::from_stream(stream), wait).await;
+        let r = tokio::time::timeout(
+            Duration::from_secs(5),
+            read_op_body(&json_headers(), Body::from_stream(stream), wait),
+        )
+        .await
+        .expect("given up on within the wait, not hung");
         let e = r.err().expect("given up on");
         assert_eq!(e.status, StatusCode::REQUEST_TIMEOUT);
         assert_eq!(e.code, "request_timeout");

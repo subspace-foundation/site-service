@@ -540,6 +540,48 @@ fn configure_zone_pack_is_a_change_only_without_preview() {
     );
 }
 
+#[test]
+fn the_owner_look_ops_are_arena_ops_and_a_dry_run_is_a_read() {
+    let dry: Map<String, Value> = [("dry_run".to_owned(), json!(true))].into_iter().collect();
+    let wet: Map<String, Value> = [("dry_run".to_owned(), json!(false))].into_iter().collect();
+    let none = Map::new();
+    for op in site_link::OWNER_LOOK_OPS {
+        assert!(site_link::ARENA_OPS.contains(op), "{op}");
+    }
+    // arena_zone_packs reads (zone-link 0.41.0)
+    assert!(!site_link::changes_arenas("arena_zone_packs", &none));
+    assert!(!site_link::owner_writes("arena_zone_packs", &none));
+    assert_eq!(
+        site_link::timeout_for("arena_zone_packs", &none),
+        site_link::REQUEST_TIMEOUT
+    );
+    // the ops that take dry_run change and count as owner writes only without it
+    for op in site_link::DRY_RUN_OPS {
+        assert!(site_link::ARENA_OPS.contains(op), "{op}");
+        for args in [&none, &wet] {
+            assert!(!site_link::dry_runs(op, args), "{op}");
+            assert!(site_link::changes_arenas(op, args), "{op}");
+            assert!(site_link::owner_writes(op, args), "{op}");
+            assert_eq!(
+                site_link::timeout_for(op, args),
+                site_link::CHANGE_TIMEOUT,
+                "{op}"
+            );
+        }
+        assert!(site_link::dry_runs(op, &dry), "{op}");
+        assert!(!site_link::changes_arenas(op, &dry), "{op}");
+        assert!(!site_link::owner_writes(op, &dry), "{op}");
+        assert_eq!(
+            site_link::timeout_for(op, &dry),
+            site_link::REQUEST_TIMEOUT,
+            "{op}"
+        );
+    }
+    // dry_run means nothing to an op that doesn't take it
+    assert!(!site_link::dry_runs("set_arena_timers", &dry));
+    assert!(site_link::owner_writes("set_arena_timers", &dry));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_silent_zone_times_out_configure_zone_pack_at_the_change_timeout_only_without_preview() {
     let s = site("zone-pack-timeout");
