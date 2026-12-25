@@ -66,7 +66,7 @@ Times are Unix seconds.
 | `GET /api/me/zones` | | `200 {zones: [{zone_id, owner, online, software, ops, scopes, linked_at, seen_at, bindings: [{binding, name, bound_at}]}]}`: zones the account linked or has a player bound in |
 | `DELETE /api/me/zones/{zone_id}` | | `204`; the owner revokes the zone (it hears `revoked` and is refused after) |
 | `DELETE /api/me/bindings/{binding}` | | `204`; the site stops using this binding |
-| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, `my_rights` (0.28.0), or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`, `adopt_arena` (0.20.1), `create_arena`, `set_arena_limit`, `list_arena_limits` (0.21.0), or the owner writes `set_arena_settings`, `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content`, or the bot ops `list_bots` and `set_bots`, or the co-moderator ops `add_arena_comod` and `remove_arena_comod`, or the owner feature ops `install_arena_feature`, `set_arena_feature_settings` and `remove_arena_feature`, or the control ops `arena_controls`, `set_arena_privacy`, `restart_arena`, `cancel_restart` and `set_arena_messages` (spec `zone-link` 0.21.0; see [Feature operations](#feature-operations), [Arenas](#arenas), [Owner writes](#owner-writes), [Owner features](#owner-features), [Bots](#bots), [Co-moderators](#co-moderators) and [Arena controls](#arena-controls)) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`, `section`, `key`, `index`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
+| `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, `my_rights` (0.28.0), or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`, `adopt_arena` (0.20.1), `create_arena`, `set_arena_limit`, `list_arena_limits` (0.21.0), or the owner writes `set_arena_settings`, `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content`, or the bot ops `list_bots` and `set_bots`, or the co-moderator ops `add_arena_comod` and `remove_arena_comod`, or the owner feature ops `install_arena_feature`, `set_arena_feature_settings` and `remove_arena_feature`, or the control ops `arena_controls`, `set_arena_privacy`, `restart_arena`, `cancel_restart` and `set_arena_messages`, or the owner script ops `list_arena_scripts`, `get_arena_script`, `set_arena_script`, `remove_arena_script`, `set_arena_script_enabled`, `arena_script_log` and `wipe_arena_script_data` (0.27.0), or the owner timer ops `get_arena_timers` and `set_arena_timers` (0.32.0) (spec `zone-link` 0.21.0; see [Feature operations](#feature-operations), [Arenas](#arenas), [Owner writes](#owner-writes), [Owner features](#owner-features), [Bots](#bots), [Co-moderators](#co-moderators), [Arena controls](#arena-controls) and [Owner scripts and timers](#owner-scripts-and-timers)). The body may be up to 192 KiB, for a script's source; other requests keep 16 KiB | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`, `section`, `key`, `index`, `errors`, `field`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
 | `GET /api/me/zones/{zone_id}/rights[?binding=]` | | `200 {ok: {zone, arenas}}`: what the account's player there (that binding, or its first) may do, asked of the zone now; `200 {ok: null}` when the zone does not offer `my_rights` (see [Staff rights](#staff-rights)). The zone's refusal is `zone_error` as for `ops`; `502 zone_bad_answer` when its answer is not a `my_rights` result |
 | `GET /api/me/zones/{zone_id}/catalogue[?binding=]` | | `200 {features: [...], blocked, installed_known}`: the Foundation's feature catalogue, each entry marked for this zone (see [Feature operations](#feature-operations)) |
 | `GET /api/arenas[?zone=&q=&name=&after=&limit=]` | | Public; a session is optional (a signed-in viewer also gets its own hidden and invite-only arenas). `200 {arenas: [...], next}`: the [arena directory](#the-arena-directory), active owned arenas of every linked zone that are not hidden or invite only, most recently changed first. `400 bad_request` for a bad query |
@@ -454,6 +454,33 @@ may (the owner and staff for all of them; co-moderators of an active arena for a
   `privacy` with `privacy` and `invited` (how many names, never the names), `restart` with `at`
   (`null` when cancelled), `restarted`, and `messages` with `greeting` (whether there is one) and
   `timed` (how many), never the text.
+
+## Owner scripts and timers
+
+Since `zone-link` 0.27.0 an arena's owner may keep up to eight Lua scripts in their arena, which
+the zone compiles before it keeps them and runs in its sandbox; since 0.32.0 an arena may have up
+to 16 HUD timers. The site relays the **owner script ops** `list_arena_scripts` (`{name}`),
+`get_arena_script` (`{name, script}`), `set_arena_script` (`{name, script, source}`),
+`remove_arena_script` (`{name, script}`), `set_arena_script_enabled` (`{name, script, enabled}`),
+`arena_script_log` (`{name, script?}`) and `wipe_arena_script_data` (`{name, confirm}`), and the
+**owner timer ops** `get_arena_timers` (`{name}`) and `set_arena_timers` (`{name, timers}`), like
+the other arena ops, and passes on the zone's answers whole. The zone decides who may (the owner
+and staff; a co-moderator reads scripts and never changes them, and timers as its rights say) and
+whether its operator allows it (`OwnerScripts`, `OwnerWrites`), and passes on its `forbidden`.
+
+- **From the site's own pages.** `set_arena_script`, `remove_arena_script`,
+  `set_arena_script_enabled`, `wipe_arena_script_data` and `set_arena_timers` change an arena,
+  so they need the site's `Origin`; the four that read do not.
+- **Limits.** Those five count with the owner writes, as the zone counts them towards its
+  `WritesPerMinute`; the reads count only towards the account's requests.
+- **A script's source.** Up to 64 KiB of UTF-8, so this route takes a body of up to 192 KiB.
+- **Refusals.** `compile_failed` (with `errors`, the compiler's first error as
+  `[{"line", "message"}]`) and `bad_timer` (with `index`, the timer's place in `timers`, and
+  `field`, the member that breaks the rules) are `422 zone_error`; `no_such_script` is `404`;
+  `too_large` is `413`; `limit_reached` is `409`, with `limit` `"scripts"` or `"timers"`.
+- **The log.** Their `changed` events are kept as their summary only: `what` `script` with
+  `script`, `sha256` (`null` once removed) and `enabled`, never the source; `script_data`, a
+  wipe, alone; and `timers` with `timers`, how many the arena has, never their text.
 
 ## Staff rights
 

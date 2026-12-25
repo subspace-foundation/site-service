@@ -1247,6 +1247,55 @@ async fn every_arena_op_is_relayed_for_the_account_s_binding() {
                    "timed": [{"text": "Flags at 10.", "every": 600}]}),
             controls(),
         ),
+        // The owner script ops (zone-link 0.27.0).
+        (
+            "list_arena_scripts",
+            json!({"name": "duel-pit"}),
+            json!({"arena": "duel-pit", "scripts": [script_entry()],
+                   "store_bytes": 0, "store_max": 65536}),
+        ),
+        (
+            "get_arena_script",
+            json!({"name": "duel-pit", "script": "game"}),
+            json!({"arena": "duel-pit", "script": script_entry(), "source": "print('hi')"}),
+        ),
+        (
+            "set_arena_script",
+            json!({"name": "duel-pit", "script": "game", "source": "print('hi')"}),
+            json!({"arena": "duel-pit", "script": script_entry()}),
+        ),
+        (
+            "remove_arena_script",
+            json!({"name": "duel-pit", "script": "game"}),
+            json!({"arena": "duel-pit", "scripts": []}),
+        ),
+        (
+            "set_arena_script_enabled",
+            json!({"name": "duel-pit", "script": "game", "enabled": false}),
+            json!({"arena": "duel-pit", "script": script_entry()}),
+        ),
+        (
+            "arena_script_log",
+            json!({"name": "duel-pit", "script": "game"}),
+            json!({"arena": "duel-pit",
+                   "lines": [{"at": 1_800_000_000_u64, "script": "game", "line": "hi"}]}),
+        ),
+        (
+            "wipe_arena_script_data",
+            json!({"name": "duel-pit", "confirm": "duel-pit"}),
+            json!({"arena": "duel-pit", "store_bytes": 0}),
+        ),
+        // The owner timer ops (zone-link 0.32.0).
+        (
+            "get_arena_timers",
+            json!({"name": "duel-pit"}),
+            json!({"arena": "duel-pit", "timers": [timer()]}),
+        ),
+        (
+            "set_arena_timers",
+            json!({"name": "duel-pit", "timers": [timer()]}),
+            json!({"arena": "duel-pit", "timers": [timer()]}),
+        ),
     ];
     assert_eq!(cases.len() + 1, site_link::ARENA_OPS.len());
     for (op, args, result) in cases {
@@ -1805,6 +1854,58 @@ async fn owner_writes_come_only_from_the_site_and_the_zone_s_refusals_reach_the_
             StatusCode::BAD_GATEWAY,
             None,
         ),
+        // The owner script ops (zone-link 0.27.0): the compiler's first error goes to the page.
+        (
+            "set_arena_script",
+            json!({"code": "compile_failed", "message": "It does not compile.",
+                   "errors": [{"line": 3, "message": "'end' expected near <eof>"}]}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some((
+                "errors",
+                json!([{"line": 3, "message": "'end' expected near <eof>"}]),
+            )),
+        ),
+        (
+            "set_arena_script",
+            json!({"code": "too_large", "message": "At most 64 KiB."}),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            None,
+        ),
+        (
+            "set_arena_script",
+            json!({"code": "limit_reached", "message": "Eight scripts at most.",
+                   "limit": "scripts"}),
+            StatusCode::CONFLICT,
+            Some(("limit", json!("scripts"))),
+        ),
+        (
+            "get_arena_script",
+            json!({"code": "no_such_script", "message": "No such script."}),
+            StatusCode::NOT_FOUND,
+            None,
+        ),
+        // The owner timer ops (zone-link 0.32.0): which timer, and which of its members.
+        (
+            "set_arena_timers",
+            json!({"code": "bad_timer", "message": "That timer breaks the rules.",
+                   "index": 1, "field": "seconds"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some(("field", json!("seconds"))),
+        ),
+        (
+            "set_arena_timers",
+            json!({"code": "bad_timer", "message": "That timer breaks the rules.",
+                   "index": 1, "field": "seconds"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Some(("index", json!(1))),
+        ),
+        (
+            "set_arena_timers",
+            json!({"code": "limit_reached", "message": "Eight timers at most.",
+                   "limit": "timers"}),
+            StatusCode::CONFLICT,
+            Some(("limit", json!("timers"))),
+        ),
     ];
     for (op, error, status, member) in cases {
         let args = json!({"name": "duel-pit"});
@@ -1818,6 +1919,19 @@ async fn owner_writes_come_only_from_the_site_and_the_zone_s_refusals_reach_the_
             assert_eq!(answer["error"]["detail"][k], v, "{answer}");
         }
     }
+}
+
+/// A script entry as the owner script ops answer it (zone-link 0.27.0).
+fn script_entry() -> Value {
+    json!({"script": "game", "size": 11, "sha256": SHA, "enabled": true, "state": "running"})
+}
+
+/// A timer with all eleven members (zone-link 0.32.0).
+fn timer() -> Value {
+    json!({"id": "wave", "label": "Next wave", "seconds": 300,
+           "place": {"anchor": "tc", "dx": 0, "dy": 40}, "look": "clock", "colour": "#ffcc00",
+           "team": null, "start": ["set"], "stop": [], "restart": ["end:wave"],
+           "on_end": [{"do": "message", "text": "Here they come."}]})
 }
 
 /// What the control ops answer for duel-pit: its controls (zone-link 0.16.0).
@@ -2188,6 +2302,43 @@ async fn owner_writes_are_limited_per_account_and_zone_apart_from_staff_ops() {
     let zone = answer_one(&mut ws, "arena_controls", name.clone(), Ok(controls()));
     let ((status, _), ()) = tokio::join!(app, zone);
     assert_eq!(status, StatusCode::OK);
+    // So do the owner script ops that change something (zone-link 0.27.0) and set_arena_timers
+    // (0.32.0); the ones that read are not counted.
+    for op in [
+        "set_arena_script",
+        "remove_arena_script",
+        "set_arena_script_enabled",
+        "wipe_arena_script_data",
+        "set_arena_timers",
+    ] {
+        let (status, answer) = s
+            .call(Method::POST, &ops, Some(json!({"op": op, "args": name})))
+            .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{op}: {answer}");
+    }
+    for (op, ok) in [
+        (
+            "list_arena_scripts",
+            json!({"arena": "duel-pit", "scripts": [], "store_bytes": 0, "store_max": 65536}),
+        ),
+        (
+            "get_arena_script",
+            json!({"arena": "duel-pit", "script": script_entry(), "source": ""}),
+        ),
+        (
+            "arena_script_log",
+            json!({"arena": "duel-pit", "lines": []}),
+        ),
+        (
+            "get_arena_timers",
+            json!({"arena": "duel-pit", "timers": []}),
+        ),
+    ] {
+        let app = s.call(Method::POST, &ops, Some(json!({"op": op, "args": name})));
+        let zone = answer_one(&mut ws, op, name.clone(), Ok(ok));
+        let ((status, answer), ()) = tokio::join!(app, zone);
+        assert_eq!(status, StatusCode::OK, "{op}: {answer}");
+    }
     // Staff ops have their own bucket.
     let approve = json!({"name": "duel-pit"});
     let app = s.call(
@@ -2269,6 +2420,23 @@ async fn records_carry_the_pitch_and_changes_are_logged_as_their_summary_only() 
             12,
             json!({"what": "messages", "greeting": true, "timed": 2, "text": "secret"}),
         ),
+        // The owner scripts (zone-link 0.27.0): the script and its hash, never its source.
+        changed(
+            13,
+            json!({"what": "script", "script": "game", "sha256": SHA, "enabled": true,
+                   "source": "secret"}),
+        ),
+        changed(
+            14,
+            json!({"what": "script", "script": "Not A Name!", "sha256": null,
+                   "enabled": false}),
+        ),
+        changed(15, json!({"what": "script_data", "bytes": "secret"})),
+        // The owner timers (zone-link 0.32.0): how many, never their text.
+        changed(
+            16,
+            json!({"what": "timers", "timers": 3, "labels": ["secret"]}),
+        ),
     ] {
         send(&mut ws, f).await;
     }
@@ -2348,7 +2516,7 @@ async fn records_carry_the_pitch_and_changes_are_logged_as_their_summary_only() 
     send(
         &mut ws,
         changed(
-            13,
+            17,
             json!({"what": "privacy", "privacy": "open", "invited": 3}),
         ),
     )
@@ -2361,7 +2529,7 @@ async fn records_carry_the_pitch_and_changes_are_logged_as_their_summary_only() 
 
     let (_, log) = s.public(&format!("/api/zones/{zone_id}/arena-log")).await;
     let events = log["events"].as_array().expect("events");
-    assert_eq!(events.len(), 13, "{log}");
+    assert_eq!(events.len(), 17, "{log}");
     assert_eq!(
         events[0].get("change"),
         None,
@@ -2403,6 +2571,17 @@ async fn records_carry_the_pitch_and_changes_are_logged_as_their_summary_only() 
         events[11]["change"],
         json!({"what": "messages", "greeting": true, "timed": 2})
     );
+    assert_eq!(
+        events[12]["change"],
+        json!({"what": "script", "script": "game", "sha256": SHA, "enabled": true})
+    );
+    assert_eq!(
+        events[13]["change"],
+        json!({"what": "script", "sha256": null, "enabled": false}),
+        "a name that is not a script name is left out"
+    );
+    assert_eq!(events[14]["change"], json!({"what": "script_data"}));
+    assert_eq!(events[15]["change"], json!({"what": "timers", "timers": 3}));
     let text = log.to_string();
     for gone in ["extra", "not in the spec", "secret", "url"] {
         assert!(!text.contains(gone), "{gone} in {text}");
@@ -3285,4 +3464,55 @@ async fn rights_are_asked_of_the_zone_for_the_account_s_player_each_time() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, _) = s.call(Method::GET, &format!("{path}?arena=x"), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn an_owner_script_s_full_source_is_relayed_and_a_body_past_the_ops_limit_is_refused() {
+    let s = site("script-source", true).await;
+    let (mut ws, zone_id) = s.linked_zone().await;
+    let ops = format!("/api/me/zones/{zone_id}/ops");
+    // 64 KiB of Lua, with the quotes and line breaks JSON escapes: past the site's 16 KiB for
+    // other requests (zone-link 0.27.0 allows a source of 65536 bytes).
+    let line = "print(\"x\")\n";
+    let source = line.repeat(65536 / line.len());
+    assert!(source.len() > 60_000 && source.len() <= 65536);
+    let args = json!({"name": "duel-pit", "script": "game", "source": source});
+    let ok = json!({"arena": "duel-pit", "script": script_entry()});
+    let app = s.call(
+        Method::POST,
+        &ops,
+        Some(json!({"op": "set_arena_script", "args": args})),
+    );
+    let zone = answer_one(&mut ws, "set_arena_script", args.clone(), Ok(ok.clone()));
+    let ((status, answer), ()) = tokio::join!(app, zone);
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["ok"], ok);
+    // A body past the ops route's limit is refused before the zone hears of it.
+    let huge = json!({"name": "duel-pit", "script": "game",
+                      "source": "x".repeat(site_service::OPS_BODY_LIMIT)});
+    let (status, _) = s
+        .call(
+            Method::POST,
+            &ops,
+            Some(json!({"op": "set_arena_script", "args": huge})),
+        )
+        .await;
+    // (a body the site cannot read is its bad_request, as for any request)
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let quiet =
+        tokio::time::timeout(std::time::Duration::from_millis(200), next_frame(&mut ws)).await;
+    assert!(quiet.is_err(), "nothing was relayed");
+    // Other routes keep the 16 KiB limit: a few spare bytes are read, 16 KiB of them are not.
+    for (pad, past) in [(1024, false), (site_service::BODY_LIMIT, true)] {
+        let (status, body) = s
+            .call(
+                Method::POST,
+                "/api/me/link-codes",
+                Some(json!({"kind": "x".repeat(pad)})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let words = body["error"]["message"].as_str().unwrap_or_default();
+        assert_eq!(words.contains("length limit"), past, "{pad}: {words}");
+    }
 }

@@ -93,7 +93,9 @@ pub const FEATURE_OPS: &[&str] = &[
 /// [`OWNER_FEATURE_OPS`] of 0.5.0, which the zone allows an arena's owner (and since 0.10.0 its
 /// co-moderators `set_arena_feature_settings`) for the features its operator lists. Since 0.16.0
 /// the [`CONTROL_OPS`], which the zone allows the owner, its co-moderators (all but
-/// `set_arena_privacy`) and staff.
+/// `set_arena_privacy`) and staff. Since 0.27.0 the [`OWNER_SCRIPT_OPS`], and since 0.32.0 the
+/// [`OWNER_TIMER_OPS`], which the zone allows an arena's owner and staff (a co-moderator only the
+/// ones that read scripts, and timers as `arena_settings` says).
 pub const ARENA_OPS: &[&str] = &[
     "request_arena",
     "arena_status",
@@ -127,7 +129,31 @@ pub const ARENA_OPS: &[&str] = &[
     "restart_arena",
     "cancel_restart",
     "set_arena_messages",
+    "list_arena_scripts",
+    "get_arena_script",
+    "set_arena_script",
+    "remove_arena_script",
+    "set_arena_script_enabled",
+    "arena_script_log",
+    "wipe_arena_script_data",
+    "get_arena_timers",
+    "set_arena_timers",
 ];
+/// The owner script ops of zone-link 0.27.0: an arena's Lua scripts listed, read, saved (the zone
+/// compiles a source before it keeps it), removed, switched on and off, their log read, and their
+/// data wiped. The three that read count nowhere; the four that change are owner writes.
+pub const OWNER_SCRIPT_OPS: &[&str] = &[
+    "list_arena_scripts",
+    "get_arena_script",
+    "set_arena_script",
+    "remove_arena_script",
+    "set_arena_script_enabled",
+    "arena_script_log",
+    "wipe_arena_script_data",
+];
+/// The owner timer ops of zone-link 0.32.0: an arena's HUD timers read, and replaced as a whole
+/// list, an owner write.
+pub const OWNER_TIMER_OPS: &[&str] = &["get_arena_timers", "set_arena_timers"];
 /// The owner feature ops of zone-link 0.5.0: a game mode or other feature added to, configured in
 /// or taken out of one owned arena. `install_arena_feature` fetches a bundle, so the site fills it
 /// in from its catalogue as for `install_feature`, and follows its stages.
@@ -155,7 +181,7 @@ pub const CONTROL_OPS: &[&str] = &[
 /// the same `WritesPerMinute`, so the site relays them under the same rules. (`remove_arena_comod`
 /// is not counted there, so that a co-moderator can always step down.) The [`OWNER_FEATURE_OPS`]
 /// count there too (zone-link 0.5.0), and so do the [`CONTROL_OPS`] that change something
-/// (zone-link 0.16.0).
+/// (zone-link 0.16.0), the [`OWNER_SCRIPT_OPS`] that do (0.27.0) and `set_arena_timers` (0.32.0).
 pub const OWNER_WRITES: &[&str] = &[
     "set_arena_settings",
     "set_arena_map",
@@ -171,6 +197,11 @@ pub const OWNER_WRITES: &[&str] = &[
     "restart_arena",
     "cancel_restart",
     "set_arena_messages",
+    "set_arena_script",
+    "remove_arena_script",
+    "set_arena_script_enabled",
+    "wipe_arena_script_data",
+    "set_arena_timers",
 ];
 /// The arena ops that change a zone's records or an owned arena: `request_arena`, the staff ops
 /// (since zone-link 0.21.0 `set_arena_limit` too, which changes a player's limit) and the owner
@@ -186,6 +217,10 @@ pub fn changes_arenas(op: &str) -> bool {
                 | "list_bots"
                 | "arena_controls"
                 | "list_arena_limits"
+                | "list_arena_scripts"
+                | "get_arena_script"
+                | "arena_script_log"
+                | "get_arena_timers"
         )
 }
 /// How long the site waits for an owner write that fetches a file: the zone gives the fetch 30
