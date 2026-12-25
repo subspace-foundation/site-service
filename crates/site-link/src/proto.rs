@@ -738,7 +738,8 @@ pub fn change_summary(change: &Map<String, Value>) -> Value {
             out.insert("at".into(), at.map_or(Value::Null, Value::from));
         }
         // The owner script ops (zone-link 0.27.0): which script, its source's hash and whether
-        // it is enabled, never the source; a wipe says nothing more.
+        // it is enabled, never the source. A wipe (`script_data`) keeps only `what`, as any
+        // other kind does.
         "script" => {
             let name = change
                 .get("script")
@@ -756,7 +757,6 @@ pub fn change_summary(change: &Map<String, Value>) -> Value {
                 out.insert("enabled".into(), e.into());
             }
         }
-        "script_data" => {}
         // The owner timers (zone-link 0.32.0): how many the arena has now.
         "timers" => {
             if let Some(n) = change
