@@ -549,13 +549,13 @@ shows each player the tools they have:
   arena's side: a public arena (an all-digit name, such as `0`) takes the `(public)` entry; a
   numbered copy (`duel2`) with no record of its own takes only what the staff list gives under
   its base name (`duel`); any other arena takes the entry with its own name. A record counts only
-  in the arena it names: an owner's or co-mod's entry names exactly the record's arena, and its
-  group and capabilities do not carry to the copy. So a numbered copy with no entry of its own takes its base entry's
-  `staff`: what holds there is `zone`'s capabilities together with that `staff`'s, and only
-  `zone`'s when `staff` is `null`. When the base entry has no `staff` member (a zone before
-  0.34.0), the answer cannot say what carries to the copy, so a page should not offer owner tools
-  in a copy on its strength. The zone decides each request either way. An arena with none of
-  these has the zone-wide group's.
+  in the arena it names: an owner's or co-mod's entry names exactly the record's arena, and the
+  record's group and capabilities do not carry to the copy. So a numbered copy with no entry of
+  its own takes its base entry's `staff`: what holds there is `zone`'s capabilities together with
+  that `staff`'s, and only `zone`'s when `staff` is `null`. When the base entry has no `staff`
+  member (a zone before 0.34.0), the answer cannot say what carries to the copy, so a page should
+  not offer owner tools in a copy on its strength. The zone decides each request either way. An
+  arena with none of these has the zone-wide group's.
 - **The site trusts nothing beyond the answer.** A level, source or record state the site does not
   know is `null`, and capability names the spec does not have are left out. A second entry for an
   arena (the first stands), or one without an arena name, group or capability list, is left out.
