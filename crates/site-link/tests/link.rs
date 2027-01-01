@@ -2169,14 +2169,20 @@ fn a_reason_with_a_bidi_override_is_cleared_and_emoji_names_and_pitches_are_kept
     );
 }
 
-/// The `my_rights` answer cases of zone-link 0.28.1 (`vectors/my_rights.json`), as the zone's
-/// `res` frame for the request it gets.
+/// The `my_rights` answer cases of zone-link 0.28.1 (`vectors/my_rights.json`) and 0.34.0
+/// (`vectors/my_rights_staff.json`, with each entry's `staff`), as the zone's `res` frame for the
+/// request it gets.
 fn my_rights_answers() -> Vec<(String, Value)> {
-    let v: Value = serde_json::from_str(include_str!("vectors/my_rights.json")).expect("json");
-    v["cases"]
-        .as_array()
-        .expect("cases")
+    let files = [
+        include_str!("vectors/my_rights.json"),
+        include_str!("vectors/my_rights_staff.json"),
+    ];
+    files
         .iter()
+        .flat_map(|text| {
+            let v: Value = serde_json::from_str(text).expect("json");
+            v["cases"].as_array().expect("cases").clone()
+        })
         .filter(|c| c["op"] == "answer")
         .map(|c| {
             (
@@ -2197,7 +2203,7 @@ async fn my_rights_is_asked_of_the_zone_and_read_by_the_spec() {
         .binding
         .clone();
     let answers = my_rights_answers();
-    assert_eq!(answers.len(), 5);
+    assert_eq!(answers.len(), 6);
     for (id, res) in answers {
         let link = s.link.clone();
         let zid = zone_id.clone();

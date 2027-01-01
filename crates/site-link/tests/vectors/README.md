@@ -18,6 +18,11 @@ subspace-extensions commit 717d0ca979e1033f5afe1c299546279508869ac0. The site re
 with `rights::parse` and relays the `answer` cases' frames; the rest of `staff-levels.json` is the
 zone's side and is several megabytes, so it is not copied.
 
+`my_rights_staff.json` holds the `rights` cases and then the `my_rights` `answer` case of
+`my-rights-staff.json` (zone-link 0.34.0: each arena entry's `staff`), each copied unchanged, from
+subspace-extensions commit efbe2e0b6034a6a67b2e1d9129ba67dded122ad5. Its `may` cases are the
+zone's side and are not copied.
+
 `join.json` is subspace-extensions `conformance/vectors/zone-link/join.json` (zone-link 0.7.0: the
 `join_link` cases, a site's link into an arena from `zone_info`'s `play_url`), copied unchanged from
 commit e34914ddd0105dba22eeba4d9d371a0dcbfe0953.
