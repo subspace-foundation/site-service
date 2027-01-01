@@ -125,8 +125,9 @@ impl Accounts {
     }
 
     /// Asks `name` to be friends as the account's name `as_name`, or accepts its request. Left
-    /// out, `as_name` is the name `name` asked first; else a name already its friend; else a name
-    /// that already asked it; else the account's first name.
+    /// out, `as_name` is the name `name` asked ([`Error::AsRequired`] when it asked several); else
+    /// a name already its friend; else a name that already asked it; else the account's first
+    /// name.
     pub fn add_friend(
         &self,
         account_id: i64,
@@ -150,10 +151,23 @@ impl Accounts {
                     .ok_or(Error::NotYourName)?
             }
             None => {
-                // The name they asked; else one already their friend; else one that already
-                // asked them; else the first. So repeating an accept or an ask changes nothing.
+                // The name they asked (refused when they asked several); else one already their
+                // friend; else one that already asked them; else the first. So repeating an
+                // accept or an ask changes nothing.
                 let keys: Vec<String> = mine.iter().map(|n| rules::name_key(&n.name)).collect();
-                let mut pick = tx.first_friend_request_to(&their_key, them, account_id)?;
+                let mut asked = Vec::new();
+                for k in &keys {
+                    if tx.is_friend_request(&their_key, them, k, account_id)? {
+                        asked.push(k.clone());
+                    }
+                }
+                // Asked as two or more names: which to accept is the account's choice, not ours.
+                if asked.len() > 1 {
+                    return Err(Error::AsRequired(format!(
+                        "{their_name} asked more than one of your names; say which one to answer as."
+                    )));
+                }
+                let mut pick = asked.pop();
                 if pick.is_none() {
                     for k in &keys {
                         if tx.is_friendship(k, account_id, &their_key, them)? {
@@ -455,6 +469,51 @@ mod tests {
         assert_eq!(
             (fresh.outcome, fresh.as_name.as_str()),
             (FriendAdd::Asked, "Nova")
+        );
+    }
+
+    #[test]
+    fn two_names_asked_need_as_to_accept() {
+        let f = f();
+        f.a.add_name(&f.nova.token, "Star").expect("second name");
+        f.add(&f.vega, "Nova", None).unwrap();
+        f.clock.advance(5);
+        f.add(&f.vega, "Star", None).unwrap();
+        let Err(Error::AsRequired(why)) = f.add(&f.nova, "Vega", None) else {
+            panic!("which name to accept as is the account's choice")
+        };
+        assert_eq!(
+            why,
+            "Vega asked more than one of your names; say which one to answer as."
+        );
+        assert!(f.list(&f.nova).friends.is_empty(), "nothing accepted");
+        assert_eq!(f.add(&f.nova, "Vega", Some("Star")), Ok(FriendAdd::Friends));
+        assert_eq!(names(&f.list(&f.vega).friends), [("Star", "Vega")]);
+        assert_eq!(names(&f.list(&f.vega).outgoing), [("Nova", "Vega")]);
+        // One ask left: accepting without `as` answers it.
+        let yes = f.a.add_friend(f.id(&f.nova), "Vega", None).expect("accept");
+        assert_eq!(
+            (yes.outcome, yes.as_name.as_str()),
+            (FriendAdd::Friends, "Nova")
+        );
+    }
+
+    #[test]
+    fn an_ask_on_another_name_comes_before_a_friendship_already_made() {
+        let f = f();
+        f.a.add_name(&f.nova.token, "Star").expect("second name");
+        f.add(&f.nova, "Vega", Some("Star")).unwrap();
+        f.add(&f.vega, "Star", None).unwrap();
+        // Vega, already Star's friend, asks Nova too: a plain add by the account accepts it.
+        f.add(&f.vega, "Nova", None).unwrap();
+        let yes = f.a.add_friend(f.id(&f.nova), "Vega", None).expect("accept");
+        assert_eq!(
+            (yes.outcome, yes.as_name.as_str()),
+            (FriendAdd::Friends, "Nova")
+        );
+        assert_eq!(
+            names(&f.list(&f.vega).friends),
+            [("Nova", "Vega"), ("Star", "Vega")]
         );
     }
 

@@ -98,6 +98,9 @@ pub enum Error {
     FriendLimit(String),
     /// The account has as many requests waiting for an answer as it may; the text says so.
     RequestLimit(String),
+    /// The pilot asked more than one of the account's names: accepting needs `as`; the text says
+    /// so.
+    AsRequired(String),
     /// Storage or hashing failed; details are in the log, not here.
     Internal,
 }
@@ -172,6 +175,7 @@ impl Error {
             Error::NotFriends => "not_friends",
             Error::FriendLimit(_) => "friend_limit",
             Error::RequestLimit(_) => "request_limit",
+            Error::AsRequired(_) => "as_required",
             Error::Internal => "internal",
         }
     }
@@ -192,7 +196,8 @@ impl fmt::Display for Error {
             | Error::InvalidPost(why)
             | Error::WallLimit(why)
             | Error::FriendLimit(why)
-            | Error::RequestLimit(why) => f.write_str(why),
+            | Error::RequestLimit(why)
+            | Error::AsRequired(why) => f.write_str(why),
             Error::OwnName => f.write_str("That is one of your own pilot names."),
             Error::NotFriends => f.write_str("You are not friends, and neither of you has asked."),
             Error::NoSuchPilot => f.write_str("No pilot by that name."),

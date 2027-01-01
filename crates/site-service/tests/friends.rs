@@ -326,6 +326,29 @@ async fn repeating_an_ask_or_an_accept_on_a_second_name_sends_nothing_new() {
 }
 
 #[tokio::test]
+async fn accepting_one_of_two_names_asked_needs_as() {
+    let s = site();
+    s.add_name(&s.nova, "Star").await;
+    s.add(&s.vega, json!({"name": "Nova"})).await;
+    s.add(&s.vega, json!({"name": "Star"})).await;
+    let a = s.add(&s.nova, json!({"name": "Vega"})).await;
+    assert_eq!(
+        (a.status, a.code().as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, "as_required")
+    );
+    assert_eq!(s.list(&s.nova).await["friends"], json!([]));
+    let yes = s
+        .add(&s.nova, json!({"name": "Vega", "as": "Star"}))
+        .await
+        .json();
+    assert_eq!(
+        (yes["state"].clone(), yes["as"].clone()),
+        (json!("friends"), json!("Star"))
+    );
+    assert_eq!(names(&yes["list"], "incoming"), [pair("Vega", "Nova")]);
+}
+
+#[tokio::test]
 async fn refusals() {
     let s = site();
     s.add_name(&s.nova, "Star").await;

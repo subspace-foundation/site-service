@@ -400,7 +400,7 @@ impl From<Error> for ApiError {
             Error::InvalidProfile(_) | Error::InvalidPost(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Error::NotPostRemover => StatusCode::FORBIDDEN,
             Error::WallLimit(_) => StatusCode::TOO_MANY_REQUESTS,
-            Error::OwnName => StatusCode::UNPROCESSABLE_ENTITY,
+            Error::OwnName | Error::AsRequired(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Error::NotFriends => StatusCode::NOT_FOUND,
             Error::FriendLimit(_) | Error::RequestLimit(_) => StatusCode::CONFLICT,
             Error::Internal => StatusCode::INTERNAL_SERVER_ERROR,

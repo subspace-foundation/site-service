@@ -2614,28 +2614,6 @@ impl Tx<'_> {
             .is_some())
     }
 
-    /// Of the names `to_account` holds now, the one `from_key` (held by `from_account`) asked
-    /// first, if any.
-    pub fn first_friend_request_to(
-        &self,
-        from_key: &str,
-        from_account: i64,
-        to_account: i64,
-    ) -> Result<Option<String>, Error> {
-        Ok(self
-            .0
-            .query_row(
-                "SELECT r.to_key FROM friend_requests r
-                 JOIN pilot_names n ON n.name_key = r.to_key AND n.account_id = r.to_account
-                      AND n.released_at IS NULL
-                 WHERE r.from_key = ?1 AND r.from_account = ?2 AND r.to_account = ?3
-                 ORDER BY r.created_at, r.rowid LIMIT 1",
-                params![from_key, from_account, to_account],
-                |r| r.get(0),
-            )
-            .optional()?)
-    }
-
     /// Makes the two names friends (replacing any row a former holder of either left).
     pub fn put_friendship(
         &self,

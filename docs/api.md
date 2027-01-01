@@ -119,7 +119,7 @@ Times are Unix seconds.
 | `POST /api/me/profile` | `{name, bio?, avatar?, show_contribs?, show_arenas?}` | `200` the profile, as its owner sees it. `404 not_your_name`, `422 invalid_profile` |
 | `POST /api/admin/profiles/{name}` | `{clear_bio?, hidden?}` | Admins only. `200` the profile. `404 no_such_pilot`, `429 rate_limited` |
 | `GET /api/me/friends` | | `200 {friends, incoming, outgoing, max}`: the account's [friends](#friends) and requests |
-| `POST /api/me/friends` | `{name, as?}` | Asks `name` to be friends as the account's name `as`, or accepts its request. `200 {message, state, name, as, list}`: `state` is `asked` or `friends`, `list` as `GET`. `404 no_such_pilot` (also a hidden profile, unless it asked), `404 not_your_name`, `422 own_name`, `409 request_limit`, `409 friend_limit`, `429 rate_limited` |
+| `POST /api/me/friends` | `{name, as?}` | Asks `name` to be friends as the account's name `as`, or accepts its request. `200 {message, state, name, as, list}`: `state` is `asked` or `friends`, `list` as `GET`. `404 no_such_pilot` (also a hidden profile, unless it asked), `404 not_your_name`, `422 own_name`, `422 as_required` (it asked more than one of the account's names: say which), `409 request_limit`, `409 friend_limit`, `429 rate_limited` |
 | `DELETE /api/me/friends/{name}[?as=]` | | Ends the friendship between `name` and the account's name `as` (every name of the account when left out), and removes requests between them either way. `200 {message, ended, withdrawn, declined, list}`. `404 no_such_pilot` (also a hidden profile with nothing between them), `404 not_your_name`, `404 not_friends` (nothing between them), `400 bad_request` for another query member, `429 rate_limited` |
 | `GET /u/{name}` | | Public. An upload, only ever as a download (see [Owner uploads](#owner-uploads)); `404` for any other name |
 | `GET /a/{name}` | | Public. An Armory file something still names, only ever as a download, on the upload host only (see [Armory files](#armory-files)); `404` for any other name |
@@ -983,9 +983,10 @@ the viewer is signed in; `max` is the longest message.
 ## Friends
 
 Friends join pilot names, not accounts. A signed-in account asks a name to be friends as one of
-its own names (`as`; when left out, the name that name asked first, else one of the account's
-names already its friend, else one that already asked it, else the account's first name, so
-repeating an ask or an accept changes nothing), and each side sees only the two names joined: never which other names share an account.
+its own names (`as`; when left out, the name that name asked, else one of the account's names
+already its friend, else one that already asked it, else the account's first name, so repeating
+an ask or an accept changes nothing; when that name asked two or more of the account's names,
+accepting needs `as`: `422 as_required`), and each side sees only the two names joined: never which other names share an account.
 One account may be friends with a name as several of its names; each is a friendship of its own.
 
 - **Asking and accepting**: a name asks, and the other accepts by asking back (or both ask): they
