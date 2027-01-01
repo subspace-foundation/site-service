@@ -82,6 +82,10 @@ pub enum Scope {
     WallRemovals,
     /// Profile moderation by one admin.
     ProfileModeration,
+    /// Friend requests and acceptances by one account.
+    FriendAdds,
+    /// Friendships ended and requests withdrawn or turned down by one account.
+    FriendRemovals,
 }
 
 /// A limit: `burst` actions at once, refilled evenly over `per_secs`.
@@ -125,6 +129,8 @@ impl Scope {
             Scope::ProfileWrites => l(30, 3600),
             Scope::WallRemovals => l(60, 3600),
             Scope::ProfileModeration => l(120, 3600),
+            Scope::FriendAdds => l(30, 3600),
+            Scope::FriendRemovals => l(60, 3600),
         }
     }
 }

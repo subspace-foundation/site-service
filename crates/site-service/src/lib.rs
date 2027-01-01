@@ -11,6 +11,7 @@ mod board;
 pub mod config;
 pub mod features;
 mod foundry;
+mod friends;
 mod link;
 pub mod mailers;
 pub mod names;
@@ -300,6 +301,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/me/profile", post(profiles::save_profile))
         .route("/api/admin/profiles/{name}", post(profiles::moderate))
+        .route("/api/me/friends", get(friends::list).post(friends::add))
+        .route("/api/me/friends/{name}", delete(friends::remove))
         .route("/u/{name}", get(uploads::serve))
         .route("/a/{name}", get(uploads::serve_armory))
         .route("/link/v1", get(link::zone_socket))
@@ -397,6 +400,9 @@ impl From<Error> for ApiError {
             Error::InvalidProfile(_) | Error::InvalidPost(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Error::NotPostRemover => StatusCode::FORBIDDEN,
             Error::WallLimit(_) => StatusCode::TOO_MANY_REQUESTS,
+            Error::OwnName | Error::AsRequired(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Error::NotFriends => StatusCode::NOT_FOUND,
+            Error::FriendLimit(_) | Error::RequestLimit(_) => StatusCode::CONFLICT,
             Error::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
         let mut out = Self::new(status, e.code(), e.to_string());

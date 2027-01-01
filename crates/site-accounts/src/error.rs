@@ -90,6 +90,17 @@ pub enum Error {
     NotPostRemover,
     /// The account has left as many wall messages as it may for now; the text says so.
     WallLimit(String),
+    /// That pilot name is one of the account's own: it can't be its friend.
+    OwnName,
+    /// The two pilot names are not friends, and neither has asked the other.
+    NotFriends,
+    /// A friendship would go over the most friends an account may have; the text says so.
+    FriendLimit(String),
+    /// The account has as many requests waiting for an answer as it may; the text says so.
+    RequestLimit(String),
+    /// The pilot asked more than one of the account's names: accepting needs `as`; the text says
+    /// so.
+    AsRequired(String),
     /// Storage or hashing failed; details are in the log, not here.
     Internal,
 }
@@ -160,6 +171,11 @@ impl Error {
             Error::NoSuchPost => "no_such_post",
             Error::NotPostRemover => "not_yours",
             Error::WallLimit(_) => "wall_limit",
+            Error::OwnName => "own_name",
+            Error::NotFriends => "not_friends",
+            Error::FriendLimit(_) => "friend_limit",
+            Error::RequestLimit(_) => "request_limit",
+            Error::AsRequired(_) => "as_required",
             Error::Internal => "internal",
         }
     }
@@ -178,7 +194,12 @@ impl fmt::Display for Error {
             | Error::SuggestLimit(why)
             | Error::InvalidProfile(why)
             | Error::InvalidPost(why)
-            | Error::WallLimit(why) => f.write_str(why),
+            | Error::WallLimit(why)
+            | Error::FriendLimit(why)
+            | Error::RequestLimit(why)
+            | Error::AsRequired(why) => f.write_str(why),
+            Error::OwnName => f.write_str("That is one of your own pilot names."),
+            Error::NotFriends => f.write_str("You are not friends, and neither of you has asked."),
             Error::NoSuchPilot => f.write_str("No pilot by that name."),
             Error::NoSuchPost => f.write_str("That message is gone."),
             Error::NotPostRemover => f.write_str(

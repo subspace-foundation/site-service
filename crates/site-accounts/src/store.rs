@@ -42,7 +42,37 @@ use crate::error::Error;
 /// - 18: a biller zone's token-login trust (`biller_zones.token_logins`, off for every zone).
 /// - 19: pilot profiles (`pilot_profiles`), their walls (`wall_posts`) and who each wall message
 ///   @mentions (`wall_mentions`); see `crate::profiles`.
-pub const SCHEMA_VERSION: i64 = 19;
+/// - 20: friends (`friendships`) and requests to be friends (`friend_requests`), between pilot
+///   names; see `crate::friends`.
+pub const SCHEMA_VERSION: i64 = 20;
+
+/// Schema 20: friends (`crate::friends`). A friendship or a request joins two pilot names, each
+/// with the account that held it when it was made; it counts only while both accounts still hold
+/// those names (a released name's rows are removed with it). A friendship's pair is stored once,
+/// `a_key` before `b_key`.
+const SCHEMA_20: &str = "
+CREATE TABLE friendships (
+    a_key     TEXT NOT NULL,
+    a_account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    b_key     TEXT NOT NULL,
+    b_account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    since     INTEGER NOT NULL,
+    PRIMARY KEY (a_key, b_key)
+);
+CREATE INDEX friendships_a_account ON friendships(a_account);
+CREATE INDEX friendships_b_account ON friendships(b_account);
+
+CREATE TABLE friend_requests (
+    from_key     TEXT NOT NULL,
+    from_account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    to_key       TEXT NOT NULL,
+    to_account   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    created_at   INTEGER NOT NULL,
+    PRIMARY KEY (from_key, to_key)
+);
+CREATE INDEX friend_requests_from ON friend_requests(from_account);
+CREATE INDEX friend_requests_to ON friend_requests(to_account);
+";
 
 /// Schema 19: pilot profiles and their walls (`crate::profiles`). A profile and a wall belong to a
 /// pilot name while one account holds it: each row keeps that account, and a name that changes
@@ -829,6 +859,12 @@ impl Store {
             let tx = self.db.transaction()?;
             tx.execute_batch(SCHEMA_19)?;
             tx.execute_batch("PRAGMA user_version = 19")?;
+            tx.commit()?;
+        }
+        if version < 20 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_20)?;
+            tx.execute_batch("PRAGMA user_version = 20")?;
             tx.commit()?;
         }
         Ok(())
@@ -2451,6 +2487,215 @@ impl Tx<'_> {
     }
 }
 
+/// A friendship or a request to be friends, as one account sees it (`crate::friends`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FriendRow {
+    /// The account's own pilot name in it, as held now.
+    pub mine: String,
+    /// The other pilot name, as held now.
+    pub theirs: String,
+    /// When it was made (Unix seconds).
+    pub at: i64,
+}
+
+/// The friendships of account `?1`: its own name, the other name (each as held now) and since. A
+/// row counts only while both accounts still hold their names, as the joins check.
+const FRIENDSHIPS_OF: &str = "
+SELECT me.name, them.name, x.at FROM (
+    SELECT a_key AS my_key, b_key AS their_key, b_account AS their_account, since AS at
+      FROM friendships WHERE a_account = ?1
+    UNION ALL
+    SELECT b_key, a_key, a_account, since FROM friendships WHERE b_account = ?1
+) x
+JOIN pilot_names me ON me.name_key = x.my_key AND me.account_id = ?1 AND me.released_at IS NULL
+JOIN pilot_names them ON them.name_key = x.their_key AND them.account_id = x.their_account
+     AND them.released_at IS NULL";
+
+/// The requests account `?1` has had (`to`) or sent (`from`); `{me}` and `{them}` are the sides.
+fn requests_sql(me: &str, them: &str) -> String {
+    format!(
+        "SELECT me.name, them.name, r.created_at FROM friend_requests r
+         JOIN pilot_names me ON me.name_key = r.{me}_key AND me.account_id = r.{me}_account
+              AND me.released_at IS NULL
+         JOIN pilot_names them ON them.name_key = r.{them}_key AND them.account_id = r.{them}_account
+              AND them.released_at IS NULL
+         WHERE r.{me}_account = ?1"
+    )
+}
+
+/// A friendship's two sides in stored order.
+fn pair<'a>(k1: &'a str, acc1: i64, k2: &'a str, acc2: i64) -> (&'a str, i64, &'a str, i64) {
+    if k1 < k2 {
+        (k1, acc1, k2, acc2)
+    } else {
+        (k2, acc2, k1, acc1)
+    }
+}
+
+/// Friends and requests to be friends (`crate::friends`).
+impl Tx<'_> {
+    fn friend_rows(&self, sql: &str, account: i64) -> Result<Vec<FriendRow>, Error> {
+        let mut st = self.0.prepare(sql)?;
+        let rows = st.query_map(params![account], |r| {
+            Ok(FriendRow {
+                mine: r.get(0)?,
+                theirs: r.get(1)?,
+                at: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The account's friendships.
+    pub fn friendships_of(&self, account: i64) -> Result<Vec<FriendRow>, Error> {
+        self.friend_rows(FRIENDSHIPS_OF, account)
+    }
+
+    /// The requests the account has had.
+    pub fn friend_requests_to(&self, account: i64) -> Result<Vec<FriendRow>, Error> {
+        self.friend_rows(&requests_sql("to", "from"), account)
+    }
+
+    /// The requests the account has sent that wait for an answer.
+    pub fn friend_requests_from(&self, account: i64) -> Result<Vec<FriendRow>, Error> {
+        self.friend_rows(&requests_sql("from", "to"), account)
+    }
+
+    /// How many friendships the account has, over all its names.
+    pub fn friend_count(&self, account: i64) -> Result<i64, Error> {
+        Ok(self.0.query_row(
+            &format!("SELECT COUNT(*) FROM ({FRIENDSHIPS_OF})"),
+            params![account],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// How many of the account's requests wait for an answer, over all its names.
+    pub fn friend_requests_waiting(&self, account: i64) -> Result<i64, Error> {
+        Ok(self.0.query_row(
+            &format!("SELECT COUNT(*) FROM ({})", requests_sql("from", "to")),
+            params![account],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Whether the two names, held by those accounts, are friends.
+    pub fn is_friendship(&self, k1: &str, acc1: i64, k2: &str, acc2: i64) -> Result<bool, Error> {
+        let (a, aa, b, ba) = pair(k1, acc1, k2, acc2);
+        Ok(self
+            .0
+            .query_row(
+                "SELECT 1 FROM friendships
+                 WHERE a_key = ?1 AND a_account = ?2 AND b_key = ?3 AND b_account = ?4",
+                params![a, aa, b, ba],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Whether one name, held by that account, asked the other.
+    pub fn is_friend_request(
+        &self,
+        from_key: &str,
+        from_account: i64,
+        to_key: &str,
+        to_account: i64,
+    ) -> Result<bool, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT 1 FROM friend_requests
+                 WHERE from_key = ?1 AND from_account = ?2 AND to_key = ?3 AND to_account = ?4",
+                params![from_key, from_account, to_key, to_account],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Makes the two names friends (replacing any row a former holder of either left).
+    pub fn put_friendship(
+        &self,
+        k1: &str,
+        acc1: i64,
+        k2: &str,
+        acc2: i64,
+        now: i64,
+    ) -> Result<(), Error> {
+        let (a, aa, b, ba) = pair(k1, acc1, k2, acc2);
+        self.0.execute(
+            "INSERT INTO friendships (a_key, a_account, b_key, b_account, since)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(a_key, b_key) DO UPDATE SET
+                a_account = excluded.a_account, b_account = excluded.b_account,
+                since = excluded.since",
+            params![a, aa, b, ba, now],
+        )?;
+        Ok(())
+    }
+
+    /// Records a request (replacing any row a former holder of either name left).
+    pub fn put_friend_request(
+        &self,
+        from_key: &str,
+        from_account: i64,
+        to_key: &str,
+        to_account: i64,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.0.execute(
+            "INSERT INTO friend_requests (from_key, from_account, to_key, to_account, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(from_key, to_key) DO UPDATE SET
+                from_account = excluded.from_account, to_account = excluded.to_account,
+                created_at = excluded.created_at",
+            params![from_key, from_account, to_key, to_account, now],
+        )?;
+        Ok(())
+    }
+
+    /// Ends the two names' friendship; whether there was one.
+    pub fn drop_friendship(&self, k1: &str, acc1: i64, k2: &str, acc2: i64) -> Result<bool, Error> {
+        let (a, aa, b, ba) = pair(k1, acc1, k2, acc2);
+        Ok(self.0.execute(
+            "DELETE FROM friendships
+             WHERE a_key = ?1 AND a_account = ?2 AND b_key = ?3 AND b_account = ?4",
+            params![a, aa, b, ba],
+        )? > 0)
+    }
+
+    /// Removes one name's request to the other; whether there was one.
+    pub fn drop_friend_request(
+        &self,
+        from_key: &str,
+        from_account: i64,
+        to_key: &str,
+        to_account: i64,
+    ) -> Result<bool, Error> {
+        Ok(self.0.execute(
+            "DELETE FROM friend_requests
+             WHERE from_key = ?1 AND from_account = ?2 AND to_key = ?3 AND to_account = ?4",
+            params![from_key, from_account, to_key, to_account],
+        )? > 0)
+    }
+
+    /// Ends every friendship and request of a name its account is releasing.
+    pub fn drop_name_friends(&self, name_key: &str, account: i64) -> Result<(), Error> {
+        self.0.execute(
+            "DELETE FROM friendships
+             WHERE (a_key = ?1 AND a_account = ?2) OR (b_key = ?1 AND b_account = ?2)",
+            params![name_key, account],
+        )?;
+        self.0.execute(
+            "DELETE FROM friend_requests
+             WHERE (from_key = ?1 AND from_account = ?2) OR (to_key = ?1 AND to_account = ?2)",
+            params![name_key, account],
+        )?;
+        Ok(())
+    }
+}
+
 /// The features board (`crate::board`).
 impl Tx<'_> {
     /// A new card with its author's up vote; its id.
@@ -2635,14 +2880,18 @@ impl Tx<'_> {
 
 #[cfg(test)]
 mod tests {
-    const DROP_19: &str =
-        "DROP TABLE wall_mentions; DROP TABLE wall_posts; DROP TABLE pilot_profiles;";
-    /// Takes a full database back before schema 18 (and 19).
-    const DROP_18: &str =
-        "DROP TABLE wall_mentions; DROP TABLE wall_posts; DROP TABLE pilot_profiles;
+    /// Takes a full database back before schema 20.
+    const DROP_20: &str = "DROP TABLE friend_requests; DROP TABLE friendships;";
+    /// Takes a full database back before schema 19 (and 20).
+    const DROP_19: &str = "DROP TABLE friend_requests; DROP TABLE friendships;
+                           DROP TABLE wall_mentions; DROP TABLE wall_posts; DROP TABLE pilot_profiles;";
+    /// Takes a full database back before schema 18 (and 19, 20).
+    const DROP_18: &str = "DROP TABLE friend_requests; DROP TABLE friendships;
+                           DROP TABLE wall_mentions; DROP TABLE wall_posts; DROP TABLE pilot_profiles;
                            ALTER TABLE biller_zones DROP COLUMN token_logins;";
-    /// Takes a full database back before schema 16 (and 17 to 19), for a test of an older one.
-    const DROP_16: &str = "DROP TABLE wall_mentions; DROP TABLE wall_posts; DROP TABLE pilot_profiles;
+    /// Takes a full database back before schema 16 (and 17 to 20), for a test of an older one.
+    const DROP_16: &str = "DROP TABLE friend_requests; DROP TABLE friendships;
+                           DROP TABLE wall_mentions; DROP TABLE wall_posts; DROP TABLE pilot_profiles;
                            ALTER TABLE biller_zones DROP COLUMN token_logins;
                            DROP TABLE board_votes; DROP TABLE board_milestones; DROP TABLE board_items;
                            ALTER TABLE link_arenas DROP COLUMN privacy;";
@@ -2872,6 +3121,67 @@ mod tests {
         assert_eq!(tx.armory_item(1, "x").expect("read"), Some(row));
         tx.commit().expect("commit");
         drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_20_adds_no_friends_and_keeps_the_accounts() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v19-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v19.db");
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).expect("new"));
+        {
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_20).expect("back before schema 20");
+            c.execute_batch(
+                "PRAGMA user_version = 19;
+                 INSERT INTO accounts (id, email, email_key, email_verified_at, password_hash,
+                                       created_at, password_changed_at)
+                 VALUES (1, 'nova@example.org', 'nova@example.org', 5, 'x', 5, 5),
+                        (2, 'vega@example.org', 'vega@example.org', 5, 'x', 5, 5);
+                 INSERT INTO pilot_names (name_key, name, account_id, created_at)
+                 VALUES ('nova', 'Nova', 1, 5), ('vega', 'Vega', 2, 5);",
+            )
+            .expect("v19");
+        }
+        let mut s = Store::open(&path).expect("migrate");
+        let v: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("version");
+        assert_eq!(v, SCHEMA_VERSION);
+        let tx = s.tx().expect("tx");
+        assert_eq!(
+            tx.name_holding("vega").expect("name"),
+            Some((2, "Vega".into(), 5))
+        );
+        assert!(tx.friendships_of(1).expect("friends").is_empty());
+        assert!(tx.friend_requests_to(2).expect("requests").is_empty());
+        tx.put_friend_request("nova", 1, "vega", 2, 9).expect("ask");
+        tx.put_friendship("vega", 2, "nova", 1, 9).expect("friends");
+        let row = FriendRow {
+            mine: "Vega".into(),
+            theirs: "Nova".into(),
+            at: 9,
+        };
+        assert_eq!(
+            tx.friendships_of(2).expect("friends"),
+            std::slice::from_ref(&row)
+        );
+        assert_eq!(tx.friend_requests_to(2).expect("requests"), [row]);
+        tx.commit().expect("commit");
+        // They go with either account.
+        s.db.execute("DELETE FROM accounts WHERE id = 1", [])
+            .expect("delete");
+        let left: i64 = s
+            .db
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM friendships) + (SELECT COUNT(*) FROM friend_requests)",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count");
+        assert_eq!(left, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
