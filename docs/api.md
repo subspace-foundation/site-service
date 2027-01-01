@@ -69,7 +69,7 @@ Times are Unix seconds.
 | `POST /api/me/zones/{zone_id}/ops` | `{op, args?, binding?}`; `op` one of the read ops `zone_info`, `list_arenas`, `get_settings`, `get_map`, `list_files`, `my_rights` (0.28.0), or the feature ops `list_features`, `check_feature`, `install_feature`, `configure_feature`, `update_feature`, `remove_feature`, `feature_log`, the zone-pack ops `list_zone_packs` and `configure_zone_pack` (0.23.0), or the arena ops `request_arena`, `arena_status`, `list_my_arenas`, `arena_log`, `approve_arena`, `decline_arena`, `suspend_arena`, `archive_arena`, `revive_arena`, `transfer_arena`, `adopt_arena` (0.20.1), `create_arena`, `set_arena_limit`, `list_arena_limits` (0.21.0), or the owner writes `set_arena_settings`, `set_arena_map`, `add_arena_file`, `remove_arena_file`, `set_arena_pack` and `arena_content`, or the bot ops `list_bots` and `set_bots`, or the co-moderator ops `add_arena_comod` and `remove_arena_comod`, or the owner feature ops `install_arena_feature`, `set_arena_feature_settings` and `remove_arena_feature`, or the control ops `arena_controls`, `set_arena_privacy`, `restart_arena`, `cancel_restart` and `set_arena_messages`, or the owner script ops `list_arena_scripts`, `get_arena_script`, `set_arena_script`, `remove_arena_script`, `set_arena_script_enabled`, `arena_script_log` and `wipe_arena_script_data` (0.27.0), or the owner timer ops `get_arena_timers` and `set_arena_timers` (0.32.0), or the owner look ops `arena_zone_packs` and `set_arena_zone_pack` (0.41.0) (spec `zone-link` 0.21.0; see [Feature operations](#feature-operations), [Arenas](#arenas), [Owner writes](#owner-writes), [Owner features](#owner-features), [Bots](#bots), [Co-moderators](#co-moderators), [Arena controls](#arena-controls), [Owner scripts and timers](#owner-scripts-and-timers) and [Owner zone pack looks](#owner-zone-pack-looks)). The session is checked before the body is read; the body may then be up to 192 KiB, for a script's source, and must arrive within 30 seconds (`408 request_timeout`). Other JSON requests keep 16 KiB; the upload routes, which take a file as the body, have their own limits (an owner upload 2 MiB for a map and 5 MiB for a file or pack, an Armory file up to 5 MiB by kind) | `200 {ok: <the zone's result>}`, or for `install_feature` and `update_feature` with `Accept: text/event-stream` a stream of events. The zone's refusal is `error.code` `zone_error` with its own code in `error.zone_code` and the spec's other members of a feature or arena op's error (`stage`, `rolled_back`, `arena`, `check`, `unmet`, `settings`, `by`, `limit`, `section`, `key`, `index`, `errors`, `field`) in `error.detail`, cut to size (text to 300 characters, lists to 64 items) and at most 4 KiB in all, or `{"omitted": true}` past that; `no_binding`, `zone_offline`, `zone_busy`, `zone_timeout` are the site's |
 | `GET /api/me/zones/{zone_id}/rights[?binding=]` | | `200 {ok: {zone, arenas}}`: what the account's player there (that binding, or its first) may do, asked of the zone now; `200 {ok: null}` when the zone does not offer `my_rights` (see [Staff rights](#staff-rights)). The zone's refusal is `zone_error` as for `ops`; `502 zone_bad_answer` when its answer is not a `my_rights` result |
 | `GET /api/me/zones/{zone_id}/catalogue[?binding=]` | | `200 {features: [...], blocked, installed_known}`: the Foundation's feature catalogue, each entry marked for this zone (see [Feature operations](#feature-operations)) |
-| `GET /api/arenas[?zone=&q=&name=&after=&limit=]` | | Public; a session is optional (a signed-in viewer also gets its own hidden and invite-only arenas). `200 {arenas: [...], next}`: the [arena directory](#the-arena-directory), active owned arenas of every linked zone that are not hidden or invite only, most recently changed first. `400 bad_request` for a bad query |
+| `GET /api/arenas[?zone=&q=&name=&owner=&after=&limit=]` | | Public; a session is optional (a signed-in viewer also gets its own hidden and invite-only arenas). `200 {arenas: [...], next}`: the [arena directory](#the-arena-directory), active owned arenas of every linked zone that are not hidden or invite only, most recently changed first. `400 bad_request` for a bad query |
 | `GET /api/zones/{zone_id}/arenas` | | Public, no session. `200 {arenas: [{name, owner, pitch, created, comods}]}`: the linked zone's active owned arenas that are not hidden or invite only, each with its co-moderators (player names in lower case, `[]` for none), by name (see [Arenas](#arenas)); `404 not_found` for a zone that is not linked |
 | `POST /api/me/uploads?kind=map\|file\|pack` | the file itself as the body | `201 {name, kind, url, size, sha256, created_at, expires_at}`: kept for an owner write to name by `url` and `sha256` (see [Owner uploads](#owner-uploads)). Needs the site's `Origin` and an arena the account owns. `403 not_an_owner`, `413 too_large`, `422 invalid_file` (not a file of that kind), `429 limit_reached` (`error.detail.limit` `"per_day"`), `409 limit_reached` (`"storage"`), `507 limit_reached` (`"site"`); `404 not_found` when the site takes no uploads |
 | `GET /api/me/uploads` | | `200 {uploads: [...], limits: {map, file, pack, per_day, storage, keep_days}}`, newest first |
@@ -95,7 +95,7 @@ Times are Unix seconds.
 | `DELETE /api/me/armory/sets/{id}` | | `204`; its items stay in the Armory, in no set. `404 no_such_set` |
 | `PUT /api/me/armory/sets/{id}/items` | `{item, in}` | `200` the set: with `in: true` the item goes at its end (out of any other set); with `in: false` it comes out. `422 invalid_item` (not in this set), `404 no_such_set`, `404 no_such_item` |
 | `POST /api/me/armory/sets/{id}/apply` | `{ships?, preview?}` | `200 {steps: [{item, name, slot, ship, over, replaces, same}], skipped: [{item, name, why}], applied}`: wears the set (see [Wearing Armory items](#wearing-armory-items)), or with `preview: true` only says what it would do. `ships` maps a ship item's id to its ship (1 to 8, or 0 to leave it out). `422 invalid_item` (two ships on one ship: nothing changes), `404 no_such_set` |
-| `GET /api/foundry[?kind=mode&feature=&page=]` | | Public. `200 {items: [{fid, kind, name, made_by, feature, size, shared_at, updated_at, mine?, kept?}], page, next, per_page}`: newest share first. `400 bad_request` for another kind, a feature that is not a feature id, or a page below 1 |
+| `GET /api/foundry[?kind=mode&feature=&made_by=&page=]` | | Public. `200 {items: [{fid, kind, name, made_by, feature, size, shared_at, updated_at, mine?, kept?}], page, next, per_page}`: newest share first; `made_by` keeps one pilot's work (see [Foundry](#foundry)). `400 bad_request` for another kind, a feature that is not a feature id, a maker that is not 3 to 19 characters on one line (a blank one too), or a page below 1 |
 | `GET /api/foundry/{fid}` | | Public. `200` the item with its `mode`; `404 not_shared` |
 | `GET /api/foundry/{fid}/file` | | Public. `200` a shared file's bytes on the site's own origin, with the download headers of `/a/`; `404 not_shared` for a game mode, as for an item that is not shared, is under review or was taken down. Limited as `GET /api/foundry/{fid}` |
 | `POST /api/foundry/{fid}/keep` | | `201` the copy, now in the account's Armory. `404 not_shared`, `409 own_item`, `409 already_kept`, `409 armory_full` |
@@ -111,6 +111,13 @@ Times are Unix seconds.
 | `POST /api/board/merge` | `{id, into}` | Staff. `200 {message, card}`, the card kept. `403 staff_only`, `404 no_such_card`, `422 invalid_card` |
 | `POST /api/board/remove` | `{id}` | Staff. `200 {message}`. `403 staff_only`, `404 no_such_card` |
 | `POST /api/board/milestones` | `{milestones: [{title, state, note?}]}` | Staff. `200 {message, milestones}`: the whole path, replaced. `403 staff_only`, `422 invalid_card` |
+| `GET /api/profiles/{name}` | | Public; a session is optional. `200` the [pilot profile](#pilot-profiles). `404 no_such_pilot` when nobody holds the name, or its profile is hidden and the viewer is neither its owner nor an admin |
+| `GET /api/profiles/{name}/avatar` | | Public; a session is optional. `200` the avatar's image, as a download (a ship sheet of 10 by 4 frames of 36 pixels). `404 no_such_pilot` when the pilot has no avatar, or as above |
+| `GET /api/profiles/{name}/wall[?before=]` | | Public; a session is optional. `200 {posts, more, can_post, max}`: a page of the wall, newest thread first. `400 bad_request` for a bad query, `404 no_such_pilot` as above |
+| `POST /api/profiles/{name}/wall` | `{text, reply_to?, as?}` | `200 {message, post}`. `404 no_such_pilot`, `404 not_your_name` (`as` is not one of the account's names), `404 no_such_post` (`reply_to` is gone or on another wall), `422 invalid_post` (also a full thread), `429 wall_limit` |
+| `DELETE /api/profiles/{name}/wall/{id}` | | `204`. `403 not_yours`, `429 rate_limited`, `404 no_such_post` (also any message on a hidden wall, except to its owner and admins) |
+| `POST /api/me/profile` | `{name, bio?, avatar?, show_contribs?, show_arenas?}` | `200` the profile, as its owner sees it. `404 not_your_name`, `422 invalid_profile` |
+| `POST /api/admin/profiles/{name}` | `{clear_bio?, hidden?}` | Admins only. `200` the profile. `404 no_such_pilot`, `429 rate_limited` |
 | `GET /u/{name}` | | Public. An upload, only ever as a download (see [Owner uploads](#owner-uploads)); `404` for any other name |
 | `GET /a/{name}` | | Public. An Armory file something still names, only ever as a download, on the upload host only (see [Armory files](#armory-files)); `404` for any other name |
 | `GET /api/zones/{zone_id}/arena-log[?after=&arena=]` | | Public, no session. `200 {events: [{seq, at, arena, kind, owner, by, reason, change?}]}`: the linked zone's arena log as the site has it, events with `seq` above `after` (default 0), of `arena` only if given, oldest first, at most 200. `400 bad_request` for an unknown query member or a name that is not an arena name |
@@ -159,6 +166,11 @@ Token buckets, per client address (IPv6: per /64) and per target:
 | Public arena directory, list and log reads | client address | 60 a minute, shared |
 | Features board reads | client address | 60 a minute |
 | Features board votes | account | 60 a minute |
+| Pilot profile, avatar and wall reads | client address | 120 a minute, shared |
+| Profile saves | account | 30 an hour |
+| Wall message removals | account | 60 an hour |
+| Profile moderation | admin | 120 an hour |
+| Wall messages | account | one in 15 seconds, 30 an hour (`429 wall_limit`) |
 
 Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not count against the
 account. A reset asked for by pilot name counts against the name, not the account's address:
@@ -294,6 +306,7 @@ last answers the site relayed for a signed-in page (`zone_info` and `list_arenas
 | `q` | Only arenas whose name or pitch holds this text, ASCII letters in any case; at most 64 characters, on one line. |
 | `name` | Only arenas of exactly this name (one per zone; with `zone`, at most one), ASCII letters in any case: a page that wants one arena's entry (its `join`) asks for it by name, rather than searching with `q`. 1 to 64 characters, on one line. |
 | `after` | The page after this one: a page's `next`, as given. |
+| `owner` | Only the arenas of this Foundation pilot, for the pilot's profile: arenas whose owner is this name (ASCII letters in any case) in a zone where that name is bound to the account holding the pilot name now. A zone's player of the same name who is not that pilot never counts, and neither do the account's other names, so the answer says nothing the profile doesn't already. 3 to 19 characters, on one line. |
 | `limit` | At most this many, 1 to 100 (default 50). |
 
 Each entry:
@@ -830,8 +843,10 @@ The Foundry is what accounts share from their Armory for everyone to browse.
   item credited to one of the account's own pilot names can be shared: a copy kept from someone
   else is credited again first. An account shares at most 20 times in any 24 hours, and at most
   100 items at once (`429 share_limit`, `409 shared_full`).
-- **Browsing** is public: newest share first, 24 a page, by `kind` and by `feature` id. For a
-  signed-in caller each item also says whether it is theirs (`mine`) and the id of the copy they
+- **Browsing** is public: newest share first, 24 a page, by `kind`, by `feature` id, and by
+  `made_by`: only items credited to that pilot name (ASCII letters in any case) and shared by the
+  account that holds the name now, so a name that changes hands doesn't bring its old holder's
+  work to the new holder's profile. For a signed-in caller each item also says whether it is theirs (`mine`) and the id of the copy they
   kept (`kept`, `null` if none). Pages go up to 500.
 - **Keeping a copy** puts the snapshot in the caller's Armory, still credited to its maker, with
   `kept_from`. It counts against the Armory's limit, once per shared item.
@@ -885,6 +900,80 @@ The worker must bind each id to that owner and return `account_id` and `kind` on
 `GET /jobs/{id}`. Finished jobs include an Armory `credit` object and, for graphics,
 `sheet`. `GET /jobs/{id}/file` supplies the raw result. The worker must accept HTTP/1.0
 and send Content-Length. An unavailable worker returns 502.
+
+## Pilot profiles
+
+Each pilot name has a public profile and a wall while an account holds it. A name that changes
+hands starts with neither: what the old holder wrote stays with the old holder's account and is
+never shown again. Everything is plain text, stored as typed: pages insert it as text.
+
+- **Reading** is public and tells nothing else about the account: never its email, ids, sign-in
+  times or its other pilot names.
+- **Saving**: only the account holding the name. `bio` is at most 280 characters (lines kept,
+  other control characters go); `avatar` is the id of one of the account's own Armory graphics on
+  a ship sheet (`ship1` to `ship8`), or `null` for none; `show_contribs` and `show_arenas` (both
+  `true` at first) say whether a page shows the pilot's Foundry work
+  (`GET /api/foundry?made_by=`) and arenas (`GET /api/arenas?owner=`). Those listings are public
+  either way, as the whole Foundry and directory are: neither the flags nor a hide change them.
+  An avatar whose Armory item is removed, or is no longer a ship sheet, stops showing. It is
+  served as a download named `avatar` with the file's extension, not by its Armory file name,
+  with `Cache-Control: private, no-cache`. A profile says only whether it has an avatar: the
+  Armory item's id, which would say which profiles share an account, goes only to its owner.
+- **Moderation**: the site's admins clear a bio and hide or show a profile. A hidden profile and
+  its wall read as `404 no_such_pilot` to everyone but the owner and admins, and take no wall
+  messages from anyone else, nor removals (`404 no_such_post`, whoever wrote the message). Its
+  avatar, like the profile, shows only to the owner and admins. The owner's saves never undo a
+  hide. Each moderation is logged under the `admin` target.
+- **The wall**: a signed-in account leaves a message of 1 to 300 characters (after trimming) on
+  any profile it can see, its own too, as one of its pilot names (`as`; its first when left out).
+  A reply (`reply_to`) goes under the message that starts its thread, one level deep; a thread
+  takes at most 50 replies (`422 invalid_post`). Each `@` that doesn't follow a letter or digit,
+  followed by a held pilot name that ends where a word does, records a mention of that name (the
+  longest that fits), for the inbox: each name once, at most 5 a message, from the message's first
+  10 such `@` signs. Two names of one account are two mentions, so a message never says which
+  names share an account. An account leaves at most one message in 15 seconds and 30 in an hour.
+- **Removing**: a message's author, the wall's owner or an admin. A removed message is kept,
+  marked, and never shown again; removing one that starts a thread hides its replies too.
+- **Names that change hands**: a message keeps the name it was left as, but `author_linked` is
+  `false` once the account that left it no longer holds that name, so a page shows it without a
+  link to whoever holds it later. Mentions list only names still held by the account they were
+  mentioned as.
+
+Removing an account removes its profiles, its walls, and the messages it left with their replies.
+
+A profile:
+
+```json
+{
+  "name": "Nova", "since": 1800000000,
+  "bio": "Flies fast.", "avatar": true,
+  "show": {"contribs": true, "arenas": true},
+  "hidden": false, "mine": true, "staff": false,
+  "max": {"bio": 280},
+  "avatar_id": "k3v9q2",
+  "choices": [{"id": "k3v9q2", "name": "Red", "sheet": "ship2"}]
+}
+```
+
+`since` is when the account took the name. `avatar` says whether there is one; its image is at
+`GET /api/profiles/{name}/avatar`. `avatar_id` (the item shown, or `null`) and `choices` (the
+graphics it may pick) are only for the owner.
+
+A wall message:
+
+```json
+{
+  "id": 12, "author": "Vega", "author_linked": true, "text": "Hi @Nova.",
+  "created_at": 1800000100, "parent_id": null, "mentions": ["Nova"], "can_remove": false,
+  "replies": [{"id": 13, "author": "Nova", "author_linked": true, "text": "Thanks.",
+               "created_at": 1800000130, "parent_id": 12, "mentions": [],
+               "can_remove": false, "replies": []}]
+}
+```
+
+A page has at most 20 threads, each with all its replies, oldest first. `more` says whether
+older threads are left: ask again with `before`, the last thread's `id`. `can_post` says whether
+the viewer is signed in; `max` is the longest message.
 
 ## Features board
 

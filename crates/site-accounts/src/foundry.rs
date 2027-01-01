@@ -313,13 +313,33 @@ impl Accounts {
         page: i64,
         viewer: Option<i64>,
     ) -> Result<(Vec<Listed>, Option<i64>), Error> {
+        self.foundry_listing_by(kind, feature, None, page, viewer)
+    }
+
+    /// As [`foundry_listing`](Self::foundry_listing), and only what `made_by` made when given: items
+    /// credited to that pilot name and shared by the account that holds it now (a pilot profile's
+    /// Foundry contributions). An unknown name lists nothing.
+    pub fn foundry_listing_by(
+        &self,
+        kind: Option<Kind>,
+        feature: Option<&str>,
+        made_by: Option<&str>,
+        page: i64,
+        viewer: Option<i64>,
+    ) -> Result<(Vec<Listed>, Option<i64>), Error> {
         let page = page.clamp(1, LAST_PAGE);
+        let made_by = made_by.map(|n| rules::name_key(n.trim()));
         let mut db = self.db();
         let tx = db.tx()?;
         let viewer = Self::viewer(&tx, viewer)?;
         // One more than a page says whether there is a next one.
-        let mut rows =
-            tx.foundry_listing(kind.map(Kind::name), feature, (page - 1) * PAGE, PAGE + 1)?;
+        let mut rows = tx.foundry_listing(
+            kind.map(Kind::name),
+            feature,
+            made_by.as_deref(),
+            (page - 1) * PAGE,
+            PAGE + 1,
+        )?;
         let more = rows.len() as i64 > PAGE;
         rows.truncate(PAGE as usize);
         let items = rows
@@ -601,6 +621,42 @@ mod tests {
             f.a.replace_mode(f.vega, &kept.item.id, &mode("x", "Orion")),
             Err(Error::InvalidItem(_))
         ));
+    }
+
+    #[test]
+    fn the_listing_by_maker_follows_the_name_not_its_old_holder() {
+        let f = f();
+        let nova = save(&f, f.nova, "Fast duel", "Nova");
+        f.a.share(f.nova, &nova).expect("share");
+        let vega = save(&f, f.vega, "Slow duel", "Vega");
+        let vega_fid = f.a.share(f.vega, &vega).expect("share").fid;
+        let by = |name: &str| -> Vec<String> {
+            f.a.foundry_listing_by(None, None, Some(name), 1, None)
+                .expect("listing")
+                .0
+                .into_iter()
+                .map(|i| i.fid)
+                .collect()
+        };
+        assert_eq!(by("vega"), std::slice::from_ref(&vega_fid), "any case");
+        assert_eq!(by(" Vega "), [vega_fid]);
+        assert!(by("Nobody").is_empty());
+        // A name that changes hands: its old holder's items don't follow it.
+        let rigel =
+            f.a.sign_up_without_email("Rigel", "correct horse")
+                .expect("rigel");
+        f.a.add_name(&rigel.token, "Star").expect("add");
+        let star = save(&f, rigel.account.id, "Star duel", "Star");
+        let star_fid = f.a.share(rigel.account.id, &star).expect("share").fid;
+        assert_eq!(by("Star"), [star_fid]);
+        f.a.release_name(&rigel.token, "Star").expect("release");
+        assert!(by("Star").is_empty(), "nobody holds it");
+        f.clock.advance((crate::NAME_HOLD_DAYS + 1) * DAY);
+        let deneb =
+            f.a.sign_up_without_email("Deneb", "correct horse")
+                .expect("deneb");
+        f.a.add_name(&deneb.token, "Star").expect("taken again");
+        assert!(by("Star").is_empty(), "the new holder has shared nothing");
     }
 
     #[test]

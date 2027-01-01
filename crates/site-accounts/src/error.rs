@@ -78,6 +78,18 @@ pub enum Error {
     StaffOnly,
     /// The account has suggested as often as it may for now; the text says until when.
     SuggestLimit(String),
+    /// No pilot profile is there to show: nobody holds that name, or its profile is hidden.
+    NoSuchPilot,
+    /// A profile save breaks a rule; the text says which.
+    InvalidProfile(String),
+    /// A wall message breaks a rule; the text says which.
+    InvalidPost(String),
+    /// That wall message is gone (removed, or never on this wall).
+    NoSuchPost,
+    /// Only a wall message's author, the wall's owner or the site's staff may remove it.
+    NotPostRemover,
+    /// The account has left as many wall messages as it may for now; the text says so.
+    WallLimit(String),
     /// Storage or hashing failed; details are in the log, not here.
     Internal,
 }
@@ -142,6 +154,12 @@ impl Error {
             Error::NotCardAuthor(_) => "not_yours",
             Error::StaffOnly => "staff_only",
             Error::SuggestLimit(_) => "suggest_limit",
+            Error::NoSuchPilot => "no_such_pilot",
+            Error::InvalidProfile(_) => "invalid_profile",
+            Error::InvalidPost(_) => "invalid_post",
+            Error::NoSuchPost => "no_such_post",
+            Error::NotPostRemover => "not_yours",
+            Error::WallLimit(_) => "wall_limit",
             Error::Internal => "internal",
         }
     }
@@ -157,7 +175,15 @@ impl fmt::Display for Error {
             | Error::InvalidCard(why)
             | Error::NoSuchCard(why)
             | Error::NotCardAuthor(why)
-            | Error::SuggestLimit(why) => f.write_str(why),
+            | Error::SuggestLimit(why)
+            | Error::InvalidProfile(why)
+            | Error::InvalidPost(why)
+            | Error::WallLimit(why) => f.write_str(why),
+            Error::NoSuchPilot => f.write_str("No pilot by that name."),
+            Error::NoSuchPost => f.write_str("That message is gone."),
+            Error::NotPostRemover => f.write_str(
+                "Only the message's author, the wall's owner or the site's staff can remove it.",
+            ),
             Error::InvalidEmail => f.write_str("That does not look like an email address."),
             Error::NameTaken => f.write_str("That pilot name is taken."),
             Error::NameLimit => write!(

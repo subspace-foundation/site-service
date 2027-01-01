@@ -2865,7 +2865,10 @@ async fn the_arena_directory_filters_searches_pages_and_refuses_bad_queries() {
         "/api/arenas?limit=0".to_owned(),
         "/api/arenas?limit=101".to_owned(),
         "/api/arenas?limit=lots".to_owned(),
-        "/api/arenas?owner=nova".to_owned(),
+        "/api/arenas?owner=ab".to_owned(),
+        "/api/arenas?owner=a%0Abc".to_owned(),
+        format!("/api/arenas?owner={}", "x".repeat(20)),
+        "/api/arenas?sort=new".to_owned(),
         "/api/arenas?name=".to_owned(),
         format!("/api/arenas?name={long}"),
         "/api/arenas?name=a%0Ab".to_owned(),
@@ -2880,6 +2883,98 @@ async fn the_arena_directory_filters_searches_pages_and_refuses_bad_queries() {
         ))
         .await;
     assert_eq!(status, StatusCode::OK, "the longest search is fine");
+}
+
+/// An arena event like [`event`]'s, for an arena that zone player `owner` owns.
+fn owned_event(seq: u64, arena: &str, kind: &str, owner: &str) -> Frame {
+    let Frame::ArenaEvent { mut event, record } = event(seq, arena, kind, None) else {
+        unreachable!()
+    };
+    event.insert("owner".into(), json!(owner));
+    event.insert("by".into(), json!(owner));
+    Frame::ArenaEvent { event, record }
+}
+
+#[tokio::test]
+async fn the_arena_directory_keeps_one_pilots_arenas_by_their_binding() {
+    let s = site("directory-owner", true).await;
+    // The claim binds zone player Nova to the account holding the pilot name Nova.
+    let (mut ws, zone_id) = s.linked_zone().await;
+    s.clock.advance(100);
+    let mut seq = 0;
+    for (arena, owner) in [
+        ("alpha", "nova"),
+        ("vega-den", "vega"),
+        ("rhea-den", "rhea"),
+    ] {
+        for kind in ["requested", "created"] {
+            seq += 1;
+            send(&mut ws, owned_event(seq, arena, kind, owner)).await;
+        }
+    }
+    settle(&s, &mut ws, &zone_id).await;
+    let names = |v: &Value| -> Vec<String> {
+        v["arenas"]
+            .as_array()
+            .expect("list")
+            .iter()
+            .map(|e| e["arena"].as_str().expect("name").to_owned())
+            .collect()
+    };
+    let (_, all) = s.public("/api/arenas").await;
+    assert_eq!(names(&all).len(), 3);
+    for q in ["owner=Nova", "owner=NOVA", "owner=%20nova%20"] {
+        let (status, mine) = s.public(&format!("/api/arenas?{q}")).await;
+        assert_eq!(status, StatusCode::OK, "{q}: {mine}");
+        assert_eq!(names(&mine), ["alpha"], "{q}");
+    }
+    let (_, vega) = s.public("/api/arenas?owner=Vega").await;
+    assert_eq!(
+        names(&vega),
+        Vec::<String>::new(),
+        "the zone's Vega is not bound to the pilot Vega's account"
+    );
+    let (_, rhea) = s.public("/api/arenas?owner=rhea").await;
+    assert_eq!(
+        names(&rhea),
+        Vec::<String>::new(),
+        "no pilot holds that name"
+    );
+
+    // The bound account's other names don't count: the zone's star is not bound as Star.
+    let now = 1_800_000_100;
+    let clock = Arc::new(ManualClock::at(now));
+    let accounts = Accounts::open(
+        &s.dir.join("site.db"),
+        ORIGIN,
+        clock.clone(),
+        Arc::new(MemoryMailer::new()),
+    )
+    .expect("the site's accounts");
+    seq += 1;
+    send(&mut ws, owned_event(seq, "star-den", "requested", "star")).await;
+    seq += 1;
+    send(&mut ws, owned_event(seq, "star-den", "created", "star")).await;
+    settle(&s, &mut ws, &zone_id).await;
+    accounts
+        .add_name(&s.session, "Star")
+        .expect("a second name");
+    let (_, star) = s.public("/api/arenas?owner=Star").await;
+    assert_eq!(names(&star), Vec::<String>::new(), "not bound as Star");
+    let (_, nova) = s.public("/api/arenas?owner=Nova").await;
+    assert_eq!(names(&nova), ["alpha"]);
+
+    // A name that changes hands leaves its old holder's binding behind.
+    accounts.release_name(&s.session, "Nova").expect("release");
+    clock.advance((site_accounts::NAME_HOLD_DAYS + 1) * 86_400);
+    let vega = accounts.sign_in("Vega", "battery staple").expect("sign in");
+    accounts.add_name(&vega.token, "Nova").expect("taken again");
+    let (_, nova) = s.public("/api/arenas?owner=Nova").await;
+    assert_eq!(
+        names(&nova),
+        Vec::<String>::new(),
+        "the new holder of Nova is not bound in the zone"
+    );
 }
 
 #[tokio::test]

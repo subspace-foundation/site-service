@@ -14,6 +14,7 @@ mod foundry;
 mod link;
 pub mod mailers;
 pub mod names;
+mod profiles;
 pub mod ratelimit;
 pub mod sheets;
 mod shiplab;
@@ -287,6 +288,18 @@ pub fn router(state: AppState) -> Router {
         .route("/api/board/merge", post(board::merge))
         .route("/api/board/remove", post(board::remove))
         .route("/api/board/milestones", post(board::milestones))
+        .route("/api/profiles/{name}", get(profiles::get_profile))
+        .route("/api/profiles/{name}/avatar", get(profiles::avatar))
+        .route(
+            "/api/profiles/{name}/wall",
+            get(profiles::get_wall).post(profiles::post_wall),
+        )
+        .route(
+            "/api/profiles/{name}/wall/{id}",
+            delete(profiles::remove_wall_post),
+        )
+        .route("/api/me/profile", post(profiles::save_profile))
+        .route("/api/admin/profiles/{name}", post(profiles::moderate))
         .route("/u/{name}", get(uploads::serve))
         .route("/a/{name}", get(uploads::serve_armory))
         .route("/link/v1", get(link::zone_socket))
@@ -380,6 +393,10 @@ impl From<Error> for ApiError {
             Error::VotingClosed => StatusCode::CONFLICT,
             Error::NotCardAuthor(_) | Error::StaffOnly => StatusCode::FORBIDDEN,
             Error::SuggestLimit(_) => StatusCode::TOO_MANY_REQUESTS,
+            Error::NoSuchPilot | Error::NoSuchPost => StatusCode::NOT_FOUND,
+            Error::InvalidProfile(_) | Error::InvalidPost(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Error::NotPostRemover => StatusCode::FORBIDDEN,
+            Error::WallLimit(_) => StatusCode::TOO_MANY_REQUESTS,
             Error::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
         let mut out = Self::new(status, e.code(), e.to_string());

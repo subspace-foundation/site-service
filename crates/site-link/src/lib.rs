@@ -435,6 +435,11 @@ pub struct DirectoryQuery {
     /// The signed-in account asking, if any: its own hidden and invite-only arenas (as owner or
     /// co-moderator, by a binding in the arena's zone) are listed for it too.
     pub viewer: Option<i64>,
+    /// Only arenas this Foundation pilot name owns, without regard to the case of ASCII letters: the
+    /// arena's owner is that name, and in the arena's zone that name is bound to the account that
+    /// holds the pilot name now. A zone's player of the same name who isn't that pilot doesn't
+    /// count, and neither do the account's other names.
+    pub owner: Option<String>,
 }
 
 /// Something the link could not do.
@@ -1479,6 +1484,7 @@ impl Link {
         let fresh = self.clock.now() - PLAYERS_FRESH;
         let search = q.q.as_deref().map(str::to_ascii_lowercase);
         let exact = q.name.as_deref().map(str::to_ascii_lowercase);
+        let owner = q.owner.as_deref().map(|o| o.trim().to_ascii_lowercase());
         let (ac, az, an) = match &q.after {
             Some(c) => (
                 Some(c.changed_at),
@@ -1500,6 +1506,10 @@ impl Link {
                AND (?2 IS NULL OR instr(lower(a.name), ?2) > 0
                     OR instr(lower(coalesce(a.pitch, '')), ?2) > 0)
                AND (?8 IS NULL OR lower(a.name) = ?8)
+               AND (?10 IS NULL OR (lower(a.owner) = ?10 AND EXISTS (
+                    SELECT 1 FROM link_bindings ob
+                    JOIN pilot_names n ON n.account_id = ob.account_id AND n.released_at IS NULL
+                    WHERE ob.zone_id = a.zone_id AND ob.name_key = ?10 AND n.name_key = ?10)))
                AND (a.privacy IS NULL OR (?8 IS NOT NULL AND a.privacy = 'hidden')
                     OR (?9 IS NOT NULL AND EXISTS (
                         SELECT 1 FROM link_bindings b
@@ -1528,7 +1538,8 @@ impl Link {
                     i64::try_from(limit + 1).unwrap_or(i64::MAX),
                     fresh,
                     exact,
-                    q.viewer
+                    q.viewer,
+                    owner
                 ],
                 |r| {
                     let arena: String = r.get(2)?;

@@ -229,7 +229,7 @@ async fn an_owner_shares_anyone_browses_and_stopping_hides_it() {
             "?feature=Not%20An%20Id" => assert_eq!(message, "That is not a bundle id."),
             "?sort=new" => assert_eq!(
                 message,
-                "The listing takes ?kind=mode, ?feature=<bundle id> and ?page=<n>."
+                "The listing takes ?kind=mode, ?feature=<bundle id>, ?made_by=<pilot name> and ?page=<n>."
             ),
             _ => {}
         }
@@ -585,4 +585,52 @@ async fn the_listing_and_reports_are_rate_limited() {
         )
         .await;
     assert_eq!(a.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn the_listing_keeps_one_pilots_work_for_their_profile() {
+    let s = site();
+    let a = s.save(&s.nova, "Nova's mode", "Nova").await;
+    s.share(&s.nova, &a).await;
+    let b = s.save(&s.vega, "Vega's mode", "Vega").await;
+    s.share(&s.vega, &b).await;
+    let names = |body: &Value| -> Vec<String> {
+        body["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|i| i["made_by"].as_str().expect("made_by").to_owned())
+            .collect()
+    };
+    let all = s.send(Method::GET, "/api/foundry", None, None).await;
+    let mut both = names(&all.body);
+    both.sort();
+    assert_eq!(both, ["Nova", "Vega"]);
+    for q in [
+        "made_by=nova",
+        "made_by=%20Nova%20",
+        "kind=mode&made_by=NOVA",
+    ] {
+        let a = s
+            .send(Method::GET, &format!("/api/foundry?{q}"), None, None)
+            .await;
+        assert_eq!(a.status, StatusCode::OK, "{q}: {}", a.body);
+        assert_eq!(names(&a.body), ["Nova"], "{q}");
+    }
+    let none = s
+        .send(Method::GET, "/api/foundry?made_by=Orion", None, None)
+        .await;
+    assert_eq!(none.body["items"], json!([]));
+    for bad in [
+        "made_by=",
+        "made_by=%20%20%20",
+        "made_by=ab",
+        "made_by=twenty%20characters%20xx",
+        "made_by=a%0Ab%0Ac",
+    ] {
+        let a = s
+            .send(Method::GET, &format!("/api/foundry?{bad}"), None, None)
+            .await;
+        assert_eq!(a.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
 }
