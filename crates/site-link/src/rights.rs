@@ -1,5 +1,5 @@
-//! `my_rights` (spec `zone-link` 0.28.0, "Staff levels and scopes"): what a binding's player may
-//! do in a zone, as the zone decides it at that request.
+//! `my_rights` (spec `zone-link` 0.28.0, "Staff levels and scopes"; an entry's `staff` since
+//! 0.34.0): what a binding's player may do in a zone, as the zone decides it at that request.
 //!
 //! The site keeps no copy of anyone's rights and asks again rather than remember an answer: a
 //! later request is checked afresh by the zone, whatever this one said. So [`parse`] only reads
@@ -34,6 +34,15 @@ pub const CAPABILITIES: &[&str] = &[
     "arena_settings",
     "arena_upload",
     "zonelink_arena",
+    "zonelink_arenas",
+    "zonelink_features",
+    "zonelink_link",
+    "zonelink_zone",
+];
+
+/// The capabilities the spec makes zone-wide only: they count only in the zone-wide group, so a
+/// staff list line never gives them ([`StaffRights`]).
+pub const ZONE_WIDE_ONLY: &[&str] = &[
     "zonelink_arenas",
     "zonelink_features",
     "zonelink_link",
@@ -109,6 +118,18 @@ pub struct ZoneRights {
 /// names are all digits), since zone-link 0.28.1.
 pub const PUBLIC: &str = "(public)";
 
+/// The staff list's line for the player for an arena, on its own (since zone-link 0.34.0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StaffRights {
+    /// The line's group, as the zone gave it.
+    pub group: String,
+    /// Its level, or `None` when the zone gave one the site does not know.
+    pub level: Option<Level>,
+    /// The capabilities the spec names that the group gives in an arena, in byte order; never one
+    /// of [`ZONE_WIDE_ONLY`].
+    pub capabilities: Vec<String>,
+}
+
 /// One arena where the player has an arena group or a record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ArenaRights {
@@ -125,6 +146,15 @@ pub struct ArenaRights {
     /// The state of the arena's record when the player owns it or co-moderates it, else `None`
     /// (also for a state the site does not know).
     pub record: Option<String>,
+    /// The staff list's line for the player for this arena on its own (since zone-link 0.34.0):
+    /// `Some(Some(_))` when there is one, `Some(None)` when the zone says there is none (`null`),
+    /// and `None`, left out when written, when the zone did not say: a zone before 0.34.0, or a
+    /// member that is not a line. An entry's `staff` also holds in the arena's numbered copies,
+    /// where a record does not count: in a copy that has no entry of its own, what holds is the
+    /// zone-wide capabilities together with this line's. When it is unknown, a page can't tell
+    /// what holds in a copy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub staff: Option<Option<StaffRights>>,
     /// Every capability the spec names that holds for an op naming this arena, in byte order.
     pub capabilities: Vec<String>,
 }
@@ -151,8 +181,10 @@ impl MyRights {
 /// Reads a `my_rights` result: `None` when it is not one (no `zone` object with a group name and
 /// a capability list, no `arenas` list, or one longer than [`MAX_ARENAS`]). An arena entry that
 /// is not one (no arena name, no group name or no capability list) is left out, as are a second
-/// entry for the same arena (the first stands) and capability names the spec does not have.
-/// Other members are ignored. The work is `O(n log n)` in the number of entries.
+/// entry for the same arena (the first stands) and capability names the spec does not have. An
+/// entry's `staff` that is neither `null` nor a line (an object with a group name and a capability
+/// list) is read as not given, and a zone-wide-only capability in a line is left out. Other
+/// members are ignored. The work is `O(n log n)` in the number of entries.
 pub fn parse(ok: &Map<String, Value>) -> Option<MyRights> {
     let zone = ok.get("zone")?.as_object()?;
     let zone = ZoneRights {
@@ -196,8 +228,25 @@ fn arena(entry: &Map<String, Value>) -> Option<ArenaRights> {
             .and_then(Value::as_str)
             .filter(|s| ARENA_STATES.contains(s))
             .map(str::to_owned),
+        staff: entry.get("staff").and_then(staff),
         capabilities: capabilities(entry)?,
     })
+}
+
+/// An entry's `staff` member: `Some(None)` for `null`, `Some(Some(_))` for a line, `None` for
+/// anything else.
+fn staff(v: &Value) -> Option<Option<StaffRights>> {
+    if v.is_null() {
+        return Some(None);
+    }
+    let m = v.as_object()?;
+    let mut caps = capabilities(m)?;
+    caps.retain(|c| !ZONE_WIDE_ONLY.contains(&c.as_str()));
+    Some(Some(StaffRights {
+        group: group(m)?,
+        level: level(m),
+        capabilities: caps,
+    }))
 }
 
 /// An arena name (spec "Operations"): 1–15 of `A`–`Z`, `a`–`z`, `0`–`9` and `-`.

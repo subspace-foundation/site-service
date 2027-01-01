@@ -133,14 +133,13 @@ fn join_link_vectors() {
     }
 }
 
-/// `my_rights` results (zone-link 0.28.1): every `rights` case's result and every `my_rights`
-/// answer, read by [`site_link::rights::parse`], comes back as the zone sent it, and the refusals
-/// are `res` frames with the spec's error.
-#[test]
-fn my_rights_vectors() {
-    let v: Value = serde_json::from_str(include_str!("vectors/my_rights.json")).expect("json");
+/// Every `rights` case's result and every `my_rights` answer of a vector file, read by
+/// [`site_link::rights::parse`], comes back as the zone sent it, and the refusals are `res`
+/// frames with the spec's error: the count of each.
+fn my_rights_cases(text: &str, version: &str) -> (usize, usize) {
+    let v: Value = serde_json::from_str(text).expect("json");
     assert_eq!(v["spec"], "zone-link");
-    assert_eq!(v["spec_version"], "0.28.1");
+    assert_eq!(v["spec_version"], version);
     let (mut results, mut refusals) = (0, 0);
     for c in v["cases"].as_array().expect("cases") {
         let id = c["id"].as_str().expect("id");
@@ -168,7 +167,71 @@ fn my_rights_vectors() {
         assert_eq!(serde_json::to_value(&got).expect("json"), ok, "{id}");
         results += 1;
     }
-    assert_eq!((results, refusals), (28, 2));
+    (results, refusals)
+}
+
+/// `my_rights` results (zone-link 0.28.1), from zones before `staff`: no entry gains one.
+#[test]
+fn my_rights_vectors() {
+    let got = my_rights_cases(include_str!("vectors/my_rights.json"), "0.28.1");
+    assert_eq!(got, (28, 2));
+}
+
+/// `my_rights` results with each entry's staff line (zone-link 0.34.0), `null` ones included.
+#[test]
+fn my_rights_staff_vectors() {
+    let got = my_rights_cases(include_str!("vectors/my_rights_staff.json"), "0.34.0");
+    assert_eq!(got, (7, 0));
+}
+
+/// An entry's `staff`: a line is read as the other members are, `null` stays `null`, and
+/// anything else reads as not given, never as `null`, since `null` says what holds in a copy.
+#[test]
+fn my_rights_reads_an_entrys_staff_line() {
+    let entry = |staff: Value| {
+        let ok = json!({"zone": {"group": "default", "capabilities": []}, "arenas": [
+            {"arena": "duel", "group": "arenaowner", "level": "smod", "from": "owner",
+             "record": "active", "staff": staff, "capabilities": ["arena_settings"]}]});
+        let got = rights::parse(ok.as_object().expect("obj")).expect("rights");
+        serde_json::to_value(&got.arenas[0]).expect("json")["staff"].clone()
+    };
+    // a line: unknown words read as unknown, unknown and zone-wide-only capabilities dropped
+    assert_eq!(
+        entry(
+            json!({"group": "helper", "level": "god", "extra": 1, "capabilities":
+            ["zonelink_zone", "zonelink_arenas", "zonelink_features", "zonelink_link",
+             "seeprivfreq", "arena_settings", "arena_bots", "arena_bots", "zonelink_arena", 7]})
+        ),
+        json!({"group": "helper", "level": null,
+               "capabilities": ["arena_bots", "arena_settings", "zonelink_arena"]})
+    );
+    assert_eq!(entry(Value::Null), Value::Null);
+    let ok = json!({"zone": {"group": "default", "capabilities": []}, "arenas": [
+        {"arena": "duel", "group": "mod", "capabilities": []},
+        {"arena": "meadow", "group": "mod", "staff": null, "capabilities": []}]});
+    let got = rights::parse(ok.as_object().expect("obj")).expect("rights");
+    assert_eq!(got.arenas[0].staff, None, "not given: a zone before 0.34.0");
+    assert_eq!(got.arenas[1].staff, Some(None), "null: no staff line");
+    let written = serde_json::to_value(&got).expect("json");
+    assert!(written["arenas"][0].get("staff").is_none(), "{written}");
+    assert!(written["arenas"][1]["staff"].is_null(), "{written}");
+    // not a line: left out, and the entry stands
+    for bad in [
+        json!("mod"),
+        json!(false),
+        json!([]),
+        json!({}),
+        json!({"group": "mod", "level": "mod"}),
+        json!({"level": "mod", "capabilities": []}),
+        json!({"group": "", "capabilities": []}),
+        json!({"group": "mod", "capabilities": "arena_bots"}),
+    ] {
+        let ok = json!({"zone": {"group": "default", "capabilities": []}, "arenas": [
+            {"arena": "duel", "group": "mod", "staff": bad, "capabilities": []}]});
+        let got = rights::parse(ok.as_object().expect("obj")).expect("rights");
+        assert_eq!(got.arenas.len(), 1, "{bad}");
+        assert_eq!(got.arenas[0].staff, None, "{bad}");
+    }
 }
 
 /// A long answer is read in `O(n log n)` and a list past [`rights::MAX_ARENAS`] is refused, so an
