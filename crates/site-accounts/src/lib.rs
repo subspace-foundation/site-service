@@ -43,6 +43,7 @@ pub mod armory_sets;
 pub mod board;
 pub mod error;
 pub mod foundry;
+pub mod friends;
 pub mod guest_names;
 pub mod mail;
 pub mod profiles;
@@ -629,6 +630,7 @@ impl Accounts {
             return Err(Error::LastName);
         }
         tx.release_name(id, &name_key, now)?;
+        tx.drop_name_friends(&name_key, id)?;
         let out = account(&tx, id)?;
         tx.commit()?;
         Ok(out)
