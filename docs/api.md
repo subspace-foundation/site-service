@@ -112,12 +112,12 @@ Times are Unix seconds.
 | `POST /api/board/remove` | `{id}` | Staff. `200 {message}`. `403 staff_only`, `404 no_such_card` |
 | `POST /api/board/milestones` | `{milestones: [{title, state, note?}]}` | Staff. `200 {message, milestones}`: the whole path, replaced. `403 staff_only`, `422 invalid_card` |
 | `GET /api/profiles/{name}` | | Public; a session is optional. `200` the [pilot profile](#pilot-profiles). `404 no_such_pilot` when nobody holds the name, or its profile is hidden and the viewer is neither its owner nor an admin |
-| `GET /api/profiles/{name}/avatar` | | Public. `200` the avatar's image, as a download (a ship sheet of 10 by 4 frames of 36 pixels). `404 no_such_pilot` when the pilot has no avatar, or as above |
+| `GET /api/profiles/{name}/avatar` | | Public; a session is optional. `200` the avatar's image, as a download (a ship sheet of 10 by 4 frames of 36 pixels). `404 no_such_pilot` when the pilot has no avatar, or as above |
 | `GET /api/profiles/{name}/wall[?before=]` | | Public; a session is optional. `200 {posts, more, can_post, max}`: a page of the wall, newest thread first. `400 bad_request` for a bad query, `404 no_such_pilot` as above |
 | `POST /api/profiles/{name}/wall` | `{text, reply_to?, as?}` | `200 {message, post}`. `404 no_such_pilot`, `404 not_your_name` (`as` is not one of the account's names), `404 no_such_post` (`reply_to` is gone or on another wall), `422 invalid_post` (also a full thread), `429 wall_limit` |
-| `DELETE /api/profiles/{name}/wall/{id}` | | `204`. `403 not_yours`, `404 no_such_post` (also any message on a hidden wall, except to its owner and admins) |
+| `DELETE /api/profiles/{name}/wall/{id}` | | `204`. `403 not_yours`, `429 rate_limited`, `404 no_such_post` (also any message on a hidden wall, except to its owner and admins) |
 | `POST /api/me/profile` | `{name, bio?, avatar?, show_contribs?, show_arenas?}` | `200` the profile, as its owner sees it. `404 not_your_name`, `422 invalid_profile` |
-| `POST /api/admin/profiles/{name}` | `{clear_bio?, hidden?}` | Admins only. `200` the profile. `404 no_such_pilot` |
+| `POST /api/admin/profiles/{name}` | `{clear_bio?, hidden?}` | Admins only. `200` the profile. `404 no_such_pilot`, `429 rate_limited` |
 | `GET /u/{name}` | | Public. An upload, only ever as a download (see [Owner uploads](#owner-uploads)); `404` for any other name |
 | `GET /a/{name}` | | Public. An Armory file something still names, only ever as a download, on the upload host only (see [Armory files](#armory-files)); `404` for any other name |
 | `GET /api/zones/{zone_id}/arena-log[?after=&arena=]` | | Public, no session. `200 {events: [{seq, at, arena, kind, owner, by, reason, change?}]}`: the linked zone's arena log as the site has it, events with `seq` above `after` (default 0), of `arena` only if given, oldest first, at most 200. `400 bad_request` for an unknown query member or a name that is not an arena name |
@@ -168,6 +168,8 @@ Token buckets, per client address (IPv6: per /64) and per target:
 | Features board votes | account | 60 a minute |
 | Pilot profile, avatar and wall reads | client address | 120 a minute, shared |
 | Profile saves | account | 30 an hour |
+| Wall message removals | account | 60 an hour |
+| Profile moderation | admin | 120 an hour |
 | Wall messages | account | one in 15 seconds, 30 an hour (`429 wall_limit`) |
 
 Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not count against the
@@ -914,12 +916,14 @@ never shown again. Everything is plain text, stored as typed: pages insert it as
   (`GET /api/foundry?made_by=`) and arenas (`GET /api/arenas?owner=`). Those listings are public
   either way, as the whole Foundry and directory are: neither the flags nor a hide change them.
   An avatar whose Armory item is removed, or is no longer a ship sheet, stops showing. It is
-  served as a download named `avatar` with the file's extension, not by its Armory file name.
+  served as a download named `avatar` with the file's extension, not by its Armory file name,
+  with `Cache-Control: private, no-cache`. A profile says only whether it has an avatar: the
+  Armory item's id, which would say which profiles share an account, goes only to its owner.
 - **Moderation**: the site's admins clear a bio and hide or show a profile. A hidden profile and
   its wall read as `404 no_such_pilot` to everyone but the owner and admins, and take no wall
-  messages from anyone else, nor removals (`404 no_such_post`, whoever wrote the message); its
-  avatar is not served. The owner's saves never undo a hide. Each
-  moderation is logged under the `admin` target.
+  messages from anyone else, nor removals (`404 no_such_post`, whoever wrote the message). Its
+  avatar, like the profile, shows only to the owner and admins. The owner's saves never undo a
+  hide. Each moderation is logged under the `admin` target.
 - **The wall**: a signed-in account leaves a message of 1 to 300 characters (after trimming) on
   any profile it can see, its own too, as one of its pilot names (`as`; its first when left out).
   A reply (`reply_to`) goes under the message that starts its thread, one level deep; a thread
@@ -930,6 +934,10 @@ never shown again. Everything is plain text, stored as typed: pages insert it as
   names share an account. An account leaves at most one message in 15 seconds and 30 in an hour.
 - **Removing**: a message's author, the wall's owner or an admin. A removed message is kept,
   marked, and never shown again; removing one that starts a thread hides its replies too.
+- **Names that change hands**: a message keeps the name it was left as, but `author_linked` is
+  `false` once the account that left it no longer holds that name, so a page shows it without a
+  link to whoever holds it later. Mentions list only names still held by the account they were
+  mentioned as.
 
 Removing an account removes its profiles, its walls, and the messages it left with their replies.
 
@@ -938,25 +946,28 @@ A profile:
 ```json
 {
   "name": "Nova", "since": 1800000000,
-  "bio": "Flies fast.", "avatar": "k3v9q2",
+  "bio": "Flies fast.", "avatar": true,
   "show": {"contribs": true, "arenas": true},
   "hidden": false, "mine": true, "staff": false,
   "max": {"bio": 280},
+  "avatar_id": "k3v9q2",
   "choices": [{"id": "k3v9q2", "name": "Red", "sheet": "ship2"}]
 }
 ```
 
-`since` is when the account took the name. `choices`, only for the owner, are the graphics it
-may pick as its avatar.
+`since` is when the account took the name. `avatar` says whether there is one; its image is at
+`GET /api/profiles/{name}/avatar`. `avatar_id` (the item shown, or `null`) and `choices` (the
+graphics it may pick) are only for the owner.
 
 A wall message:
 
 ```json
 {
-  "id": 12, "author": "Vega", "text": "Hi @Nova.", "created_at": 1800000100,
-  "parent_id": null, "mentions": ["Nova"], "can_remove": false,
-  "replies": [{"id": 13, "author": "Nova", "text": "Thanks.", "created_at": 1800000130,
-               "parent_id": 12, "mentions": [], "can_remove": false, "replies": []}]
+  "id": 12, "author": "Vega", "author_linked": true, "text": "Hi @Nova.",
+  "created_at": 1800000100, "parent_id": null, "mentions": ["Nova"], "can_remove": false,
+  "replies": [{"id": 13, "author": "Nova", "author_linked": true, "text": "Thanks.",
+               "created_at": 1800000130, "parent_id": 12, "mentions": [],
+               "can_remove": false, "replies": []}]
 }
 ```
 

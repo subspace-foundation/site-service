@@ -39,13 +39,15 @@ fn checked_name(name: &str) -> Result<String, ApiError> {
     Ok(name.to_owned())
 }
 
-/// A profile as JSON. `choices`, for its owner only: the ship graphics it may pick as avatar.
+/// A profile as JSON. `avatar` says only whether there is one (its image is at `/avatar`): the
+/// Armory item's id would say which profiles share an account. Its owner also gets `avatar_id`
+/// and `choices`, the ship graphics it may pick.
 fn profile_json(p: &Profile, staff: bool, choices: Option<&[AvatarChoice]>) -> Value {
     let mut v = json!({
         "name": p.name,
         "since": p.since,
         "bio": p.bio,
-        "avatar": p.avatar,
+        "avatar": p.avatar.is_some(),
         "show": {"contribs": p.show_contribs, "arenas": p.show_arenas},
         "hidden": p.hidden,
         "mine": p.mine,
@@ -53,6 +55,7 @@ fn profile_json(p: &Profile, staff: bool, choices: Option<&[AvatarChoice]>) -> V
         "max": {"bio": MAX_BIO},
     });
     if let Some(c) = choices {
+        v["avatar_id"] = json!(p.avatar);
         v["choices"] = json!(c);
     }
     v
@@ -62,6 +65,7 @@ fn post_json(p: &WallPost) -> Value {
     json!({
         "id": p.id,
         "author": p.author,
+        "author_linked": p.author_linked,
         "text": p.text,
         "created_at": p.created_at,
         "parent_id": p.parent_id,
@@ -104,12 +108,16 @@ pub(crate) async fn get_profile(
 /// `GET /api/profiles/{name}/avatar`: the avatar's image, a ship sheet from the pilot's Armory.
 pub(crate) async fn avatar(
     State(st): State<AppState>,
+    headers: HeaderMap,
     ip: ClientIp,
     Path(name): Path<String>,
 ) -> ApiResult<Response> {
     take_all(&st, &[(Scope::PublicProfiles, &ip.key())])?;
     let name = checked_name(&name)?;
-    let file = run(&st, move |a| a.avatar_file(&name))
+    let me = viewer(&st, &headers).await;
+    let staff = me.as_ref().is_some_and(|a| st.0.admins.is_admin(a));
+    let id = me.as_ref().map(|a| a.id);
+    let file = run(&st, move |a| a.avatar_file(&name, id, staff))
         .await?
         .ok_or(Error::NoSuchPilot)?;
     let mut res = crate::uploads::armory_download(&st, &file)
@@ -120,6 +128,14 @@ pub(crate) async fn avatar(
     if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"avatar.{ext}\"")) {
         res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
     }
+    // Asked again each time, so a new avatar or a hide shows at once, and never kept by a shared
+    // cache: a hidden profile's avatar goes only to its owner and staff.
+    let h = res.headers_mut();
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    h.insert(header::VARY, HeaderValue::from_static("Cookie"));
     Ok(res)
 }
 
@@ -194,6 +210,7 @@ pub(crate) async fn remove_wall_post(
     let name = checked_name(&name)?;
     let id: i64 = id.parse().map_err(|_| ApiError::from(Error::NoSuchPost))?;
     let me = session_account(&st, &headers).await?;
+    take_all(&st, &[(Scope::WallRemovals, &me.id.to_string())])?;
     let staff = st.0.admins.is_admin(&me);
     let (who, wall) = (me.id, name.clone());
     run(&st, move |a| a.remove_wall_post(who, &wall, id, staff)).await?;
@@ -266,6 +283,9 @@ pub(crate) async fn moderate(
         Some(a) if st.0.admins.is_admin(&a) => a,
         _ => return crate::not_found().await.into_response(),
     };
+    if let Err(e) = take_all(&st, &[(Scope::ProfileModeration, &admin.id.to_string())]) {
+        return e.into_response();
+    }
     let Ok(Json(b)) = body else {
         return ApiError::bad_request_text(
             "Moderation is {\"clear_bio\": true or false, \"hidden\": true or false}.",

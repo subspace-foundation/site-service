@@ -2170,10 +2170,14 @@ pub struct WallRow {
     pub created_at: i64,
     /// When it was removed, if it was.
     pub removed_at: Option<i64>,
+    /// Whether the account that left it still holds the name it was left as.
+    pub author_linked: bool,
 }
 
-const WALL_COLS: &str =
-    "id, wall_key, wall_account, author_account, author, parent_id, text, created_at, removed_at";
+const WALL_COLS: &str = "id, wall_key, wall_account, author_account, author, parent_id, text,
+    created_at, removed_at,
+    EXISTS (SELECT 1 FROM pilot_names n WHERE n.name_key = lower(wall_posts.author)
+            AND n.account_id = wall_posts.author_account AND n.released_at IS NULL)";
 
 fn wall_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WallRow> {
     Ok(WallRow {
@@ -2186,6 +2190,7 @@ fn wall_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WallRow> {
         text: r.get(6)?,
         created_at: r.get(7)?,
         removed_at: r.get(8)?,
+        author_linked: r.get(9)?,
     })
 }
 
@@ -2316,13 +2321,48 @@ impl Tx<'_> {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The replies (not removed) under one thread, oldest first.
-    pub fn wall_replies(&self, parent_id: i64) -> Result<Vec<WallRow>, Error> {
+    /// The replies (not removed) on a wall under the threads whose ids are `first..=last`, oldest
+    /// first: a page of threads, in one query.
+    pub fn wall_replies(
+        &self,
+        wall_key: &str,
+        wall_account: i64,
+        first: i64,
+        last: i64,
+    ) -> Result<Vec<WallRow>, Error> {
         let mut st = self.0.prepare(&format!(
             "SELECT {WALL_COLS} FROM wall_posts
-             WHERE parent_id = ?1 AND removed_at IS NULL ORDER BY id"
+             WHERE wall_key = ?1 AND wall_account = ?2 AND parent_id BETWEEN ?3 AND ?4
+               AND removed_at IS NULL
+             ORDER BY id"
         ))?;
-        let rows = st.query_map(params![parent_id], wall_row)?;
+        let rows = st.query_map(params![wall_key, wall_account, first, last], wall_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The mentions in the messages of a page of threads (ids `first..=last`, and their replies)
+    /// on a wall, in one query: the message's id and the name, in the order each message mentions
+    /// them. Only names still held by the account they were mentioned as, so a mention never
+    /// points at a later holder of the name.
+    pub fn wall_page_mentions(
+        &self,
+        wall_key: &str,
+        wall_account: i64,
+        first: i64,
+        last: i64,
+    ) -> Result<Vec<(i64, String)>, Error> {
+        let mut st = self.0.prepare(
+            "SELECT m.post_id, m.name FROM wall_mentions m
+             JOIN wall_posts p ON p.id = m.post_id
+             JOIN pilot_names n ON n.name_key = m.name_key AND n.account_id = m.account_id
+                               AND n.released_at IS NULL
+             WHERE p.wall_key = ?1 AND p.wall_account = ?2 AND p.removed_at IS NULL
+               AND (p.id BETWEEN ?3 AND ?4 OR p.parent_id BETWEEN ?3 AND ?4)
+             ORDER BY m.rowid",
+        )?;
+        let rows = st.query_map(params![wall_key, wall_account, first, last], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -2336,15 +2376,6 @@ impl Tx<'_> {
                 wall_row,
             )
             .optional()?)
-    }
-
-    /// The names a message @mentions, in the order it mentions them.
-    pub fn wall_mentions(&self, post_id: i64) -> Result<Vec<String>, Error> {
-        let mut st = self
-            .0
-            .prepare("SELECT name FROM wall_mentions WHERE post_id = ?1 ORDER BY rowid")?;
-        let rows = st.query_map(params![post_id], |r| r.get(0))?;
-        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// How many wall messages an account left after `since`, removed ones included.
@@ -2887,7 +2918,10 @@ mod tests {
             .expect("post");
         tx.insert_wall_mention(id, "nova", 1, "Nova")
             .expect("mention");
-        assert_eq!(tx.wall_mentions(id).expect("mentions"), ["Nova"]);
+        assert_eq!(
+            tx.wall_page_mentions("nova", 1, id, id).expect("mentions"),
+            [(id, "Nova".to_owned())]
+        );
         tx.commit().expect("commit");
         // They go with the account.
         s.db.execute("DELETE FROM accounts WHERE id = 1", [])

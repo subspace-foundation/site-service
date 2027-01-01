@@ -241,9 +241,22 @@ async fn the_holder_saves_its_profile_and_shows_its_own_ship() {
     assert_eq!(a.status, StatusCode::OK, "{:?}", a.json());
     let p = a.json();
     assert_eq!(
-        (p["bio"].as_str(), p["avatar"].as_str()),
-        (Some("Flies fast."), Some(ship.as_str()))
+        (p["bio"].as_str(), p["avatar"].as_bool()),
+        (Some("Flies fast."), Some(true))
     );
+    assert_eq!(p["avatar_id"], ship.as_str(), "its owner knows which item");
+    // Anyone else learns only that there is one: the item's id would link profiles of one
+    // account.
+    for who in [None, Some(s.vega.as_str())] {
+        let a = s.get("/api/profiles/nova", who).await;
+        assert_eq!(a.json()["avatar"], true);
+        assert!(a.json().get("avatar_id").is_none());
+        assert!(
+            !String::from_utf8_lossy(&a.bytes).contains(&ship),
+            "{:?}",
+            a.json()
+        );
+    }
     assert_eq!(p["show"], json!({"contribs": false, "arenas": true}));
     assert_eq!(p["choices"][0]["sheet"], "ship2");
     let img = s.get("/api/profiles/nova/avatar", None).await;
@@ -258,6 +271,7 @@ async fn the_holder_saves_its_profile_and_shows_its_own_ship() {
         "attachment; filename=\"avatar.bmp\"",
         "not the Armory's file name"
     );
+    assert_eq!(img.headers[header::CACHE_CONTROL], "private, no-cache");
     assert_eq!(
         s.get("/api/profiles/vega/avatar", None).await.status,
         StatusCode::NOT_FOUND
@@ -320,6 +334,7 @@ async fn pilots_leave_reply_and_remove_wall_messages() {
         (Some(false), Some(false))
     );
     assert_eq!(w["posts"][0]["author"], "Vega");
+    assert_eq!(w["posts"][0]["author_linked"], true);
     assert_eq!(w["posts"][0]["replies"][0]["text"], "Thanks.");
     assert_eq!(w["posts"][0]["can_remove"], false);
     let w = s.get("/api/profiles/nova/wall", Some(&s.vega)).await.json();
@@ -432,6 +447,19 @@ async fn only_admins_moderate_and_a_hidden_profile_reads_as_missing() {
         StatusCode::NOT_FOUND
     );
     assert_eq!(
+        s.get("/api/profiles/nova/avatar", Some(&s.vega))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    for who in [&s.nova, &s.lyra] {
+        assert_eq!(
+            s.get("/api/profiles/nova/avatar", Some(who)).await.status,
+            StatusCode::OK,
+            "the owner and staff see it, as they see the profile"
+        );
+    }
+    assert_eq!(
         s.get("/api/profiles/nova", Some(&s.nova)).await.json()["hidden"],
         true
     );
@@ -484,6 +512,20 @@ async fn reads_and_saves_are_limited() {
                 per_secs: 3600,
             },
         )
+        .with_limit(
+            Scope::WallRemovals,
+            Limit {
+                burst: 1,
+                per_secs: 3600,
+            },
+        )
+        .with_limit(
+            Scope::ProfileModeration,
+            Limit {
+                burst: 1,
+                per_secs: 3600,
+            },
+        )
     });
     assert_eq!(
         s.get("/api/profiles/nova", None).await.status,
@@ -508,5 +550,40 @@ async fn reads_and_saves_are_limited() {
     assert_eq!(
         s.post("/api/me/profile", Some(&s.nova), save).await.status,
         StatusCode::TOO_MANY_REQUESTS
+    );
+    let del = |id: &str| format!("/api/profiles/nova/wall/{id}");
+    assert_eq!(
+        s.send(Method::DELETE, &del("1"), Some(&s.nova), Vec::new())
+            .await
+            .status,
+        StatusCode::NOT_FOUND,
+        "counted though there was no such message"
+    );
+    let a = s
+        .send(Method::DELETE, &del("2"), Some(&s.nova), Vec::new())
+        .await;
+    assert_eq!(
+        (a.status, a.code().as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+    );
+    let hide = json!({"hidden": true});
+    assert_eq!(
+        s.post("/api/admin/profiles/vega", Some(&s.lyra), hide.clone())
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        s.post("/api/admin/profiles/vega", Some(&s.lyra), hide.clone())
+            .await
+            .status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        s.post("/api/admin/profiles/vega", Some(&s.nova), hide)
+            .await
+            .status,
+        StatusCode::NOT_FOUND,
+        "still the plain 404 to anyone else"
     );
 }

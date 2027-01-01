@@ -85,13 +85,16 @@ pub struct WallPost {
     pub id: i64,
     /// The pilot name it was left as.
     pub author: String,
+    /// Whether the account that left it still holds that name: when not, a page shows the name
+    /// without a link, which would lead to its new holder.
+    pub author_linked: bool,
     /// What it says.
     pub text: String,
     /// When it was left (Unix seconds).
     pub created_at: i64,
     /// The message that starts its thread, for a reply.
     pub parent_id: Option<i64>,
-    /// The pilot names it @mentions, as they were held.
+    /// The pilot names it @mentions, as they were held, that the same accounts still hold.
     pub mentions: Vec<String>,
     /// Its replies, oldest first (none for a reply).
     pub replies: Vec<WallPost>,
@@ -164,7 +167,7 @@ fn live_avatar(tx: &Tx<'_>, row: &ProfileRow) -> Result<Option<String>, Error> {
 
 /// The pilots a message @mentions: after each `@` that doesn't follow a letter or digit (an email
 /// address), the longest run of text that is a held pilot name and ends where a word does
-/// ("@Big Dare hi" finds Big Dare). Each name once, at most [`MAX_MENTIONS`], from the first
+/// ("@Iron Kite hi" finds Iron Kite). Each name once, at most [`MAX_MENTIONS`], from the first
 /// [`MENTION_SIGNS`] such `@` signs. The name's key, its account and the name as held.
 ///
 /// Names are kept apart even when one account holds several, so what a message records never
@@ -204,6 +207,7 @@ fn post(row: WallRow, mentions: Vec<String>, replies: Vec<WallPost>, can_remove:
     WallPost {
         id: row.id,
         author: row.author,
+        author_linked: row.author_linked,
         text: row.text,
         created_at: row.created_at,
         parent_id: row.parent_id,
@@ -245,16 +249,22 @@ impl Accounts {
         choices(&tx, account_id)
     }
 
-    /// The file (in the Armory's folder) of pilot `name`'s avatar, for anyone to see: `None` when
-    /// it has none, or nobody holds the name, or its profile is hidden.
-    pub fn avatar_file(&self, name: &str) -> Result<Option<String>, Error> {
+    /// The file (in the Armory's folder) of pilot `name`'s avatar, as `viewer` may see it: `None`
+    /// when it has none, or nobody holds the name, or its profile is hidden and the viewer is
+    /// neither its owner nor staff.
+    pub fn avatar_file(
+        &self,
+        name: &str,
+        viewer: Option<i64>,
+        staff: bool,
+    ) -> Result<Option<String>, Error> {
         let mut db = self.db();
         let tx = db.tx()?;
         let Some(h) = holding(&tx, name)? else {
             return Ok(None);
         };
         let row = settings(&tx, &h)?;
-        if row.hidden {
+        if row.hidden && viewer != Some(h.account) && !staff {
             return Ok(None);
         }
         let Some(id) = live_avatar(&tx, &row)? else {
@@ -350,18 +360,34 @@ impl Accounts {
         let mut tops = tx.wall_threads(&h.key, h.account, before, WALL_PAGE + 1)?;
         let more = tops.len() as i64 > WALL_PAGE;
         tops.truncate(WALL_PAGE as usize);
-        let mut out = Vec::with_capacity(tops.len());
-        for top in tops {
-            let mut replies = Vec::new();
-            for r in tx.wall_replies(top.id)? {
-                let m = tx.wall_mentions(r.id)?;
-                let c = can_remove(&r);
-                replies.push(post(r, m, Vec::new(), c));
-            }
-            let m = tx.wall_mentions(top.id)?;
-            let c = can_remove(&top);
-            out.push(post(top, m, replies, c));
+        let (Some(last), Some(first)) = (tops.first().map(|t| t.id), tops.last().map(|t| t.id))
+        else {
+            return Ok((Vec::new(), more));
+        };
+        // The page's replies and mentions, one query each, whatever the page holds.
+        let mut mentions: std::collections::HashMap<i64, Vec<String>> = Default::default();
+        for (id, name) in tx.wall_page_mentions(&h.key, h.account, first, last)? {
+            mentions.entry(id).or_default().push(name);
         }
+        let mut replies: std::collections::HashMap<i64, Vec<WallPost>> = Default::default();
+        for r in tx.wall_replies(&h.key, h.account, first, last)? {
+            let (Some(top), m, c) = (r.parent_id, mentions.remove(&r.id), can_remove(&r)) else {
+                continue;
+            };
+            replies
+                .entry(top)
+                .or_default()
+                .push(post(r, m.unwrap_or_default(), Vec::new(), c));
+        }
+        let out = tops
+            .into_iter()
+            .map(|top| {
+                let m = mentions.remove(&top.id).unwrap_or_default();
+                let rs = replies.remove(&top.id).unwrap_or_default();
+                let c = can_remove(&top);
+                post(top, m, rs, c)
+            })
+            .collect();
         Ok((out, more))
     }
 
@@ -451,6 +477,7 @@ impl Accounts {
         Ok(WallPost {
             id,
             author,
+            author_linked: true,
             text,
             created_at: now,
             parent_id: parent,
@@ -616,7 +643,11 @@ mod tests {
         assert_eq!(p.bio, "Flies \n fast.", "plain text, trimmed");
         assert_eq!(p.avatar.as_deref(), Some("shipone"));
         assert!(!p.show_contribs && p.show_arenas);
-        assert!(f.a.avatar_file("Nova").expect("file").is_some());
+        assert!(
+            f.a.avatar_file("Nova", None, false)
+                .expect("file")
+                .is_some()
+        );
     }
 
     #[test]
@@ -651,7 +682,7 @@ mod tests {
             f.a.post_on_wall(vg, "Nova", None, "hi", None, false),
             Err(Error::NoSuchPilot)
         );
-        assert_eq!(f.a.avatar_file("Nova"), Ok(None));
+        assert_eq!(f.a.avatar_file("Nova", None, false), Ok(None));
         for who in [vg, lyra] {
             assert_eq!(
                 f.a.remove_wall_post(who, "Nova", msg, false),
@@ -683,19 +714,19 @@ mod tests {
     fn the_wall_has_threads_replies_and_mentions() {
         let f = f();
         let (nv, vg) = (f.nova.account.id, f.vega.account.id);
-        f.a.add_name(&f.vega.token, "Big Dare").expect("name");
+        f.a.add_name(&f.vega.token, "Iron Kite").expect("name");
         let top =
             f.a.post_on_wall(
                 vg,
                 "Nova",
                 None,
-                "Hi @nova, meet @Big Dare! Mail me at x@vega.",
+                "Hi @nova, meet @Iron Kite. Mail me at x@vega.",
                 None,
                 false,
             )
             .expect("post");
         assert_eq!(top.author, "Vega", "the account's first name");
-        assert_eq!(top.mentions, ["Nova", "Big Dare"]);
+        assert_eq!(top.mentions, ["Nova", "Iron Kite"]);
         f.clock.advance(WALL_GAP_SECS + 1);
         let reply =
             f.a.post_on_wall(nv, "Nova", None, "Thanks.", Some(top.id), false)
@@ -706,14 +737,14 @@ mod tests {
             f.a.post_on_wall(
                 vg,
                 "Nova",
-                Some("big dare"),
+                Some("iron kite"),
                 "Welcome.",
                 Some(reply.id),
                 false,
             )
             .expect("reply to a reply");
         assert_eq!(deeper.parent_id, Some(top.id), "one level deep");
-        assert_eq!(deeper.author, "Big Dare");
+        assert_eq!(deeper.author, "Iron Kite");
         assert_eq!(
             f.a.post_on_wall(vg, "Nova", Some("Nova"), "As you.", None, false),
             Err(Error::NotYourName)
@@ -791,6 +822,48 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_changes_hands_leaves_its_messages_and_mentions_unlinked() {
+        let f = f();
+        let nv = f.nova.account.id;
+        f.a.add_name(&f.vega.token, "Star").expect("star");
+        let top =
+            f.a.post_on_wall(
+                f.vega.account.id,
+                "Nova",
+                Some("Star"),
+                "I am @Star, hi @Nova.",
+                None,
+                false,
+            )
+            .expect("post");
+        assert!(top.author_linked);
+        assert_eq!(top.mentions, ["Star", "Nova"]);
+        f.clock.advance(WALL_GAP_SECS + 1);
+        f.a.post_on_wall(nv, "Nova", None, "Hello @Star.", Some(top.id), false)
+            .expect("reply");
+        let (posts, _) = f.a.wall("Nova", None, false, None).expect("wall");
+        assert!(posts[0].author_linked);
+        assert_eq!(posts[0].mentions, ["Star", "Nova"]);
+        assert_eq!(posts[0].replies[0].mentions, ["Star"], "a reply's mentions");
+
+        f.a.release_name(&f.vega.token, "Star").expect("release");
+        let (posts, _) = f.a.wall("Nova", None, false, None).expect("wall");
+        assert!(!posts[0].author_linked, "released");
+        assert_eq!(posts[0].mentions, ["Nova"]);
+        f.clock.advance((crate::NAME_HOLD_DAYS + 1) * crate::DAY);
+        let lyra =
+            f.a.sign_up_without_email("Lyra", "correct horse")
+                .expect("lyra");
+        f.a.add_name(&lyra.token, "Star")
+            .expect("taken by another account");
+        let (posts, _) = f.a.wall("Nova", None, false, None).expect("wall");
+        assert_eq!(posts[0].author, "Star", "the name as it was left");
+        assert!(!posts[0].author_linked, "never a link to the new holder");
+        assert_eq!(posts[0].mentions, ["Nova"]);
+        assert!(posts[0].replies[0].mentions.is_empty());
+    }
+
+    #[test]
     fn a_thread_takes_at_most_fifty_replies() {
         let f = f();
         let vg = f.vega.account.id;
@@ -818,7 +891,31 @@ mod tests {
         ship_graphic(&f, nv, "shipone", "ship3");
         f.a.save_profile(nv, "Nova", "", Some("shipone"), true, true)
             .expect("save");
-        assert!(f.a.avatar_file("Nova").expect("file").is_some());
+        assert!(
+            f.a.avatar_file("Nova", None, false)
+                .expect("file")
+                .is_some()
+        );
+        // Hidden, it shows to its owner and staff, as the profile does.
+        f.a.moderate_profile("Nova", false, Some(true))
+            .expect("hide");
+        assert_eq!(f.a.avatar_file("Nova", None, false), Ok(None));
+        assert_eq!(
+            f.a.avatar_file("Nova", Some(f.vega.account.id), false),
+            Ok(None)
+        );
+        assert!(
+            f.a.avatar_file("Nova", Some(nv), false)
+                .expect("owner")
+                .is_some()
+        );
+        assert!(
+            f.a.avatar_file("Nova", None, true)
+                .expect("staff")
+                .is_some()
+        );
+        f.a.moderate_profile("Nova", false, Some(false))
+            .expect("show");
         {
             let mut db = f.a.db();
             let tx = db.tx().expect("tx");
@@ -826,7 +923,7 @@ mod tests {
             tx.commit().expect("commit");
         }
         assert_eq!(f.a.profile("Nova", None, false).expect("read").avatar, None);
-        assert_eq!(f.a.avatar_file("Nova"), Ok(None));
+        assert_eq!(f.a.avatar_file("Nova", None, false), Ok(None));
     }
 
     #[test]
