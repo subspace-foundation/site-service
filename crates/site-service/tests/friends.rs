@@ -14,6 +14,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use site_accounts::{Accounts, ManualClock, MemoryMailer};
+use site_service::admin::Admins;
 use site_service::ratelimit::{Limit, RateLimiter, Scope};
 use site_service::{AppState, router};
 use tower::ServiceExt;
@@ -58,7 +59,8 @@ impl Answer {
     }
 }
 
-/// Nova, Vega and Lyra are pilots, and `extra` more are named `Pilot000` and on.
+/// Nova, Vega and Lyra are pilots (Lyra the site's admin), and `extra` more are named `Pilot000`
+/// and on.
 fn site_with(extra: usize, limits: impl FnOnce(RateLimiter) -> RateLimiter) -> Site {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("site-friends-{}-{n}", std::process::id()));
@@ -80,6 +82,8 @@ fn site_with(extra: usize, limits: impl FnOnce(RateLimiter) -> RateLimiter) -> S
     };
     let (nova, vega, lyra) = (token("Nova"), token("Vega"), token("Lyra"));
     let pilots = (0..extra).map(|i| token(&format!("Pilot{i:03}"))).collect();
+    std::fs::write(dir.join("admins"), "Lyra\n").expect("admins");
+    let admins = Arc::new(Admins::load(&dir.join("admins"), &accounts).expect("admin file"));
     let state = AppState::new(
         accounts,
         limits(RateLimiter::new(clock.clone())),
@@ -87,7 +91,8 @@ fn site_with(extra: usize, limits: impl FnOnce(RateLimiter) -> RateLimiter) -> S
         ORIGIN,
         false,
         true,
-    );
+    )
+    .with_admins(admins);
     Site {
         dir,
         app: router(state),
@@ -254,9 +259,22 @@ async fn asking_and_accepting_over_http() {
 async fn nothing_reaches_anyone_else_and_other_names_stay_unlinked() {
     let s = site();
     s.add_name(&s.nova, "Star").await;
-    s.add(&s.nova, json!({"name": "Vega", "as": "Star"})).await;
-    s.add(&s.vega, json!({"name": "Star"})).await;
+    let asked = s.add(&s.nova, json!({"name": "Vega", "as": "Star"})).await;
+    let accepted = s.add(&s.vega, json!({"name": "Star"})).await;
     s.add(&s.nova, json!({"name": "Lyra", "as": "Star"})).await;
+    s.add(&s.nova, json!({"name": "Vega"})).await;
+    let declined = s.remove(&s.vega, "Nova").await;
+    assert_eq!(declined.status, StatusCode::OK, "{}", declined.text());
+    // What Vega is told, asking or turning down, names only the names Vega dealt with.
+    for a in [&accepted, &declined] {
+        let list = a.json()["list"].to_string();
+        assert!(!list.contains("Nova"), "{list}");
+    }
+    assert!(
+        !asked.json()["list"]["outgoing"]
+            .to_string()
+            .contains("Nova\",")
+    );
 
     let vega = s
         .send(Method::GET, "/api/me/friends", Some(&s.vega), Vec::new())
@@ -486,4 +504,33 @@ async fn friends_are_limited() {
             "You have 200 friends, the most there can be; remove some first."
         );
     }
+}
+
+#[tokio::test]
+async fn a_hidden_profile_reads_as_unknown_unless_it_asked() {
+    let s = site();
+    s.add(&s.vega, json!({"name": "Lyra"})).await;
+    let hide = s
+        .send(
+            Method::POST,
+            "/api/admin/profiles/Vega",
+            Some(&s.lyra),
+            json!({"hidden": true}).to_string().into_bytes(),
+        )
+        .await;
+    assert_eq!(hide.status, StatusCode::OK, "{}", hide.text());
+    let ask = s.add(&s.nova, json!({"name": "Vega"})).await;
+    assert_eq!(
+        (ask.status, ask.code().as_str()),
+        (StatusCode::NOT_FOUND, "no_such_pilot")
+    );
+    let rm = s.remove(&s.nova, "Vega").await;
+    assert_eq!(
+        (rm.status, rm.code().as_str()),
+        (StatusCode::NOT_FOUND, "no_such_pilot")
+    );
+    let yes = s.add(&s.lyra, json!({"name": "Vega"})).await;
+    assert_eq!(yes.json()["state"], "friends", "{}", yes.text());
+    let end = s.remove(&s.lyra, "Vega").await;
+    assert_eq!(end.status, StatusCode::OK, "a friend can still end it");
 }

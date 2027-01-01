@@ -120,7 +120,7 @@ Times are Unix seconds.
 | `POST /api/admin/profiles/{name}` | `{clear_bio?, hidden?}` | Admins only. `200` the profile. `404 no_such_pilot`, `429 rate_limited` |
 | `GET /api/me/friends` | | `200 {friends, incoming, outgoing, max}`: the account's [friends](#friends) and requests |
 | `POST /api/me/friends` | `{name, as?}` | Asks `name` to be friends as the account's name `as`, or accepts its request. `200 {message, state, name, as, list}`: `state` is `asked` or `friends`, `list` as `GET`. `404 no_such_pilot` (also a hidden profile, unless it asked), `404 not_your_name`, `422 own_name`, `409 request_limit`, `409 friend_limit`, `429 rate_limited` |
-| `DELETE /api/me/friends/{name}[?as=]` | | Ends the friendship between `name` and the account's name `as` (every name of the account when left out), and removes requests between them either way. `200 {message, ended, withdrawn, declined, list}`. `404 no_such_pilot`, `404 not_your_name`, `404 not_friends` (nothing between them), `400 bad_request` for another query member, `429 rate_limited` |
+| `DELETE /api/me/friends/{name}[?as=]` | | Ends the friendship between `name` and the account's name `as` (every name of the account when left out), and removes requests between them either way. `200 {message, ended, withdrawn, declined, list}`. `404 no_such_pilot` (also a hidden profile with nothing between them), `404 not_your_name`, `404 not_friends` (nothing between them), `400 bad_request` for another query member, `429 rate_limited` |
 | `GET /u/{name}` | | Public. An upload, only ever as a download (see [Owner uploads](#owner-uploads)); `404` for any other name |
 | `GET /a/{name}` | | Public. An Armory file something still names, only ever as a download, on the upload host only (see [Armory files](#armory-files)); `404` for any other name |
 | `GET /api/zones/{zone_id}/arena-log[?after=&arena=]` | | Public, no session. `200 {events: [{seq, at, arena, kind, owner, by, reason, change?}]}`: the linked zone's arena log as the site has it, events with `seq` above `after` (default 0), of `arena` only if given, oldest first, at most 200. `400 bad_request` for an unknown query member or a name that is not an arena name |
@@ -174,7 +174,7 @@ Token buckets, per client address (IPv6: per /64) and per target:
 | Wall message removals | account | 60 an hour |
 | Profile moderation | admin | 120 an hour |
 | Wall messages | account | one in 15 seconds, 30 an hour (`429 wall_limit`) |
-| Friend requests and acceptances (refused ones too) | account | 30 an hour |
+| Friend requests and acceptances (refused ones too; a malformed body or name does not count) | account | 30 an hour |
 | Friendships ended, requests withdrawn or turned down | account | 60 an hour |
 
 Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not count against the
@@ -990,12 +990,13 @@ One account may be friends with a name as several of its names; each is a friend
 - **Asking and accepting**: a name asks, and the other accepts by asking back (or both ask): they
   are then friends, and the requests go. Asking again, or a name already a friend, changes
   nothing (`state` says which). A name whose profile the admins hid reads as `404 no_such_pilot`
-  to a new request, as its profile does; a request it made can still be accepted.
+  to a new request, as its profile does, and to a removal with nothing to remove; a request it
+  made can still be accepted.
 - **Removing**: `DELETE` ends a friendship, withdraws the account's request or turns down one it
   has had, for the name `as` or, left out, every name of the account.
 - **Limits count per account**, over all its names: at most 200 friends and 25 requests waiting
-  for an answer (`409 friend_limit`, `409 request_limit`). Accepting needs room on both sides; the
-  refusal never says how many friends the other has.
+  for an answer (`409 friend_limit`, `409 request_limit`). Accepting needs room on both sides; when
+  the other side is full, the refusal names only the name asked, never its account's other names.
 - **Names that change hands**: releasing a name ends its friendships and requests; a name taken
   again, by anyone, starts with none. Removing an account removes its friendships and requests.
 - **Where a friend is**: not known yet. Each friend's `online`, `zone` and `arena` are `null`,

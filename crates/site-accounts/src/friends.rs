@@ -8,7 +8,8 @@
 //! - **Asking**: one name asks, the other accepts by asking back (or both ask): then they are
 //!   friends and the requests go. [`Accounts::remove_friend`] ends a friendship, or withdraws or
 //!   turns down a request. A name whose profile staff have hidden can't be asked (it reads as
-//!   unknown, as the profile does), though a request it made can still be accepted.
+//!   unknown, as the profile does, and removing reads the same unless there is something to
+//!   remove), though a request it made can still be accepted.
 //! - **Limits count per account**, over all its names: at most [`MAX_FRIENDS`] friendships and
 //!   [`MAX_WAITING`] requests waiting for an answer, so holding more names gives no more.
 //! - **A released name** ends its friendships and requests; a name that changes hands starts with
@@ -245,6 +246,10 @@ impl Accounts {
             }
         }
         let Some(as_name) = first else {
+            // A hidden profile reads as unknown to anyone it has nothing with, as on asking.
+            if them != account_id && hidden(&tx, &their_key, them)? {
+                return Err(Error::NoSuchPilot);
+            }
             return Err(Error::NotFriends);
         };
         tx.commit()?;
@@ -409,6 +414,11 @@ mod tests {
         f.a.moderate_profile("Vega", false, Some(true))
             .expect("hide");
         assert_eq!(f.add(&f.nova, "Vega", None), Err(Error::NoSuchPilot));
+        assert_eq!(
+            f.a.remove_friend(f.id(&f.nova), "Vega", None).err(),
+            Some(Error::NoSuchPilot),
+            "nothing between them: unknown, as on asking"
+        );
         assert_eq!(f.add(&f.lyra, "Vega", None), Ok(FriendAdd::Friends));
     }
 
@@ -585,6 +595,42 @@ mod tests {
             tx.friend_requests_waiting(f.id(&f.vega)).expect("waiting"),
             0
         );
+    }
+
+    #[test]
+    fn rows_a_former_holder_left_count_for_nobody_and_are_replaced() {
+        let f = f();
+        f.a.add_name(&f.nova.token, "Star").expect("second name");
+        let (nova, vega, lyra) = (f.id(&f.nova), f.id(&f.vega), f.id(&f.lyra));
+        {
+            let mut db = f.a.db();
+            let tx = db.tx().expect("tx");
+            tx.put_friendship("star", nova, "vega", vega, 1)
+                .expect("friends");
+            tx.put_friend_request("star", nova, "vega", vega, 1)
+                .expect("ask");
+            // Star changes hands to Lyra's account with the old rows left in place, as no
+            // release path allows: only the accounts stored with each row say they're stale.
+            tx.release_name(nova, "star", 2).expect("release");
+            tx.put_name(lyra, "Star", "star", 3).expect("retake");
+            tx.commit().expect("commit");
+        }
+        for s in [&f.nova, &f.vega, &f.lyra] {
+            assert_eq!(f.list(s), FriendList::default());
+        }
+        {
+            let mut db = f.a.db();
+            let tx = db.tx().expect("tx");
+            assert_eq!(tx.friend_count(vega).expect("count"), 0);
+            assert_eq!(tx.friend_count(lyra).expect("count"), 0);
+            assert_eq!(tx.friend_requests_waiting(nova).expect("waiting"), 0);
+        }
+        // The new holder makes its own: each replaces the row the old holder left.
+        assert_eq!(f.add(&f.lyra, "Vega", Some("Star")), Ok(FriendAdd::Asked));
+        assert_eq!(names(&f.list(&f.vega).incoming), [("Star", "Vega")]);
+        assert_eq!(f.add(&f.vega, "Star", None), Ok(FriendAdd::Friends));
+        assert_eq!(names(&f.list(&f.lyra).friends), [("Vega", "Star")]);
+        assert_eq!(f.list(&f.nova), FriendList::default());
     }
 
     #[test]
