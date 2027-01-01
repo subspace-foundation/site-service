@@ -23,6 +23,8 @@
 //!   it is public.
 //! - **Foundry**: what accounts share from their Armory for everyone, with copies, reports and
 //!   staff takedowns ([`foundry`]).
+//! - **Profiles**: each pilot name's public profile and its wall, with staff moderation
+//!   ([`profiles`]).
 //!
 //! Nothing here says whether an email address has an account: sign-up, "resend the link" and
 //! "forgot password" answer the same way either way, and send the address's owner an email
@@ -43,6 +45,7 @@ pub mod error;
 pub mod foundry;
 pub mod guest_names;
 pub mod mail;
+pub mod profiles;
 pub mod rules;
 pub mod secret;
 pub mod store;

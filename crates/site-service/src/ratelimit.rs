@@ -74,6 +74,10 @@ pub enum Scope {
     PublicBoard,
     /// Votes on the features board by one account.
     BoardVotes,
+    /// Reads of pilot profiles and walls from one client address.
+    PublicProfiles,
+    /// Profile saves by one account (wall messages have their own limits, in the store).
+    ProfileWrites,
 }
 
 /// A limit: `burst` actions at once, refilled evenly over `per_secs`.
@@ -113,6 +117,8 @@ impl Scope {
             Scope::ShipLabTweak => l(120, 3600),
             Scope::PublicBoard => l(60, 60),
             Scope::BoardVotes => l(60, 60),
+            Scope::PublicProfiles => l(120, 60),
+            Scope::ProfileWrites => l(30, 3600),
         }
     }
 }

@@ -1479,6 +1479,7 @@ fn directory(
         after: after.map(|a| site_link::DirectoryCursor::parse(a).expect("cursor")),
         limit,
         viewer: None,
+        owner: None,
     };
     let (list, next) = s.link.directory(&dq).expect("directory");
     (

@@ -83,10 +83,12 @@ pub(crate) async fn unshare(
 pub(crate) struct ListQuery {
     kind: Option<String>,
     feature: Option<String>,
+    made_by: Option<String>,
     page: Option<i64>,
 }
 
-/// `GET /api/foundry[?kind=&feature=&page=]`: the public listing, newest share first.
+/// `GET /api/foundry[?kind=&feature=&made_by=&page=]`: the public listing, newest share first.
+/// `made_by` keeps what one pilot made (a pilot profile's Foundry contributions).
 pub(crate) async fn list(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -96,7 +98,7 @@ pub(crate) async fn list(
     take_all(&st, &[(Scope::PublicFoundry, &ip.key())])?;
     let Query(q) = query.map_err(|_| {
         ApiError::bad_request_text(
-            "The listing takes ?kind=mode, ?feature=<bundle id> and ?page=<n>.",
+            "The listing takes ?kind=mode, ?feature=<bundle id>, ?made_by=<pilot name> and ?page=<n>.",
         )
     })?;
     let kind = match q.kind.as_deref() {
@@ -114,13 +116,25 @@ pub(crate) async fn list(
     }) {
         return Err(ApiError::bad_request_text("That is not a bundle id."));
     }
+    let made_by = q.made_by;
+    if made_by.as_deref().is_some_and(|m| {
+        let n = m.trim().chars().count();
+        !(site_accounts::rules::NAME_MIN..=site_accounts::rules::NAME_MAX).contains(&n)
+            || m.chars().any(char::is_control)
+    }) {
+        return Err(ApiError::bad_request_text(&format!(
+            "A maker is a pilot name, {} to {} characters.",
+            site_accounts::rules::NAME_MIN,
+            site_accounts::rules::NAME_MAX
+        )));
+    }
     let page = q.page.unwrap_or(1);
     if page < 1 {
         return Err(ApiError::bad_request_text("Pages count from 1."));
     }
     let me = viewer(&st, &headers).await.map(|a| a.id);
     let (items, next) = run(&st, move |a| {
-        a.foundry_listing(kind, feature.as_deref(), page, me)
+        a.foundry_listing_by(kind, feature.as_deref(), made_by.as_deref(), page, me)
     })
     .await?;
     Ok(Json(crate::armory::with_urls(

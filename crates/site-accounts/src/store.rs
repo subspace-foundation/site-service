@@ -40,7 +40,52 @@ use crate::error::Error;
 /// - 17: the features board (`board_items`, `board_votes`, `board_milestones`); see
 ///   `crate::board`.
 /// - 18: a biller zone's token-login trust (`biller_zones.token_logins`, off for every zone).
-pub const SCHEMA_VERSION: i64 = 18;
+/// - 19: pilot profiles (`pilot_profiles`), their walls (`wall_posts`) and who each wall message
+///   @mentions (`wall_mentions`); see `crate::profiles`.
+pub const SCHEMA_VERSION: i64 = 19;
+
+/// Schema 19: pilot profiles and their walls (`crate::profiles`). A profile and a wall belong to a
+/// pilot name while one account holds it: each row keeps that account, and a name that changes
+/// hands starts with no profile and an empty wall. A removed wall message is kept, marked, so a
+/// moderator can see what was removed; it is never shown.
+const SCHEMA_19: &str = "
+CREATE TABLE pilot_profiles (
+    name_key      TEXT PRIMARY KEY,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    bio           TEXT NOT NULL DEFAULT '',
+    avatar        TEXT,
+    show_contribs INTEGER NOT NULL DEFAULT 1,
+    show_arenas   INTEGER NOT NULL DEFAULT 1,
+    hidden        INTEGER NOT NULL DEFAULT 0,
+    updated_at    INTEGER NOT NULL
+);
+CREATE INDEX pilot_profiles_account ON pilot_profiles(account_id);
+
+CREATE TABLE wall_posts (
+    id             INTEGER PRIMARY KEY,
+    wall_key       TEXT NOT NULL,
+    wall_account   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    author_account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    author         TEXT NOT NULL,
+    parent_id      INTEGER REFERENCES wall_posts(id) ON DELETE CASCADE,
+    text           TEXT NOT NULL,
+    created_at     INTEGER NOT NULL,
+    removed_at     INTEGER,
+    removed_by     INTEGER
+);
+CREATE INDEX wall_posts_wall ON wall_posts(wall_key, wall_account, id);
+CREATE INDEX wall_posts_parent ON wall_posts(parent_id);
+CREATE INDEX wall_posts_author ON wall_posts(author_account, created_at);
+
+CREATE TABLE wall_mentions (
+    post_id    INTEGER NOT NULL REFERENCES wall_posts(id) ON DELETE CASCADE,
+    name_key   TEXT NOT NULL,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    PRIMARY KEY (post_id, name_key)
+);
+CREATE INDEX wall_mentions_account ON wall_mentions(account_id);
+";
 
 /// A zone the central biller honours chat-token logins from (zone-link "Token logins through a
 /// biller"). Off for every zone until set with `site-service biller-zone token-logins`.
@@ -778,6 +823,12 @@ impl Store {
             let tx = self.db.transaction()?;
             tx.execute_batch(SCHEMA_18)?;
             tx.execute_batch("PRAGMA user_version = 18")?;
+            tx.commit()?;
+        }
+        if version < 19 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_19)?;
+            tx.execute_batch("PRAGMA user_version = 19")?;
             tx.commit()?;
         }
         Ok(())
@@ -1565,21 +1616,34 @@ impl Tx<'_> {
         &self,
         kind: Option<&str>,
         feature_id: Option<&str>,
+        made_by_key: Option<&str>,
         offset: i64,
         limit: i64,
     ) -> Result<Vec<FoundryRow>, Error> {
+        // By maker: credited to that pilot name and shared by the account that holds it now, so a
+        // name that changed hands doesn't carry its old holder's items.
         let mut st = self.0.prepare(&format!(
             "SELECT {FOUNDRY_COLS} FROM foundry_items f
              WHERE f.taken_down_at IS NULL
                AND (?1 IS NULL OR f.kind = ?1)
                AND (?2 IS NULL OR f.feature_id = ?2)
+               AND (?6 IS NULL OR (lower(f.made_by) = ?6 AND EXISTS (
+                    SELECT 1 FROM pilot_names n
+                    WHERE n.name_key = ?6 AND n.released_at IS NULL AND n.account_id = f.account_id)))
                AND (SELECT COUNT(*) FROM foundry_reports r
                     WHERE r.fid = f.fid AND r.state = 'open') < ?3
              ORDER BY f.updated_at DESC, f.fid
              LIMIT ?4 OFFSET ?5"
         ))?;
         let rows = st.query_map(
-            params![kind, feature_id, REPORTS_TO_HIDE, limit, offset],
+            params![
+                kind,
+                feature_id,
+                REPORTS_TO_HIDE,
+                limit,
+                offset,
+                made_by_key
+            ],
             foundry_row,
         )?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -2068,6 +2132,294 @@ impl Tx<'_> {
     }
 }
 
+/// A pilot profile as stored (`crate::profiles`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileRow {
+    /// The account that held the name when the row was written.
+    pub account_id: i64,
+    /// The bio, plain text.
+    pub bio: String,
+    /// The Armory item shown as the avatar, if any.
+    pub avatar: Option<String>,
+    /// Whether the profile shows the pilot's Foundry contributions.
+    pub show_contribs: bool,
+    /// Whether it shows the pilot's arenas.
+    pub show_arenas: bool,
+    /// Hidden by the site's admins.
+    pub hidden: bool,
+}
+
+/// A wall message as stored (`crate::profiles`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WallRow {
+    /// Its id.
+    pub id: i64,
+    /// The wall's pilot name, as a key.
+    pub wall_key: String,
+    /// The account that held the wall's name when it was left.
+    pub wall_account: i64,
+    /// The account that left it.
+    pub author_account: i64,
+    /// The pilot name it was left as.
+    pub author: String,
+    /// The message that starts its thread, for a reply.
+    pub parent_id: Option<i64>,
+    /// What it says.
+    pub text: String,
+    /// When it was left.
+    pub created_at: i64,
+    /// When it was removed, if it was.
+    pub removed_at: Option<i64>,
+}
+
+const WALL_COLS: &str =
+    "id, wall_key, wall_account, author_account, author, parent_id, text, created_at, removed_at";
+
+fn wall_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<WallRow> {
+    Ok(WallRow {
+        id: r.get(0)?,
+        wall_key: r.get(1)?,
+        wall_account: r.get(2)?,
+        author_account: r.get(3)?,
+        author: r.get(4)?,
+        parent_id: r.get(5)?,
+        text: r.get(6)?,
+        created_at: r.get(7)?,
+        removed_at: r.get(8)?,
+    })
+}
+
+/// Pilot profiles and walls (`crate::profiles`).
+impl Tx<'_> {
+    /// Who holds this pilot name now: the account, the name as held, and when it took it.
+    pub fn name_holding(&self, name_key: &str) -> Result<Option<(i64, String, i64)>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT account_id, name, created_at FROM pilot_names
+                 WHERE name_key = ?1 AND released_at IS NULL",
+                params![name_key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    }
+
+    /// The stored profile of a pilot name, whoever held it when it was written.
+    pub fn profile_row(&self, name_key: &str) -> Result<Option<ProfileRow>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT account_id, bio, avatar, show_contribs, show_arenas, hidden
+                 FROM pilot_profiles WHERE name_key = ?1",
+                params![name_key],
+                |r| {
+                    Ok(ProfileRow {
+                        account_id: r.get(0)?,
+                        bio: r.get(1)?,
+                        avatar: r.get(2)?,
+                        show_contribs: r.get::<_, i64>(3)? != 0,
+                        show_arenas: r.get::<_, i64>(4)? != 0,
+                        hidden: r.get::<_, i64>(5)? != 0,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// The owner's save. A row another account wrote (the name changed hands since) is replaced
+    /// whole; the owner's own row keeps its hidden flag, which only admins change.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_profile(
+        &self,
+        name_key: &str,
+        account_id: i64,
+        bio: &str,
+        avatar: Option<&str>,
+        show_contribs: bool,
+        show_arenas: bool,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.0.execute(
+            "INSERT INTO pilot_profiles
+                (name_key, account_id, bio, avatar, show_contribs, show_arenas, hidden, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)
+             ON CONFLICT(name_key) DO UPDATE SET
+                hidden = CASE WHEN account_id = excluded.account_id THEN hidden ELSE 0 END,
+                account_id = excluded.account_id, bio = excluded.bio, avatar = excluded.avatar,
+                show_contribs = excluded.show_contribs, show_arenas = excluded.show_arenas,
+                updated_at = excluded.updated_at",
+            params![
+                name_key,
+                account_id,
+                bio,
+                avatar,
+                show_contribs,
+                show_arenas,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Admins: clear the bio and/or hide or show the profile of a name `account_id` holds. A row
+    /// another account wrote is started afresh first.
+    pub fn moderate_profile(
+        &self,
+        name_key: &str,
+        account_id: i64,
+        clear_bio: bool,
+        hidden: Option<bool>,
+        now: i64,
+    ) -> Result<(), Error> {
+        self.0.execute(
+            "INSERT INTO pilot_profiles (name_key, account_id, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(name_key) DO UPDATE SET
+                bio = CASE WHEN account_id = excluded.account_id THEN bio ELSE '' END,
+                avatar = CASE WHEN account_id = excluded.account_id THEN avatar END,
+                show_contribs = CASE WHEN account_id = excluded.account_id THEN show_contribs ELSE 1 END,
+                show_arenas = CASE WHEN account_id = excluded.account_id THEN show_arenas ELSE 1 END,
+                hidden = CASE WHEN account_id = excluded.account_id THEN hidden ELSE 0 END,
+                account_id = excluded.account_id",
+            params![name_key, account_id, now],
+        )?;
+        if clear_bio {
+            self.0.execute(
+                "UPDATE pilot_profiles SET bio = '', updated_at = ?2 WHERE name_key = ?1",
+                params![name_key, now],
+            )?;
+        }
+        if let Some(h) = hidden {
+            self.0.execute(
+                "UPDATE pilot_profiles SET hidden = ?2, updated_at = ?3 WHERE name_key = ?1",
+                params![name_key, h, now],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The newest messages that start a thread on a wall (not removed), newest first, older than
+    /// `before` when given.
+    pub fn wall_threads(
+        &self,
+        wall_key: &str,
+        wall_account: i64,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<WallRow>, Error> {
+        let mut st = self.0.prepare(&format!(
+            "SELECT {WALL_COLS} FROM wall_posts
+             WHERE wall_key = ?1 AND wall_account = ?2 AND parent_id IS NULL AND removed_at IS NULL
+               AND (?3 IS NULL OR id < ?3)
+             ORDER BY id DESC LIMIT ?4"
+        ))?;
+        let rows = st.query_map(params![wall_key, wall_account, before, limit], wall_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The replies (not removed) under one thread, oldest first.
+    pub fn wall_replies(&self, parent_id: i64) -> Result<Vec<WallRow>, Error> {
+        let mut st = self.0.prepare(&format!(
+            "SELECT {WALL_COLS} FROM wall_posts
+             WHERE parent_id = ?1 AND removed_at IS NULL ORDER BY id"
+        ))?;
+        let rows = st.query_map(params![parent_id], wall_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// One wall message, removed or not.
+    pub fn wall_post(&self, id: i64) -> Result<Option<WallRow>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                &format!("SELECT {WALL_COLS} FROM wall_posts WHERE id = ?1"),
+                params![id],
+                wall_row,
+            )
+            .optional()?)
+    }
+
+    /// The names a message @mentions, in the order it mentions them.
+    pub fn wall_mentions(&self, post_id: i64) -> Result<Vec<String>, Error> {
+        let mut st = self
+            .0
+            .prepare("SELECT name FROM wall_mentions WHERE post_id = ?1 ORDER BY rowid")?;
+        let rows = st.query_map(params![post_id], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// How many wall messages an account left after `since`, removed ones included.
+    pub fn wall_posts_since(&self, author_account: i64, since: i64) -> Result<i64, Error> {
+        Ok(self.0.query_row(
+            "SELECT count(*) FROM wall_posts WHERE author_account = ?1 AND created_at > ?2",
+            params![author_account, since],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// A new wall message; its id.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_wall_post(
+        &self,
+        wall_key: &str,
+        wall_account: i64,
+        author_account: i64,
+        author: &str,
+        parent_id: Option<i64>,
+        text: &str,
+        now: i64,
+    ) -> Result<i64, Error> {
+        self.0.execute(
+            "INSERT INTO wall_posts
+                (wall_key, wall_account, author_account, author, parent_id, text, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                wall_key,
+                wall_account,
+                author_account,
+                author,
+                parent_id,
+                text,
+                now
+            ],
+        )?;
+        Ok(self.0.last_insert_rowid())
+    }
+
+    /// Records that a message @mentions the account holding `name`.
+    pub fn insert_wall_mention(
+        &self,
+        post_id: i64,
+        name_key: &str,
+        account_id: i64,
+        name: &str,
+    ) -> Result<(), Error> {
+        self.0.execute(
+            "INSERT OR IGNORE INTO wall_mentions (post_id, name_key, account_id, name)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![post_id, name_key, account_id, name],
+        )?;
+        Ok(())
+    }
+
+    /// How many replies to message `parent_id` are not removed.
+    pub fn wall_reply_count(&self, parent_id: i64) -> Result<i64, Error> {
+        Ok(self.0.query_row(
+            "SELECT count(*) FROM wall_posts WHERE parent_id = ?1 AND removed_at IS NULL",
+            params![parent_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Marks a wall message removed, by `by`.
+    pub fn remove_wall_post(&self, id: i64, by: i64, now: i64) -> Result<(), Error> {
+        self.0.execute(
+            "UPDATE wall_posts SET removed_at = ?2, removed_by = ?3 WHERE id = ?1 AND removed_at IS NULL",
+            params![id, now, by],
+        )?;
+        Ok(())
+    }
+}
+
 /// The features board (`crate::board`).
 impl Tx<'_> {
     /// A new card with its author's up vote; its id.
@@ -2252,10 +2604,15 @@ impl Tx<'_> {
 
 #[cfg(test)]
 mod tests {
-    /// Takes a full database back before schema 18.
-    const DROP_18: &str = "ALTER TABLE biller_zones DROP COLUMN token_logins;";
-    /// Takes a full database back before schema 16 (and 17 and 18), for a test of an older one.
-    const DROP_16: &str = "ALTER TABLE biller_zones DROP COLUMN token_logins;
+    const DROP_19: &str =
+        "DROP TABLE wall_mentions; DROP TABLE wall_posts; DROP TABLE pilot_profiles;";
+    /// Takes a full database back before schema 18 (and 19).
+    const DROP_18: &str =
+        "DROP TABLE wall_mentions; DROP TABLE wall_posts; DROP TABLE pilot_profiles;
+                           ALTER TABLE biller_zones DROP COLUMN token_logins;";
+    /// Takes a full database back before schema 16 (and 17 to 19), for a test of an older one.
+    const DROP_16: &str = "DROP TABLE wall_mentions; DROP TABLE wall_posts; DROP TABLE pilot_profiles;
+                           ALTER TABLE biller_zones DROP COLUMN token_logins;
                            DROP TABLE board_votes; DROP TABLE board_milestones; DROP TABLE board_items;
                            ALTER TABLE link_arenas DROP COLUMN privacy;";
     /// Drops schema 14's tables, as the first step back to an older database.
@@ -2483,6 +2840,67 @@ mod tests {
         tx.insert_armory_item(1, &row).expect("insert");
         assert_eq!(tx.armory_item(1, "x").expect("read"), Some(row));
         tx.commit().expect("commit");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_19_adds_empty_profiles_and_walls_and_keeps_the_accounts() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v18-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v18.db");
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).expect("new"));
+        {
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_19).expect("back before schema 19");
+            c.execute_batch(
+                "PRAGMA user_version = 18;
+                 INSERT INTO accounts (id, email, email_key, email_verified_at, password_hash,
+                                       created_at, password_changed_at)
+                 VALUES (1, 'nova@example.org', 'nova@example.org', 5, 'x', 5, 5);
+                 INSERT INTO pilot_names (name_key, name, account_id, created_at)
+                 VALUES ('nova', 'Nova', 1, 5);",
+            )
+            .expect("v18");
+        }
+        let mut s = Store::open(&path).expect("migrate");
+        let v: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("version");
+        assert_eq!(v, SCHEMA_VERSION);
+        let tx = s.tx().expect("tx");
+        assert_eq!(
+            tx.name_holding("nova").expect("name"),
+            Some((1, "Nova".into(), 5))
+        );
+        assert_eq!(tx.profile_row("nova").expect("profile"), None);
+        assert!(
+            tx.wall_threads("nova", 1, None, 20)
+                .expect("wall")
+                .is_empty()
+        );
+        tx.put_profile("nova", 1, "Hi.", None, true, false, 9)
+            .expect("save");
+        let id = tx
+            .insert_wall_post("nova", 1, 1, "Nova", None, "First.", 9)
+            .expect("post");
+        tx.insert_wall_mention(id, "nova", 1, "Nova")
+            .expect("mention");
+        assert_eq!(tx.wall_mentions(id).expect("mentions"), ["Nova"]);
+        tx.commit().expect("commit");
+        // They go with the account.
+        s.db.execute("DELETE FROM accounts WHERE id = 1", [])
+            .expect("delete");
+        let left: i64 =
+            s.db.query_row(
+                "SELECT (SELECT count(*) FROM pilot_profiles) + (SELECT count(*) FROM wall_posts)
+                      + (SELECT count(*) FROM wall_mentions)",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count");
+        assert_eq!(left, 0);
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }

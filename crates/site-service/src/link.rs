@@ -898,13 +898,16 @@ pub(crate) struct DirectoryQuery {
     after: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default)]
+    owner: Option<String>,
 }
 
 /// How long a page of the arena directory may be kept by a browser or cache, in seconds.
 pub const DIRECTORY_MAX_AGE: u32 = 60;
 
-/// `GET /api/arenas[?zone=&q=&name=&after=&limit=]`: the public arena directory, the active owned
-/// arenas of every linked zone, most recently changed first. Public, and only what the zones'
+/// `GET /api/arenas[?zone=&q=&name=&owner=&after=&limit=]`: the public arena directory, the active
+/// owned arenas of every linked zone, most recently changed first. `owner` keeps one Foundation
+/// pilot's arenas (see [`site_link::DirectoryQuery::owner`]), for the pilot's profile. Public, and only what the zones'
 /// logs and answers made public: never an account, an email or an upload. A signed-in viewer
 /// also gets its own hidden and invite-only arenas, in an answer marked private. It never asks a
 /// zone anything; zone names and player counts are what earlier relayed answers said.
@@ -945,6 +948,22 @@ pub(crate) async fn arena_directory(
         }
         Some(s) => Some(s.to_owned()),
     };
+    // A pilot name: the pilot name rules' length, on one line.
+    let owner = match q.owner.as_deref().map(str::trim) {
+        None => None,
+        Some(s)
+            if s.chars().count() < site_accounts::rules::NAME_MIN
+                || s.chars().count() > site_accounts::rules::NAME_MAX
+                || s.chars().any(char::is_control) =>
+        {
+            return Err(ApiError::bad_request_text(&format!(
+                "An owner is a pilot name, {} to {} characters.",
+                site_accounts::rules::NAME_MIN,
+                site_accounts::rules::NAME_MAX
+            )));
+        }
+        Some(s) => Some(s.to_owned()),
+    };
     let after = match q.after.as_deref() {
         None => None,
         Some(a) => Some(site_link::DirectoryCursor::parse(a).ok_or_else(|| {
@@ -973,6 +992,7 @@ pub(crate) async fn arena_directory(
         after,
         limit,
         viewer,
+        owner,
     };
     let (arenas, next) = blocking(move || link.directory(&dq)).await?;
     let body = json!({ "arenas": arenas, "next": next }).to_string();
