@@ -1,7 +1,8 @@
 //! Friends, between pilot names.
 //!
 //! - **A friendship joins two pilot names**, not two accounts: an account befriends a name as one
-//!   of its own names (`as`; its first when left out), and each side sees only the two names used.
+//!   of its own names (`as`; see [`Accounts::add_friend`] for the one picked when left out), and
+//!   each side sees only the two names used.
 //!   The account's other names stay unlinked, so a friend never learns which names share an
 //!   account. One account may be friends with a name as several of its own names: each is its own
 //!   friendship.
@@ -124,7 +125,8 @@ impl Accounts {
     }
 
     /// Asks `name` to be friends as the account's name `as_name`, or accepts its request. Left
-    /// out, `as_name` is the name `name` asked first, else the account's first name.
+    /// out, `as_name` is the name `name` asked first; else a name already its friend; else a name
+    /// that already asked it; else the account's first name.
     pub fn add_friend(
         &self,
         account_id: i64,
@@ -147,13 +149,32 @@ impl Accounts {
                     .find(|k| *k == want)
                     .ok_or(Error::NotYourName)?
             }
-            None => match tx.first_friend_request_to(&their_key, them, account_id)? {
-                Some(k) => k,
-                None => mine
-                    .first()
-                    .map(|n| rules::name_key(&n.name))
-                    .ok_or(Error::NotYourName)?,
-            },
+            None => {
+                // The name they asked; else one already their friend; else one that already
+                // asked them; else the first. So repeating an accept or an ask changes nothing.
+                let keys: Vec<String> = mine.iter().map(|n| rules::name_key(&n.name)).collect();
+                let mut pick = tx.first_friend_request_to(&their_key, them, account_id)?;
+                if pick.is_none() {
+                    for k in &keys {
+                        if tx.is_friendship(k, account_id, &their_key, them)? {
+                            pick = Some(k.clone());
+                            break;
+                        }
+                    }
+                }
+                if pick.is_none() {
+                    for k in &keys {
+                        if tx.is_friend_request(k, account_id, &their_key, them)? {
+                            pick = Some(k.clone());
+                            break;
+                        }
+                    }
+                }
+                match pick {
+                    Some(k) => k,
+                    None => keys.into_iter().next().ok_or(Error::NotYourName)?,
+                }
+            }
         };
         let my_name = mine
             .iter()
@@ -388,6 +409,53 @@ mod tests {
         let yes = f.a.add_friend(f.id(&f.vega), "Nova", None).expect("accept");
         assert_eq!(yes.outcome, FriendAdd::Friends);
         assert_eq!(yes.as_name, "Comet");
+    }
+
+    #[test]
+    fn repeating_without_as_keeps_to_the_name_already_used() {
+        let f = f();
+        f.a.add_name(&f.nova.token, "Star").expect("second name");
+        // An ask repeated: Star asked Vega; asking again without `as` is Star's ask again.
+        f.add(&f.nova, "Vega", Some("Star")).unwrap();
+        let again = f.a.add_friend(f.id(&f.nova), "Vega", None).expect("again");
+        assert_eq!(
+            (again.outcome, again.as_name.as_str()),
+            (FriendAdd::AlreadyAsked, "Star")
+        );
+        // An accept repeated: Vega asked Star, Star accepted; accepting again is Star's.
+        f.add(&f.vega, "Star", None).unwrap();
+        let known = f.a.add_friend(f.id(&f.nova), "Vega", None).expect("again");
+        assert_eq!(
+            (known.outcome, known.as_name.as_str()),
+            (FriendAdd::AlreadyFriends, "Star")
+        );
+        f.add(&f.lyra, "Star", None).unwrap();
+        f.add(&f.nova, "Lyra", None).unwrap();
+        let known = f.a.add_friend(f.id(&f.nova), "Lyra", None).expect("again");
+        assert_eq!(
+            (known.outcome, known.as_name.as_str()),
+            (FriendAdd::AlreadyFriends, "Star")
+        );
+        // No new request from Nova, the first name, to either.
+        for s in [&f.vega, &f.lyra] {
+            assert!(f.list(s).incoming.is_empty(), "{:?}", f.list(s));
+        }
+        assert!(f.list(&f.nova).outgoing.is_empty());
+        // Friends already beats a request waiting: Nova asks Vega too, then a plain add.
+        f.add(&f.nova, "Vega", Some("Nova")).unwrap();
+        let known = f.a.add_friend(f.id(&f.nova), "Vega", None).expect("again");
+        assert_eq!(
+            (known.outcome, known.as_name.as_str()),
+            (FriendAdd::AlreadyFriends, "Star")
+        );
+        // With nothing between them, the first name asks.
+        f.a.add_name(&f.lyra.token, "Comet")
+            .expect("Lyra's second name");
+        let fresh = f.a.add_friend(f.id(&f.nova), "Comet", None).expect("ask");
+        assert_eq!(
+            (fresh.outcome, fresh.as_name.as_str()),
+            (FriendAdd::Asked, "Nova")
+        );
     }
 
     #[test]

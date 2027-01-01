@@ -983,8 +983,9 @@ the viewer is signed in; `max` is the longest message.
 ## Friends
 
 Friends join pilot names, not accounts. A signed-in account asks a name to be friends as one of
-its own names (`as`; when left out, the name that name asked first, else the account's first
-name), and each side sees only the two names joined: never which other names share an account.
+its own names (`as`; when left out, the name that name asked first, else one of the account's
+names already its friend, else one that already asked it, else the account's first name, so
+repeating an ask or an accept changes nothing), and each side sees only the two names joined: never which other names share an account.
 One account may be friends with a name as several of its names; each is a friendship of its own.
 
 - **Asking and accepting**: a name asks, and the other accepts by asking back (or both ask): they

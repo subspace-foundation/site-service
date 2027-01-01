@@ -262,7 +262,7 @@ async fn nothing_reaches_anyone_else_and_other_names_stay_unlinked() {
     let asked = s.add(&s.nova, json!({"name": "Vega", "as": "Star"})).await;
     let accepted = s.add(&s.vega, json!({"name": "Star"})).await;
     s.add(&s.nova, json!({"name": "Lyra", "as": "Star"})).await;
-    s.add(&s.nova, json!({"name": "Vega"})).await;
+    s.add(&s.nova, json!({"name": "Vega", "as": "Nova"})).await;
     let declined = s.remove(&s.vega, "Nova").await;
     assert_eq!(declined.status, StatusCode::OK, "{}", declined.text());
     // What Vega is told, asking or turning down, names only the names Vega dealt with.
@@ -270,10 +270,9 @@ async fn nothing_reaches_anyone_else_and_other_names_stay_unlinked() {
         let list = a.json()["list"].to_string();
         assert!(!list.contains("Nova"), "{list}");
     }
-    assert!(
-        !asked.json()["list"]["outgoing"]
-            .to_string()
-            .contains("Nova\",")
+    assert_eq!(
+        names(&asked.json()["list"], "outgoing"),
+        [pair("Vega", "Star")]
     );
 
     let vega = s
@@ -297,6 +296,33 @@ async fn nothing_reaches_anyone_else_and_other_names_stay_unlinked() {
         .await
         .text();
     assert!(!p.contains("Vega"), "{p}");
+}
+
+#[tokio::test]
+async fn repeating_an_ask_or_an_accept_on_a_second_name_sends_nothing_new() {
+    let s = site();
+    s.add_name(&s.nova, "Star").await;
+    s.add(&s.nova, json!({"name": "Vega", "as": "Star"})).await;
+    let again = s.add(&s.nova, json!({"name": "Vega"})).await.json();
+    assert_eq!(
+        (again["state"].clone(), again["as"].clone()),
+        (json!("asked"), json!("Star"))
+    );
+    s.add(&s.lyra, json!({"name": "Star"})).await;
+    let yes = s.add(&s.nova, json!({"name": "Lyra"})).await.json();
+    assert_eq!(
+        (yes["state"].clone(), yes["as"].clone()),
+        (json!("friends"), json!("Star"))
+    );
+    let retry = s.add(&s.nova, json!({"name": "Lyra"})).await.json();
+    assert_eq!(retry["message"], "You and Lyra are already friends.");
+    assert_eq!(retry["as"], "Star");
+    assert_eq!(names(&retry["list"], "outgoing"), [pair("Vega", "Star")]);
+    assert_eq!(s.list(&s.lyra).await["incoming"], json!([]));
+    assert_eq!(
+        names(&s.list(&s.vega).await, "incoming"),
+        [pair("Star", "Vega")]
+    );
 }
 
 #[tokio::test]
