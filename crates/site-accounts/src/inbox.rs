@@ -931,6 +931,61 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_message_is_of_the_conversations_the_inbox_lists() {
+        let f = f();
+        let id = f.nova.account.id;
+        let mut got = Vec::new();
+        for i in 0..11 {
+            let s =
+                f.a.sign_up_without_email(&format!("Pilot{i}"), "correct horse")
+                    .expect("sign up");
+            for j in 0..crate::NAMES_PER_ACCOUNT {
+                let name = if j == 0 {
+                    format!("Pilot{i}")
+                } else {
+                    format!("Pilot{i}x{j}")
+                };
+                if j > 0 {
+                    f.add_name(&s, &name);
+                }
+                f.tick(3);
+                let m = f.send(&s, "Nova", Some(&name), "hello").expect("send");
+                got.push((name, m.id));
+            }
+        }
+        let newest = got.last().expect("sent").1;
+        assert_eq!(
+            f.a.inbox_counts(id, None).expect("counts").0.latest_message,
+            newest
+        );
+        // Nova answers 50 others: the conversation with the newest message to Nova drops off the
+        // list, and so does that message
+        let n = got.len();
+        for (name, _) in &got[n - 1 - CONVERSATIONS_PAGE as usize..n - 1] {
+            f.tick(3);
+            f.send(&f.nova, name, None, "hi").expect("answer");
+        }
+        let inbox = f.a.inbox(id).expect("inbox");
+        assert!(inbox.conversations.iter().all(|c| c.with != got[n - 1].0));
+        assert_eq!(inbox.counts.latest_message, got[n - 2].1);
+        assert!(inbox.counts.latest_message < newest);
+    }
+
+    #[test]
+    fn the_newest_message_falls_when_the_name_it_came_to_is_let_go() {
+        let f = f();
+        let id = f.nova.account.id;
+        f.add_name(&f.nova, "Star");
+        let to_nova = f.send(&f.vega, "Nova", None, "to Nova").expect("send");
+        f.tick(3);
+        let to_star = f.send(&f.vega, "Star", None, "to Star").expect("send");
+        let c = |f: &F| f.a.inbox_counts(id, None).expect("counts").0;
+        assert_eq!((c(&f).messages, c(&f).latest_message), (2, to_star.id));
+        f.release(&f.nova, "Star");
+        assert_eq!((c(&f).messages, c(&f).latest_message), (1, to_nova.id));
+    }
+
+    #[test]
     fn the_first_note_ever_pops_up() {
         let f = f();
         let id = f.lyra.account.id;

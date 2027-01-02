@@ -184,7 +184,7 @@ Token buckets, per client address (IPv6: per /64) and per target:
 | Friendships ended, requests withdrawn or turned down | account | 60 an hour |
 | Direct messages | account | one in 2 seconds, 120 an hour, 10 to one pilot name before it writes back (`429 message_limit`) |
 | Pilot name lookups (`GET /api/names`) | account | 120 a minute |
-| Inbox reads (`GET /api/me/inbox` and `/api/me/inbox/count`, and `POST /api/me/inbox/read`; a malformed query or body does not count). They read only the notes after the account's read point ([Inbox](#inbox)) | account | 60 a minute |
+| Inbox reads (`GET /api/me/inbox` and `/api/me/inbox/count`, and `POST /api/me/inbox/read`; a malformed query or body does not count). The counts and the pop-ups read only the notes after the account's read point; `GET /api/me/inbox` lists the newest 40 notes, read or not ([Inbox](#inbox)) | account | 60 a minute |
 
 Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not count against the
 account. A reset asked for by pilot name counts against the name, not the account's address:
@@ -1046,7 +1046,8 @@ go): pages insert it as text, never as markup.
   unread count of messages counts those 50, so opening them clears it.
 - **Read or not**: the account reads its notes up to a point (`POST /api/me/inbox/read`); notes
   after it are unread. The counts and the pop-ups read only the notes after that point from the
-  walls, so what was read long ago costs nothing to count. Accounts that existed before the
+  walls, so what was read long ago costs nothing to count; the inbox itself lists the newest 40
+  notes, read or not. Accounts that existed before the
   inbox start with everything before it read. A conversation's messages are read when it is
   opened.
 - **Direct messages** go from one of the account's pilot names to a pilot name another account
