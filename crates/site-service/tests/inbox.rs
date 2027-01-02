@@ -436,6 +436,19 @@ async fn refusals() {
         .message(&s.nova, json!({"to": "Vega", "as": "Nova", "text": "hi"}))
         .await;
     assert_eq!(a.code(), "no_such_pilot");
+    // Nor sends any.
+    let hide = s
+        .post(&s.lyra, "/api/admin/profiles/Star", json!({"hidden": true}))
+        .await;
+    assert_eq!(hide.status, StatusCode::OK, "{}", hide.text());
+    let a = s
+        .message(&s.nova, json!({"to": "Lyra", "as": "Star", "text": "hi"}))
+        .await;
+    assert_eq!(
+        (a.status, a.code().as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, "invalid_message")
+    );
+    assert!(!a.text().contains("Nova"), "{}", a.text());
     // Conversation queries.
     for q in [
         "",

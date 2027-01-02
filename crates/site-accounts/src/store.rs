@@ -2815,9 +2815,9 @@ pub struct Pair {
 /// An account's notes (`?1`), one per wall message, as the table `notes`: replies in threads
 /// started as one of its names, mentions of its names, and messages on its names' walls, while the
 /// account still holds the name. A message that is more than one of these is a reply before a
-/// mention before a wall message, and for the first of its names in name order. Left out: removed messages and replies under a removed one,
-/// the account's own messages, walls whose name is no longer held by their account, and hidden
-/// walls other than its own.
+/// mention before a wall message, and for the first of its names in name order. Left out:
+/// removed messages and replies under a removed one, the account's own messages, walls whose
+/// name is no longer held by their account, and hidden walls other than its own.
 const NOTES_OF: &str = "
 WITH cand(post_id, kind, rank, to_name) AS (
     SELECT p.id, 'reply', 0, n.name FROM wall_posts t

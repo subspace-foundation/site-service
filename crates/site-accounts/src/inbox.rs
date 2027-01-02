@@ -1,7 +1,8 @@
 //! The inbox: an account's notes and its direct messages.
 //!
-//! - **Notes** say what happened on the walls: a reply to a message one of the account's names
-//!   left, an @mention of one of its names, or a message on one of its names' walls. Each says
+//! - **Notes** say what happened on the walls: a reply in a thread one of the account's names
+//!   started (threads are one level deep), an @mention of one of its names, or a message on one
+//!   of its names' walls. Each says
 //!   which of the account's names it is for, and shows only while the account holds that name.
 //!   Notes are read from the walls when asked for, not stored, so a removal or a hide applies at
 //!   once: removed messages (and replies under a removed one), the account's own messages, walls
@@ -49,7 +50,7 @@ pub const NAME_PREFIX_MIN: usize = 2;
 /// What a note is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoteKind {
-    /// A reply to a message one of the account's names left.
+    /// A reply in a thread one of the account's names started.
     Reply,
     /// An @mention of one of its names.
     Mention,

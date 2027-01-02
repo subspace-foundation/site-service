@@ -1034,8 +1034,8 @@ stored and returned as typed (a message's line breaks become `\n` and other cont
 go): pages insert it as text, never as markup.
 
 - **Notes** come from the walls: a reply in a thread one of the account's names started
-  (`reply`; threads are one level deep, so a reply to a reply goes to the thread's starter), an @mention of one of its names (`mention`), or a message on one of its names' walls
-  (`wall`). Each says which of the account's names it is for (`to`) and shows only while the
+  (`reply`; threads are one level deep, so a reply to a reply goes to the thread's starter), an
+  @mention of one of its names (`mention`), or a message on one of its names' walls (`wall`). Each says which of the account's names it is for (`to`) and shows only while the
   account holds that name. They are read from the walls when asked for, so a removal or a hide
   applies at once: removed messages and the replies under them, the account's own messages, walls
   whose name changed hands, and hidden walls other than its own give none. One message gives one
