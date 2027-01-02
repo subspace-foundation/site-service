@@ -44,7 +44,39 @@ use crate::error::Error;
 ///   @mentions (`wall_mentions`); see `crate::profiles`.
 /// - 20: friends (`friendships`) and requests to be friends (`friend_requests`), between pilot
 ///   names; see `crate::friends`.
-pub const SCHEMA_VERSION: i64 = 20;
+/// - 21: the inbox (`crate::inbox`): how far each account has read its notes (`inbox_reads`),
+///   direct messages between pilot names (`direct_messages`), and an index of the walls' messages
+///   by the wall's account, for the notes.
+pub const SCHEMA_VERSION: i64 = 21;
+
+/// Schema 21: the inbox (`crate::inbox`). Notes aren't stored: they are read from the walls when
+/// asked for, so a removal or a hide applies at once; `inbox_reads` keeps the newest wall message
+/// an account has read its notes up to. A direct message joins two pilot names, each with the
+/// account that held it when it was sent, and the names as they were held then.
+const SCHEMA_21: &str = "
+CREATE TABLE inbox_reads (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    notes_upto INTEGER NOT NULL
+);
+
+CREATE TABLE direct_messages (
+    id           INTEGER PRIMARY KEY,
+    from_key     TEXT NOT NULL,
+    from_account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    from_name    TEXT NOT NULL,
+    to_key       TEXT NOT NULL,
+    to_account   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    to_name      TEXT NOT NULL,
+    text         TEXT NOT NULL,
+    created_at   INTEGER NOT NULL,
+    read_at      INTEGER
+);
+CREATE INDEX direct_messages_from ON direct_messages(from_account, created_at);
+CREATE INDEX direct_messages_to ON direct_messages(to_account, read_at);
+CREATE INDEX direct_messages_pair ON direct_messages(from_key, to_key, id);
+
+CREATE INDEX wall_posts_wall_account ON wall_posts(wall_account, id);
+";
 
 /// Schema 20: friends (`crate::friends`). A friendship or a request joins two pilot names, each
 /// with the account that held it when it was made; it counts only while both accounts still hold
@@ -865,6 +897,12 @@ impl Store {
             let tx = self.db.transaction()?;
             tx.execute_batch(SCHEMA_20)?;
             tx.execute_batch("PRAGMA user_version = 20")?;
+            tx.commit()?;
+        }
+        if version < 21 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_21)?;
+            tx.execute_batch("PRAGMA user_version = 21")?;
             tx.commit()?;
         }
         Ok(())
@@ -2696,6 +2734,407 @@ impl Tx<'_> {
     }
 }
 
+/// One of an account's inbox notes, as stored on the walls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteRow {
+    /// The wall message's id.
+    pub id: i64,
+    /// "reply", "mention" or "wall".
+    pub kind: String,
+    /// Which of the account's names it is for, as held.
+    pub to_name: String,
+    /// The pilot name the message was left as.
+    pub author: String,
+    /// Whether the account that left it still holds that name.
+    pub author_linked: bool,
+    /// Whose wall it is on, as held.
+    pub wall: String,
+    /// The message that starts its thread, for a reply.
+    pub parent_id: Option<i64>,
+    /// What it says.
+    pub text: String,
+    /// When it was left.
+    pub created_at: i64,
+}
+
+/// One conversation in an account's inbox: the last message between one of its names and
+/// another pilot's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationRow {
+    /// The last message's id.
+    pub last_id: i64,
+    /// The account's name in it.
+    pub my_name: String,
+    /// The other pilot's name, as held when the last message was sent.
+    pub other_name: String,
+    /// Whether the account the other name belonged to still holds it.
+    pub linked: bool,
+    /// The last message's text.
+    pub text: String,
+    /// When it was sent.
+    pub created_at: i64,
+    /// Whether the account sent it.
+    pub from_me: bool,
+    /// How many messages to the account in it are unread.
+    pub unread: i64,
+}
+
+/// One direct message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageRow {
+    /// Its id.
+    pub id: i64,
+    /// The account that sent it.
+    pub from_account: i64,
+    /// The name it was sent as, as held then.
+    pub from_name: String,
+    /// The name it was sent to, as held then.
+    pub to_name: String,
+    /// What it says.
+    pub text: String,
+    /// When it was sent.
+    pub created_at: i64,
+}
+
+/// One side of a conversation: an account's pilot name (its key), the other pilot name's key,
+/// and the account that held the other name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pair {
+    /// The account's name key.
+    pub my_key: String,
+    /// The other name's key.
+    pub other_key: String,
+    /// The account that held the other name.
+    pub other_account: i64,
+}
+
+/// An account's notes (`?1`), one per wall message, as the table `notes`: replies to messages
+/// left as one of its names, mentions of its names, and messages on its names' walls, while the
+/// account still holds the name. A message that is more than one of these is a reply before a
+/// mention before a wall message. Left out: removed messages and replies under a removed one,
+/// the account's own messages, walls whose name is no longer held by their account, and hidden
+/// walls other than its own.
+const NOTES_OF: &str = "
+WITH cand(post_id, kind, rank, to_name) AS (
+    SELECT p.id, 'reply', 0, n.name FROM wall_posts t
+      JOIN pilot_names n ON n.name_key = lower(t.author) AND n.account_id = t.author_account
+                        AND n.released_at IS NULL
+      JOIN wall_posts p ON p.parent_id = t.id
+     WHERE t.author_account = ?1
+    UNION ALL
+    SELECT m.post_id, 'mention', 1, n.name FROM wall_mentions m
+      JOIN pilot_names n ON n.name_key = m.name_key AND n.account_id = m.account_id
+                        AND n.released_at IS NULL
+     WHERE m.account_id = ?1
+    UNION ALL
+    SELECT p.id, 'wall', 2, n.name FROM wall_posts p
+      JOIN pilot_names n ON n.name_key = p.wall_key AND n.account_id = p.wall_account
+                        AND n.released_at IS NULL
+     WHERE p.wall_account = ?1
+),
+best AS (SELECT post_id, kind, to_name, min(rank) AS rank FROM cand GROUP BY post_id),
+notes AS (
+    SELECT p.id, b.kind, b.to_name, p.author,
+           EXISTS (SELECT 1 FROM pilot_names a WHERE a.name_key = lower(p.author)
+                   AND a.account_id = p.author_account AND a.released_at IS NULL) AS linked,
+           w.name AS wall, p.parent_id, p.text, p.created_at
+      FROM best b
+      JOIN wall_posts p ON p.id = b.post_id
+      JOIN pilot_names w ON w.name_key = p.wall_key AND w.account_id = p.wall_account
+                        AND w.released_at IS NULL
+      LEFT JOIN wall_posts t ON t.id = p.parent_id
+     WHERE p.removed_at IS NULL AND t.removed_at IS NULL AND p.author_account <> ?1
+       AND (p.wall_account = ?1 OR NOT EXISTS (
+            SELECT 1 FROM pilot_profiles h WHERE h.name_key = p.wall_key
+               AND h.account_id = p.wall_account AND h.hidden = 1))
+)";
+
+/// The inbox (`crate::inbox`).
+impl Tx<'_> {
+    /// The account's newest notes newer than `after`, newest first.
+    pub fn inbox_notes(&self, account: i64, after: i64, limit: i64) -> Result<Vec<NoteRow>, Error> {
+        let mut st = self.0.prepare(&format!(
+            "{NOTES_OF}
+             SELECT id, kind, to_name, author, linked, wall, parent_id, text, created_at
+               FROM notes WHERE id > ?2 ORDER BY id DESC LIMIT ?3"
+        ))?;
+        let rows = st.query_map(params![account, after, limit], |r| {
+            Ok(NoteRow {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                to_name: r.get(2)?,
+                author: r.get(3)?,
+                author_linked: r.get(4)?,
+                wall: r.get(5)?,
+                parent_id: r.get(6)?,
+                text: r.get(7)?,
+                created_at: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// How many of the account's notes are newer than `upto`, and its newest note's id (0 for
+    /// none).
+    pub fn inbox_note_counts(&self, account: i64, upto: i64) -> Result<(i64, i64), Error> {
+        Ok(self.0.query_row(
+            &format!(
+                "{NOTES_OF}
+                 SELECT coalesce(sum(id > ?2), 0), coalesce(max(id), 0) FROM notes"
+            ),
+            params![account, upto],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    /// The wall message the account has read its notes up to (0 for none).
+    pub fn inbox_read_upto(&self, account: i64) -> Result<i64, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT notes_upto FROM inbox_reads WHERE account_id = ?1",
+                params![account],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    /// Records that the account has read its notes up to wall message `upto`.
+    pub fn set_inbox_read_upto(&self, account: i64, upto: i64) -> Result<(), Error> {
+        self.0.execute(
+            "INSERT INTO inbox_reads (account_id, notes_upto) VALUES (?1, ?2)
+             ON CONFLICT (account_id) DO UPDATE SET notes_upto = excluded.notes_upto",
+            params![account, upto],
+        )?;
+        Ok(())
+    }
+
+    /// How many direct messages the account sent after `since`.
+    pub fn messages_sent_since(&self, account: i64, since: i64) -> Result<i64, Error> {
+        Ok(self.0.query_row(
+            "SELECT count(*) FROM direct_messages WHERE from_account = ?1 AND created_at > ?2",
+            params![account, since],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// How many direct messages the account sent to name `to_key`, held by `to_account`, since
+    /// that name last wrote to any of the account's names.
+    pub fn messages_unanswered(
+        &self,
+        account: i64,
+        to_key: &str,
+        to_account: i64,
+    ) -> Result<i64, Error> {
+        Ok(self.0.query_row(
+            "SELECT count(*) FROM direct_messages
+              WHERE from_account = ?1 AND to_key = ?2 AND to_account = ?3
+                AND id > coalesce((SELECT max(id) FROM direct_messages
+                                    WHERE from_key = ?2 AND from_account = ?3
+                                      AND to_account = ?1), 0)",
+            params![account, to_key, to_account],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// A new direct message, from and to (name key, account, name as held); its id.
+    pub fn insert_message(
+        &self,
+        from: (&str, i64, &str),
+        to: (&str, i64, &str),
+        text: &str,
+        now: i64,
+    ) -> Result<i64, Error> {
+        self.0.execute(
+            "INSERT INTO direct_messages
+                (from_key, from_account, from_name, to_key, to_account, to_name, text, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![from.0, from.1, from.2, to.0, to.1, to.2, text, now],
+        )?;
+        Ok(self.0.last_insert_rowid())
+    }
+
+    /// The account's conversations, the most recent first: those of the names it still holds.
+    pub fn conversations(&self, account: i64, limit: i64) -> Result<Vec<ConversationRow>, Error> {
+        let mut st = self.0.prepare(
+            "WITH mine AS (
+                 SELECT id, from_key AS my_key, from_name AS my_name, to_key AS other_key,
+                        to_account AS other_account, to_name AS other_name, 1 AS from_me,
+                        0 AS unread, text, created_at
+                   FROM direct_messages WHERE from_account = ?1
+                 UNION ALL
+                 SELECT id, to_key, to_name, from_key, from_account, from_name, 0,
+                        read_at IS NULL, text, created_at
+                   FROM direct_messages WHERE to_account = ?1
+             ),
+             held AS (
+                 SELECT * FROM mine m WHERE EXISTS (
+                     SELECT 1 FROM pilot_names n WHERE n.name_key = m.my_key
+                        AND n.account_id = ?1 AND n.released_at IS NULL)
+             ),
+             last AS (
+                 SELECT max(id) AS last_id, sum(unread) AS unread FROM held
+                  GROUP BY my_key, other_key, other_account
+             )
+             SELECT h.id, h.my_name, h.other_name,
+                    EXISTS (SELECT 1 FROM pilot_names n WHERE n.name_key = h.other_key
+                            AND n.account_id = h.other_account AND n.released_at IS NULL),
+                    h.text, h.created_at, h.from_me, l.unread
+               FROM last l JOIN held h ON h.id = l.last_id
+              ORDER BY l.last_id DESC LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![account, limit], |r| {
+            Ok(ConversationRow {
+                last_id: r.get(0)?,
+                my_name: r.get(1)?,
+                other_name: r.get(2)?,
+                linked: r.get(3)?,
+                text: r.get(4)?,
+                created_at: r.get(5)?,
+                from_me: r.get(6)?,
+                unread: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The conversation direct message `id` belongs to, from the side of the account, if it sent
+    /// or received it.
+    pub fn message_pair(&self, account: i64, id: i64) -> Result<Option<Pair>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT CASE WHEN from_account = ?1 THEN from_key ELSE to_key END,
+                        CASE WHEN from_account = ?1 THEN to_key ELSE from_key END,
+                        CASE WHEN from_account = ?1 THEN to_account ELSE from_account END
+                   FROM direct_messages
+                  WHERE id = ?2 AND (from_account = ?1 OR to_account = ?1)",
+                params![account, id],
+                |r| {
+                    Ok(Pair {
+                        my_key: r.get(0)?,
+                        other_key: r.get(1)?,
+                        other_account: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// The account that held name `other_key` in the account's latest message between its name
+    /// `my_key` and that name, if they have any.
+    pub fn last_other_account(
+        &self,
+        account: i64,
+        my_key: &str,
+        other_key: &str,
+    ) -> Result<Option<i64>, Error> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT other FROM (
+                     SELECT id, to_account AS other FROM direct_messages
+                      WHERE from_account = ?1 AND from_key = ?2 AND to_key = ?3
+                     UNION ALL
+                     SELECT id, from_account FROM direct_messages
+                      WHERE to_account = ?1 AND to_key = ?2 AND from_key = ?3
+                 ) ORDER BY id DESC LIMIT 1",
+                params![account, my_key, other_key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The newest messages of a conversation, older than `before` when given, newest first.
+    pub fn conversation_messages(
+        &self,
+        account: i64,
+        pair: &Pair,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<MessageRow>, Error> {
+        let mut st = self.0.prepare(
+            "SELECT id, from_account, from_name, to_name, text, created_at FROM direct_messages
+              WHERE ((from_account = ?1 AND from_key = ?2 AND to_key = ?3 AND to_account = ?4)
+                  OR (to_account = ?1 AND to_key = ?2 AND from_key = ?3 AND from_account = ?4))
+                AND (?5 IS NULL OR id < ?5)
+              ORDER BY id DESC LIMIT ?6",
+        )?;
+        let rows = st.query_map(
+            params![
+                account,
+                pair.my_key,
+                pair.other_key,
+                pair.other_account,
+                before,
+                limit
+            ],
+            |r| {
+                Ok(MessageRow {
+                    id: r.get(0)?,
+                    from_account: r.get(1)?,
+                    from_name: r.get(2)?,
+                    to_name: r.get(3)?,
+                    text: r.get(4)?,
+                    created_at: r.get(5)?,
+                })
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Marks the messages the account received in a conversation read.
+    pub fn mark_conversation_read(&self, account: i64, pair: &Pair, now: i64) -> Result<(), Error> {
+        self.0.execute(
+            "UPDATE direct_messages SET read_at = ?5
+              WHERE to_account = ?1 AND to_key = ?2 AND from_key = ?3 AND from_account = ?4
+                AND read_at IS NULL",
+            params![
+                account,
+                pair.my_key,
+                pair.other_key,
+                pair.other_account,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// How many direct messages to the names the account still holds are unread.
+    pub fn unread_messages(&self, account: i64) -> Result<i64, Error> {
+        Ok(self.0.query_row(
+            "SELECT count(*) FROM direct_messages d
+              WHERE d.to_account = ?1 AND d.read_at IS NULL
+                AND EXISTS (SELECT 1 FROM pilot_names n WHERE n.name_key = d.to_key
+                            AND n.account_id = ?1 AND n.released_at IS NULL)",
+            params![account],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Held pilot names whose key starts with `prefix_key` (already in lower case), in key order,
+    /// leaving out hidden profiles.
+    pub fn names_starting(&self, prefix_key: &str, limit: i64) -> Result<Vec<String>, Error> {
+        let like = format!(
+            "{}%",
+            prefix_key
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        let mut st = self.0.prepare(
+            "SELECT n.name FROM pilot_names n
+              WHERE n.released_at IS NULL AND n.name_key LIKE ?1 ESCAPE '\\'
+                AND NOT EXISTS (SELECT 1 FROM pilot_profiles h WHERE h.name_key = n.name_key
+                                AND h.account_id = n.account_id AND h.hidden = 1)
+              ORDER BY n.name_key LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![like, limit], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
 /// The features board (`crate::board`).
 impl Tx<'_> {
     /// A new card with its author's up vote; its id.
@@ -2880,17 +3319,25 @@ impl Tx<'_> {
 
 #[cfg(test)]
 mod tests {
-    /// Takes a full database back before schema 20.
-    const DROP_20: &str = "DROP TABLE friend_requests; DROP TABLE friendships;";
-    /// Takes a full database back before schema 19 (and 20).
-    const DROP_19: &str = "DROP TABLE friend_requests; DROP TABLE friendships;
+    /// Takes a full database back before schema 21.
+    const DROP_21: &str = "DROP TABLE direct_messages; DROP TABLE inbox_reads;
+                           DROP INDEX wall_posts_wall_account;";
+    /// Takes a full database back before schema 20 (and 21).
+    const DROP_20: &str = "DROP TABLE direct_messages; DROP TABLE inbox_reads;
+                           DROP INDEX wall_posts_wall_account;
+                           DROP TABLE friend_requests; DROP TABLE friendships;";
+    /// Takes a full database back before schema 19 (and 20, 21).
+    const DROP_19: &str = "DROP TABLE direct_messages; DROP TABLE inbox_reads;
+                           DROP TABLE friend_requests; DROP TABLE friendships;
                            DROP TABLE wall_mentions; DROP TABLE wall_posts; DROP TABLE pilot_profiles;";
-    /// Takes a full database back before schema 18 (and 19, 20).
-    const DROP_18: &str = "DROP TABLE friend_requests; DROP TABLE friendships;
+    /// Takes a full database back before schema 18 (and 19 to 21).
+    const DROP_18: &str = "DROP TABLE direct_messages; DROP TABLE inbox_reads;
+                           DROP TABLE friend_requests; DROP TABLE friendships;
                            DROP TABLE wall_mentions; DROP TABLE wall_posts; DROP TABLE pilot_profiles;
                            ALTER TABLE biller_zones DROP COLUMN token_logins;";
-    /// Takes a full database back before schema 16 (and 17 to 20), for a test of an older one.
-    const DROP_16: &str = "DROP TABLE friend_requests; DROP TABLE friendships;
+    /// Takes a full database back before schema 16 (and 17 to 21), for a test of an older one.
+    const DROP_16: &str = "DROP TABLE direct_messages; DROP TABLE inbox_reads;
+                           DROP TABLE friend_requests; DROP TABLE friendships;
                            DROP TABLE wall_mentions; DROP TABLE wall_posts; DROP TABLE pilot_profiles;
                            ALTER TABLE biller_zones DROP COLUMN token_logins;
                            DROP TABLE board_votes; DROP TABLE board_milestones; DROP TABLE board_items;
@@ -3119,6 +3566,48 @@ mod tests {
         };
         tx.insert_armory_item(1, &row).expect("insert");
         assert_eq!(tx.armory_item(1, "x").expect("read"), Some(row));
+        tx.commit().expect("commit");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_21_adds_an_empty_inbox_and_keeps_the_walls() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v20-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v20.db");
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).expect("new"));
+        {
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(DROP_21).expect("back before schema 21");
+            c.execute_batch(
+                "PRAGMA user_version = 20;
+                 INSERT INTO accounts (id, email, email_key, email_verified_at, password_hash,
+                                       created_at, password_changed_at)
+                 VALUES (1, 'nova@example.org', 'nova@example.org', 5, 'x', 5, 5),
+                        (2, 'vega@example.org', 'vega@example.org', 5, 'x', 5, 5);
+                 INSERT INTO pilot_names (name_key, name, account_id, created_at)
+                 VALUES ('nova', 'Nova', 1, 5), ('vega', 'Vega', 2, 5);
+                 INSERT INTO wall_posts (id, wall_key, wall_account, author_account, author,
+                                         text, created_at)
+                 VALUES (7, 'nova', 1, 2, 'Vega', 'hi', 6);",
+            )
+            .expect("v20");
+        }
+        let mut s = Store::open(&path).expect("migrate");
+        let v: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("version");
+        assert_eq!(v, SCHEMA_VERSION);
+        let tx = s.tx().expect("tx");
+        // The wall message left before is a note, unread.
+        assert_eq!(tx.inbox_read_upto(1).expect("upto"), 0);
+        assert_eq!(tx.inbox_note_counts(1, 0).expect("counts"), (1, 7));
+        assert!(tx.conversations(1, 10).expect("conversations").is_empty());
+        tx.insert_message(("vega", 2, "Vega"), ("nova", 1, "Nova"), "hello", 9)
+            .expect("message");
+        assert_eq!(tx.unread_messages(1).expect("unread"), 1);
         tx.commit().expect("commit");
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);

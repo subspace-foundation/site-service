@@ -101,6 +101,12 @@ pub enum Error {
     /// The pilot asked more than one of the account's names: accepting needs `as`; the text says
     /// so.
     AsRequired(String),
+    /// A direct message breaks a rule; the text says which.
+    InvalidMessage(String),
+    /// The account has sent as many direct messages as it may for now; the text says so.
+    MessageLimit(String),
+    /// That conversation is not one of the account's (or no longer: it let its name go).
+    NoSuchConversation,
     /// Storage or hashing failed; details are in the log, not here.
     Internal,
 }
@@ -176,6 +182,9 @@ impl Error {
             Error::FriendLimit(_) => "friend_limit",
             Error::RequestLimit(_) => "request_limit",
             Error::AsRequired(_) => "as_required",
+            Error::InvalidMessage(_) => "invalid_message",
+            Error::MessageLimit(_) => "message_limit",
+            Error::NoSuchConversation => "no_such_conversation",
             Error::Internal => "internal",
         }
     }
@@ -197,7 +206,10 @@ impl fmt::Display for Error {
             | Error::WallLimit(why)
             | Error::FriendLimit(why)
             | Error::RequestLimit(why)
-            | Error::AsRequired(why) => f.write_str(why),
+            | Error::AsRequired(why)
+            | Error::InvalidMessage(why)
+            | Error::MessageLimit(why) => f.write_str(why),
+            Error::NoSuchConversation => f.write_str("That conversation is gone."),
             Error::OwnName => f.write_str("That is one of your own pilot names."),
             Error::NotFriends => f.write_str("You are not friends, and neither of you has asked."),
             Error::NoSuchPilot => f.write_str("No pilot by that name."),

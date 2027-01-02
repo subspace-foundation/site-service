@@ -121,6 +121,12 @@ Times are Unix seconds.
 | `GET /api/me/friends` | | `200 {friends, incoming, outgoing, max}`: the account's [friends](#friends) and requests |
 | `POST /api/me/friends` | `{name, as?}` | Asks `name` to be friends as the account's name `as`, or accepts its request. `200 {message, state, name, as, list}`: `state` is `asked` or `friends`, `list` as `GET`. `404 no_such_pilot` (also a hidden profile, unless it asked), `404 not_your_name`, `422 own_name`, `422 as_required` (it asked more than one of the account's names: say which), `409 request_limit`, `409 friend_limit`, `429 rate_limited` |
 | `DELETE /api/me/friends/{name}[?as=]` | | Ends the friendship between `name` and the account's name `as` (every name of the account when left out), and removes requests between them either way. `200 {message, ended, withdrawn, declined, list}`. `404 no_such_pilot` (also a hidden profile with nothing between them), `404 not_your_name`, `404 not_friends` (nothing between them), `400 bad_request` for another query member, `429 rate_limited` |
+| `GET /api/me/inbox` | | `200 {counts, notes, conversations}`: the account's [inbox](#inbox) |
+| `GET /api/me/inbox/count[?after=<note id>]` | | `200 {notes, messages, latest, fresh}`: how much is unread (`latest` is the newest note's id, 0 for none), and in `fresh` up to 3 unread notes newer than `after`, newest first, when `after` is above 0 and below `latest` (else `[]`): what the header pops up. `400 bad_request` for another query member |
+| `POST /api/me/inbox/read` | `{upto?}` | The notes are read up to note `upto`, or all of them when left out; the point never moves back. `200 {notes, messages, latest}` |
+| `GET /api/me/messages?with=<name>[&as=<name>][&before=<id>]` or `?message=<id>[&before=<id>]` | | A page of one [conversation](#inbox), which marks the messages the account received in it read: with pilot `with` as the account's name `as` (its only name when left out), or the one message `message` belongs to. `200 {with, as, linked, messages, more}`. `404 no_such_pilot` (nobody holds `with` and there is no conversation with it, or a hidden profile with none), `404 not_your_name`, `404 no_such_conversation`, `422 own_name`, `422 as_required`, `400 bad_request` for neither or both of `with` and `message`, or another query member |
+| `POST /api/me/messages` | `{to, as?, text}` | Sends a direct message to pilot `to` as the account's name `as` (its only name when left out). `200 {message, sent}`: `sent` is the message as in a conversation. `404 no_such_pilot` (also a hidden profile), `404 not_your_name`, `422 own_name`, `422 as_required`, `422 invalid_message`, `429 message_limit` |
+| `GET /api/names?q=<prefix>` | | `200 {names}`: up to 8 held pilot names starting with `q` (2 or more characters, any case), in name order; `[]` for a shorter `q`. Hidden profiles are left out. `429 rate_limited` |
 | `GET /u/{name}` | | Public. An upload, only ever as a download (see [Owner uploads](#owner-uploads)); `404` for any other name |
 | `GET /a/{name}` | | Public. An Armory file something still names, only ever as a download, on the upload host only (see [Armory files](#armory-files)); `404` for any other name |
 | `GET /api/zones/{zone_id}/arena-log[?after=&arena=]` | | Public, no session. `200 {events: [{seq, at, arena, kind, owner, by, reason, change?}]}`: the linked zone's arena log as the site has it, events with `seq` above `after` (default 0), of `arena` only if given, oldest first, at most 200. `400 bad_request` for an unknown query member or a name that is not an arena name |
@@ -176,6 +182,8 @@ Token buckets, per client address (IPv6: per /64) and per target:
 | Wall messages | account | one in 15 seconds, 30 an hour (`429 wall_limit`) |
 | Friend requests and acceptances (refused ones too; a malformed body or name does not count) | account | 30 an hour |
 | Friendships ended, requests withdrawn or turned down | account | 60 an hour |
+| Direct messages | account | one in 2 seconds, 120 an hour, 10 to one pilot name before it writes back (`429 message_limit`) |
+| Pilot name lookups (`GET /api/names`) | account | 120 a minute |
 
 Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not count against the
 account. A reset asked for by pilot name counts against the name, not the account's address:
@@ -1018,6 +1026,63 @@ The list, each part sorted by the other name:
 
 `name` is the other pilot name, `as` the account's own, and `since` when the friendship or request
 was made.
+
+## Inbox
+
+A signed-in account's inbox holds its notes and its direct messages. Everything is plain text,
+stored and returned as typed: pages insert it as text, never as markup.
+
+- **Notes** come from the walls: a reply to a message one of the account's names left
+  (`reply`), an @mention of one of its names (`mention`), or a message on one of its names' walls
+  (`wall`). Each says which of the account's names it is for (`to`) and shows only while the
+  account holds that name. They are read from the walls when asked for, so a removal or a hide
+  applies at once: removed messages and the replies under them, the account's own messages, walls
+  whose name changed hands, and hidden walls other than its own give none. One message gives one
+  note: a reply before a mention before a wall message. The inbox shows the newest 40.
+- **Read or not**: the account reads its notes up to a point (`POST /api/me/inbox/read`); notes
+  after it are unread. A conversation's messages are read when it is opened.
+- **Direct messages** go from one of the account's pilot names to a pilot name another account
+  holds, at most 1000 characters (after trimming; lines are kept). A conversation is that pair of
+  names, so the other side never learns the account's other names; each of its names has its own
+  conversations, and each side sees a conversation while it holds its own name. When the other
+  pilot lets its name go, the conversation stays readable with `linked` `false`, and a message to
+  that name goes to whoever holds it next, in a new conversation (open the old one by
+  `?message=`). A name whose profile the admins hid takes no messages (`404 no_such_pilot`).
+- **Limits**: an account sends at most one message every 2 seconds and 120 an hour, and at most
+  10 to one pilot name before that name writes back to any of its names (`429 message_limit`).
+  The cap counts per name written to, so it never says which names share an account.
+- **Removing an account** removes the messages it sent and received.
+
+The inbox; a note's `thread` is the message that starts its thread, for a reply, and
+`actor_linked` is `false` once the account that left it no longer holds that name:
+
+```json
+{
+  "counts": {"notes": 1, "messages": 1, "latest": 12},
+  "notes": [{"id": 12, "kind": "mention", "to": "Star", "actor": "Vega", "actor_linked": true,
+             "wall": "Lyra", "thread": 9, "text": "thanks @Star", "created_at": 1800000100,
+             "read": false}],
+  "conversations": [{"id": 31, "with": "Rigel", "as": "Nova", "linked": true, "last": "See you",
+                     "at": 1800000200, "from_me": false, "unread": 1}]
+}
+```
+
+A conversation's `id` is its last message's id (`?message=`). A page of one, oldest first, the
+newest 50 older than `before`:
+
+```json
+{
+  "with": "Rigel", "as": "Nova", "linked": true, "more": false,
+  "messages": [{"id": 30, "from": "Nova", "to": "Rigel", "text": "Around tonight?",
+                "created_at": 1800000150, "mine": true},
+               {"id": 31, "from": "Rigel", "to": "Nova", "text": "See you",
+                "created_at": 1800000200, "mine": false}]
+}
+```
+
+`from` and `to` are the names as they were held when the message was sent. Direct messages have
+no moderation yet; blocking and further limits on messages are to follow the ones planned for
+friend requests.
 
 ## Features board
 
