@@ -64,13 +64,25 @@ impl Sort {
     }
 }
 
-/// A listing search's words: `q` split at anything but a letter or digit, each once (ASCII case
-/// aside), in the order typed. None when there are more than [`SEARCH_WORDS`], or one is longer
-/// than [`SEARCH_WORD_CHARS`].
+/// Whether `c` is a combining mark a word keeps (an accent typed after its letter): the
+/// combining blocks, and the variation selectors.
+fn combining(c: char) -> bool {
+    matches!(c,
+        '\u{300}'..='\u{36f}'
+        | '\u{1ab0}'..='\u{1aff}'
+        | '\u{1dc0}'..='\u{1dff}'
+        | '\u{20d0}'..='\u{20ff}'
+        | '\u{fe00}'..='\u{fe0f}'
+        | '\u{fe20}'..='\u{fe2f}')
+}
+
+/// A listing search's words: `q` split at anything but a letter, digit or combining mark, each
+/// once (ASCII case aside), in the order typed. None when there are more than [`SEARCH_WORDS`],
+/// or one is longer than [`SEARCH_WORD_CHARS`].
 pub fn search_words(q: &str) -> Option<Vec<String>> {
     let mut words: Vec<String> = Vec::new();
     for w in q
-        .split(|c: char| !c.is_alphanumeric())
+        .split(|c: char| !(c.is_alphanumeric() || combining(c)))
         .filter(|w| !w.is_empty())
     {
         if w.chars().count() > SEARCH_WORD_CHARS {
@@ -773,6 +785,142 @@ mod tests {
         assert_eq!(Sort::parse("new"), Some(Sort::New));
         assert_eq!(Sort::parse("kept"), Some(Sort::Kept));
         assert_eq!(Sort::parse("Kept"), None);
+    }
+
+    #[test]
+    fn search_words_keep_combining_marks_and_split_at_unicode_punctuation() {
+        // an accent typed after its letter stays in the word
+        assert_eq!(
+            search_words("Ame\u{301}lie"),
+            Some(vec!["Ame\u{301}lie".to_owned()])
+        );
+        // dashes, curly apostrophes and no-break spaces part words
+        assert_eq!(
+            search_words("Ice\u{2014}cold Rock\u{2019}n\u{a0}Roll"),
+            Some(vec![
+                "Ice".into(),
+                "cold".into(),
+                "Rock".into(),
+                "n".into(),
+                "Roll".into()
+            ])
+        );
+    }
+
+    /// The ids `words` and `sort` list, as the public sees them.
+    fn found(f: &F, words: &[&str], sort: Sort) -> Vec<String> {
+        let words: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+        f.a.foundry_search(
+            &Filter {
+                words: &words,
+                sort,
+                ..Filter::default()
+            },
+            1,
+            None,
+        )
+        .expect("search")
+        .0
+        .into_iter()
+        .map(|i| i.fid)
+        .collect()
+    }
+
+    #[test]
+    fn unicode_punctuation_and_spaces_part_words_in_names() {
+        let f = f();
+        let share = |name: &str| {
+            f.clock.advance(1);
+            f.a.share(f.nova, &save(&f, f.nova, name, "Nova"))
+                .expect("share")
+                .fid
+        };
+        let dash = share("Ice\u{2014}cold");
+        let quote = share("Rock\u{2019}n\u{a0}Roll");
+        let accent = share("Ame\u{301}lie\u{2026}duel");
+        // a word after a curly apostrophe (no other word, nor the maker, starts with t)
+        let apostrophe = share("Don\u{2019}t stop");
+        assert_eq!(found(&f, &["t"], Sort::New), [apostrophe]);
+        assert_eq!(found(&f, &["cold"], Sort::New), std::slice::from_ref(&dash));
+        assert_eq!(found(&f, &["ice"], Sort::New), [dash]);
+        assert_eq!(
+            found(&f, &["roll"], Sort::New),
+            std::slice::from_ref(&quote)
+        );
+        assert_eq!(found(&f, &["n", "rock"], Sort::New), [quote]);
+        assert_eq!(
+            found(&f, &["Ame\u{301}lie"], Sort::New),
+            std::slice::from_ref(&accent)
+        );
+        assert_eq!(found(&f, &["duel"], Sort::New), [accent]);
+        assert!(
+            found(&f, &["Ame"], Sort::New).len() == 1,
+            "a word's start, accent or not"
+        );
+        assert!(found(&f, &["lie"], Sort::New).is_empty());
+    }
+
+    #[test]
+    fn most_kept_first_then_newest_among_equals() {
+        let f = f();
+        let share = |name: &str| {
+            f.clock.advance(1);
+            f.a.share(f.nova, &save(&f, f.nova, name, "Nova"))
+                .expect("share")
+                .fid
+        };
+        let (old, mid, new) = (share("Old"), share("Mid"), share("New"));
+        assert_eq!(
+            found(&f, &[], Sort::New),
+            [new.clone(), mid.clone(), old.clone()]
+        );
+        // the two older ones kept once each: equal, so the newer of them first; the newest, kept by
+        // nobody, last
+        f.a.keep(f.vega, &old).expect("keep");
+        f.a.keep(f.orion, &mid).expect("keep");
+        assert_eq!(
+            found(&f, &[], Sort::Kept),
+            [mid.clone(), old.clone(), new.clone()]
+        );
+        // a second keep puts the older one first
+        f.a.keep(f.lyra, &old).expect("keep");
+        assert_eq!(found(&f, &[], Sort::Kept), [old, mid, new]);
+    }
+
+    #[test]
+    fn the_pilots_leave_out_hidden_profiles_contributions_not_shown_and_items_under_review() {
+        let f = f();
+        for (who, by) in [(f.nova, "Nova"), (f.vega, "Vega"), (f.orion, "Orion")] {
+            f.a.share(who, &save(&f, who, &format!("{by}'s duel"), by))
+                .expect("share");
+        }
+        let names = || -> Vec<String> {
+            f.a.foundry_pilots()
+                .expect("pilots")
+                .into_iter()
+                .map(|p| p.name)
+                .collect()
+        };
+        assert_eq!(names(), ["Nova", "Orion", "Vega"]);
+        // Nova's profile doesn't show its contributions; staff hide Vega's
+        f.a.save_profile(f.nova, "Nova", "", None, false, true)
+            .expect("profile");
+        f.a.moderate_profile("Vega", false, Some(true))
+            .expect("hide");
+        assert_eq!(names(), ["Orion"]);
+        f.a.save_profile(f.nova, "Nova", "", None, true, true)
+            .expect("profile");
+        f.a.moderate_profile("Vega", false, Some(false))
+            .expect("show");
+        assert_eq!(names(), ["Nova", "Orion", "Vega"]);
+        // three open reports put Orion's only item under review: Orion goes too
+        let (items, _) =
+            f.a.foundry_listing_by(None, None, Some("Orion"), 1, None)
+                .expect("by");
+        for who in [f.nova, f.vega, f.lyra] {
+            f.a.report(who, &items[0].fid, "spam", "").expect("report");
+        }
+        assert_eq!(names(), ["Nova", "Vega"]);
     }
 
     #[test]

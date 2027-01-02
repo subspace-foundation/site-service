@@ -1045,8 +1045,25 @@ const FOUNDRY_COLS: &str = "fid, account_id, armory_id, kind, name, made_by, fea
 /// How many words the Foundry listing's search takes (`foundry::SEARCH_WORDS` is the same).
 pub const SEARCH_SLOTS: usize = 8;
 
-/// The ASCII punctuation a Foundry search reads as a space between words of a name.
-const SEARCH_SPACES: &str = "-_.,:;!?'\"()[]{}/\\|&+*#@~<>=^%$`";
+/// What a Foundry search reads as a space between words of a name: ASCII punctuation, and the
+/// Unicode punctuation and spaces names are likely to hold (no-break and other spaces, dashes,
+/// curly quotes and apostrophes, ellipsis, middle dots and bullets, guillemets, inverted marks,
+/// full-width and CJK punctuation). A search's own words split at anything but a letter, digit
+/// or combining mark (`foundry::search_words`).
+const SEARCH_SPACES: &str = concat!(
+    "-_.,:;!?'\"()[]{}/\\|&+*#@~<>=^%$`",
+    // spaces
+    "\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}",
+    "\u{2009}\u{200a}\u{202f}\u{205f}\u{3000}",
+    // dashes and minus
+    "\u{2010}\u{2011}\u{2012}\u{2013}\u{2014}\u{2015}\u{2212}",
+    // quotes, apostrophes and primes
+    "\u{2018}\u{2019}\u{201a}\u{201b}\u{201c}\u{201d}\u{201e}\u{201f}\u{2032}\u{2033}",
+    // ellipsis, dots and bullets, guillemets, inverted marks
+    "\u{2026}\u{b7}\u{2022}\u{2027}\u{30fb}\u{ab}\u{bb}\u{2039}\u{203a}\u{a1}\u{bf}",
+    // CJK and full-width punctuation
+    "\u{3001}\u{3002}\u{ff0c}\u{ff0e}\u{ff01}\u{ff1f}\u{ff1a}\u{ff1b}",
+);
 
 /// SQL for column `col` with each of [`SEARCH_SPACES`] replaced by a space (built from constants,
 /// no input).
@@ -1722,8 +1739,8 @@ impl Tx<'_> {
 
     /// A page of the public listing: `limit` items after skipping `offset`, of `kind` and
     /// `feature_id` when given, by `made_by_key` (a [`rules::name_key`](crate::rules::name_key))
-    /// when given, and matching every one of `words` (at most [`SEARCH_SLOTS`]; letters and digits
-    /// only, as `foundry::search_words` makes them): each word starts a word of the item's name or
+    /// when given, and matching every one of `words` (at most [`SEARCH_SLOTS`]; letters, digits
+    /// and combining marks only, as `foundry::search_words` makes them): each word starts a word of the item's name or
     /// of the name it is credited to, ASCII letters in any case. Newest share first, or with
     /// `kept_first` the most kept first (copies pilots keep now), then newest.
     #[allow(clippy::too_many_arguments)]
@@ -1738,10 +1755,10 @@ impl Tx<'_> {
         limit: i64,
     ) -> Result<Vec<FoundryRow>, Error> {
         // One LIKE pattern a word slot, none for an unused one. A word has no LIKE wildcard in it:
-        // it is letters and digits only.
+        // it is letters, digits and combining marks only.
         let mut pattern: [Option<String>; SEARCH_SLOTS] = Default::default();
         for (slot, w) in pattern.iter_mut().zip(words) {
-            debug_assert!(w.chars().all(char::is_alphanumeric));
+            debug_assert!(!w.contains(['%', '_', '\\']), "no LIKE wildcard");
             *slot = Some(format!("% {w}%"));
         }
         // By maker: credited to that pilot name and shared by the account that holds it now, so a
@@ -1792,7 +1809,9 @@ impl Tx<'_> {
 
     /// The pilot names that shared something in the public listing, A to Z (ignoring ASCII case),
     /// with how many items each: as [`foundry_listing`](Self::foundry_listing) by that name lists
-    /// them, so a name that changed hands doesn't count its old holder's items. At most `limit`.
+    /// them, so a name that changed hands doesn't count its old holder's items. A name whose
+    /// profile is hidden, or doesn't show its contributions, is left out (as the names lookup
+    /// leaves hidden profiles out). At most `limit`.
     pub fn foundry_pilots(&self, limit: i64) -> Result<Vec<(String, i64)>, Error> {
         let mut st = self.0.prepare(
             "SELECT n.name, COUNT(*) FROM foundry_items f
@@ -1801,6 +1820,9 @@ impl Tx<'_> {
              WHERE f.taken_down_at IS NULL
                AND (SELECT COUNT(*) FROM foundry_reports r
                     WHERE r.fid = f.fid AND r.state = 'open') < ?1
+               AND NOT EXISTS (SELECT 1 FROM pilot_profiles h
+                               WHERE h.name_key = n.name_key AND h.account_id = n.account_id
+                                 AND (h.hidden = 1 OR h.show_contribs = 0))
              GROUP BY n.name_key
              ORDER BY n.name_key
              LIMIT ?2",
