@@ -89,7 +89,8 @@ pub enum Scope {
     /// Pilot name lookups (`GET /api/names`) by one account (direct messages have their own
     /// limits, in the store).
     NameLookups,
-    /// Inbox reads (`GET /api/me/inbox` and its count) by one account.
+    /// Inbox reads (`GET /api/me/inbox` and its count) and marking notes read
+    /// (`POST /api/me/inbox/read`) by one account.
     InboxReads,
 }
 

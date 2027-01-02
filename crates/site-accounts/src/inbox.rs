@@ -106,7 +106,8 @@ pub struct Counts {
     pub latest: i64,
     /// The newest direct message to the account in the conversations the inbox lists (0 for
     /// none): it rises with each message that comes, though `messages` may not (one read as
-    /// another comes).
+    /// another comes). It can fall (a name let go, a conversation off the list), so news is a
+    /// value above the highest seen, not a change.
     pub latest_message: i64,
 }
 

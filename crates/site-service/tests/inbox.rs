@@ -548,6 +548,17 @@ async fn inbox_reads_are_rate_limited_per_account() {
             },
         )
     });
+    // a malformed query or body is refused first and costs nothing
+    assert_eq!(
+        s.get(&s.vega, "/api/me/inbox/count?after=x").await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        s.post(&s.vega, "/api/me/inbox/read", json!({"upto": "x"}))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
     assert_eq!(s.get(&s.vega, "/api/me/inbox").await.status, StatusCode::OK);
     assert_eq!(
         s.get(&s.vega, "/api/me/inbox/count").await.status,

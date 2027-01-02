@@ -47,6 +47,7 @@ use crate::error::Error;
 /// - 21: the inbox (`crate::inbox`): how far each account has read its notes (`inbox_reads`),
 ///   direct messages between pilot names (`direct_messages`), and an index of the walls' messages
 ///   by the wall's account, for the notes.
+/// - 22: drops `wall_mentions_account`, which `wall_mentions_account_post` (21) covers.
 pub const SCHEMA_VERSION: i64 = 22;
 
 /// Schema 21: the inbox (`crate::inbox`). Notes aren't stored: they are read from the walls when
