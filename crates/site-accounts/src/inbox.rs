@@ -104,6 +104,10 @@ pub struct Counts {
     /// Where the notes stand: the newest unread note's id, or the point they are read up to
     /// when none is unread (0 for none). The header passes it back as the seen note.
     pub latest: i64,
+    /// The newest direct message to the account in the conversations the inbox lists (0 for
+    /// none): it rises with each message that comes, though `messages` may not (one read as
+    /// another comes).
+    pub latest_message: i64,
 }
 
 /// One conversation, as the inbox lists it.
@@ -262,10 +266,12 @@ fn hidden(tx: &Tx<'_>, key: &str, account: i64) -> Result<bool, Error> {
 /// How much is unread. Only the notes after the read point are read from the walls.
 fn counts(tx: &Tx<'_>, account: i64, upto: i64) -> Result<Counts, Error> {
     let (notes, newest) = tx.inbox_note_counts(account, upto)?;
+    let (messages, latest_message) = tx.message_counts(account, CONVERSATIONS_PAGE)?;
     Ok(Counts {
         notes,
-        messages: tx.unread_messages(account, CONVERSATIONS_PAGE)?,
+        messages,
         latest: newest.max(upto),
+        latest_message,
     })
 }
 
@@ -319,12 +325,19 @@ impl Accounts {
         let mut db = self.db();
         let tx = db.tx()?;
         let was = tx.inbox_read_upto(account_id)?;
-        let latest = counts(&tx, account_id, was)?.latest;
-        let to = upto.map_or(latest, |u| u.min(latest)).max(was);
+        let mut c = counts(&tx, account_id, was)?;
+        let to = upto.map_or(c.latest, |u| u.min(c.latest)).max(was);
         if to != was {
             tx.set_inbox_read_upto(account_id, to)?;
+            if to == c.latest {
+                // every unread note is read now; the messages are as they were
+                c.notes = 0;
+            } else {
+                // read to a note between: the notes after it are read again
+                let (notes, _) = tx.inbox_note_counts(account_id, to)?;
+                c.notes = notes;
+            }
         }
-        let c = counts(&tx, account_id, to)?;
         tx.commit()?;
         Ok(c)
     }
@@ -735,6 +748,41 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_message_rises_when_the_unread_count_does_not() {
+        let f = f();
+        let id = f.nova.account.id;
+        let c = |f: &F| f.a.inbox_counts(id, None).expect("counts").0;
+        assert_eq!((c(&f).messages, c(&f).latest_message), (0, 0));
+        let one =
+            f.a.send_message(f.vega.account.id, "Nova", None, "one")
+                .expect("send");
+        assert_eq!((c(&f).messages, c(&f).latest_message), (1, one.id));
+        // Nova reads it as another comes: one unread still, but a newer message
+        f.a.thread(
+            id,
+            ThreadBy::With {
+                name: "Vega",
+                as_name: None,
+            },
+            None,
+        )
+        .expect("read");
+        f.tick(3);
+        let two =
+            f.a.send_message(f.vega.account.id, "Nova", None, "two")
+                .expect("send");
+        assert_eq!((c(&f).messages, c(&f).latest_message), (1, two.id));
+        // Nova's own answer is not news
+        f.a.send_message(id, "Vega", None, "hi").expect("send");
+        assert_eq!(c(&f).latest_message, two.id);
+        // and marking notes read leaves the messages as they were
+        assert_eq!(
+            f.a.mark_inbox_read(id, None).expect("read").latest_message,
+            two.id
+        );
+    }
+
+    #[test]
     fn marking_read_counts_and_never_moves_back() {
         let f = f();
         let a = f.post(&f.vega, "Nova", None, "one", None);
@@ -745,7 +793,8 @@ mod tests {
             Counts {
                 notes: 2,
                 messages: 0,
-                latest: b
+                latest: b,
+                latest_message: 0,
             }
         );
         assert_eq!(f.a.mark_inbox_read(id, Some(a)).expect("read").notes, 1);
@@ -767,7 +816,8 @@ mod tests {
             Counts {
                 notes: 0,
                 messages: 0,
-                latest: c
+                latest: c,
+                latest_message: 0,
             }
         );
     }

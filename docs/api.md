@@ -122,8 +122,8 @@ Times are Unix seconds.
 | `POST /api/me/friends` | `{name, as?}` | Asks `name` to be friends as the account's name `as`, or accepts its request. `200 {message, state, name, as, list}`: `state` is `asked` or `friends`, `list` as `GET`. `404 no_such_pilot` (also a hidden profile, unless it asked), `404 not_your_name`, `422 own_name`, `422 as_required` (it asked more than one of the account's names: say which), `409 request_limit`, `409 friend_limit`, `429 rate_limited` |
 | `DELETE /api/me/friends/{name}[?as=]` | | Ends the friendship between `name` and the account's name `as` (every name of the account when left out), and removes requests between them either way. `200 {message, ended, withdrawn, declined, list}`. `404 no_such_pilot` (also a hidden profile with nothing between them), `404 not_your_name`, `404 not_friends` (nothing between them), `400 bad_request` for another query member, `429 rate_limited` |
 | `GET /api/me/inbox` | | `200 {counts, notes, conversations}`: the account's [inbox](#inbox). `429 rate_limited` |
-| `GET /api/me/inbox/count[?after=<note id>]` | | `200 {notes, messages, latest, fresh}`: how much is unread (`messages` counts the conversations the inbox lists; `latest` is where the notes stand: the newest unread note's id, or the point they are read up to when none is unread, 0 for none), and in `fresh` up to 3 unread notes newer than `after`, newest first, when `after` is given and below `latest` (else `[]`): what the header pops up. The header passes back the `latest` it last saw, 0 when there was none, and leaves `after` out on its first check. `400 bad_request` for another query member, `429 rate_limited` |
-| `POST /api/me/inbox/read` | `{upto?}` | The notes are read up to note `upto` (an `upto` past `latest` stops at `latest`), or all of them when left out; the point never moves back. `200 {notes, messages, latest}` |
+| `GET /api/me/inbox/count[?after=<note id>]` | | `200 {notes, messages, latest, latest_message, fresh}`: how much is unread (`messages` counts the conversations the inbox lists; `latest` is where the notes stand: the newest unread note's id, or the point they are read up to when none is unread, 0 for none; `latest_message` is the newest message to the account in those conversations, 0 for none, which rises with each message that comes even when `messages` stays level), and in `fresh` up to 3 unread notes newer than `after`, newest first, when `after` is given and below `latest` (else `[]`): what the header pops up. The header passes back the `latest` it last saw, 0 when there was none, and leaves `after` out on its first check. `400 bad_request` for another query member, `429 rate_limited` |
+| `POST /api/me/inbox/read` | `{upto?}` | The notes are read up to note `upto` (an `upto` past `latest` stops at `latest`), or all of them when left out; the point never moves back. `200 {notes, messages, latest, latest_message}`, `429 rate_limited` |
 | `GET /api/me/messages?with=<name>[&as=<name>][&before=<id>]` or `?message=<id>[&before=<id>]` | | A page of one [conversation](#inbox), which marks the messages the account received in it read: with pilot `with` as the account's name `as` (its only name when left out), or the one message `message` belongs to. `200 {with, as, linked, messages, more}`. `404 no_such_pilot` (nobody holds `with` and there is no conversation with it, or a hidden profile with none), `404 not_your_name`, `404 no_such_conversation`, `422 own_name`, `422 as_required`, `400 bad_request` for neither or both of `with` and `message`, or another query member |
 | `POST /api/me/messages` | `{to, as?, text}` | Sends a direct message to pilot `to` as the account's name `as` (its only name when left out). `200 {message, sent}`: `sent` is the message as in a conversation. `404 no_such_pilot` (also a hidden profile), `404 not_your_name`, `422 own_name`, `422 as_required`, `422 invalid_message` (also from a name whose profile is hidden), `429 message_limit` |
 | `GET /api/names?q=<prefix>` | | `200 {names}`: up to 8 held pilot names starting with `q` (2 or more characters, any case), in name order; `[]` for a shorter `q` or one longer than any name. Hidden profiles are left out. `400 bad_request` for another query member, `429 rate_limited` |
@@ -184,7 +184,7 @@ Token buckets, per client address (IPv6: per /64) and per target:
 | Friendships ended, requests withdrawn or turned down | account | 60 an hour |
 | Direct messages | account | one in 2 seconds, 120 an hour, 10 to one pilot name before it writes back (`429 message_limit`) |
 | Pilot name lookups (`GET /api/names`) | account | 120 a minute |
-| Inbox reads (`GET /api/me/inbox` and `/api/me/inbox/count`) | account | 60 a minute |
+| Inbox reads (`GET /api/me/inbox` and `/api/me/inbox/count`, and `POST /api/me/inbox/read`) | account | 60 a minute |
 
 Refused sign-ups (a bad name, say) do not count, and successful sign-ins do not count against the
 account. A reset asked for by pilot name counts against the name, not the account's address:
@@ -1045,7 +1045,8 @@ go): pages insert it as text, never as markup.
   in name order. The inbox shows the newest 40 notes and the 50 most recent conversations; the
   unread count of messages counts those 50, so opening them clears it.
 - **Read or not**: the account reads its notes up to a point (`POST /api/me/inbox/read`); notes
-  after it are unread. Accounts that existed before the inbox start with everything before it
+  after it are unread. The counts and the pop-ups read only the notes after that point from the
+  walls, so what was read long ago costs nothing to count. Accounts that existed before the inbox start with everything before it
   read. A conversation's messages are read when it is opened.
 - **Direct messages** go from one of the account's pilot names to a pilot name another account
   holds, at most 1000 characters (after trimming; lines are kept). A conversation is that pair of
@@ -1066,7 +1067,7 @@ The inbox; a note's `thread` is the message that starts its thread, for a reply,
 
 ```json
 {
-  "counts": {"notes": 1, "messages": 1, "latest": 12},
+  "counts": {"notes": 1, "messages": 1, "latest": 12, "latest_message": 31},
   "notes": [{"id": 12, "kind": "mention", "to": "Star", "actor": "Vega", "actor_linked": true,
              "wall": "Lyra", "thread": 9, "text": "thanks @Star", "created_at": 1800000100,
              "read": false}],

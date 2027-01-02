@@ -47,7 +47,7 @@ use crate::error::Error;
 /// - 21: the inbox (`crate::inbox`): how far each account has read its notes (`inbox_reads`),
 ///   direct messages between pilot names (`direct_messages`), and an index of the walls' messages
 ///   by the wall's account, for the notes.
-pub const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 22;
 
 /// Schema 21: the inbox (`crate::inbox`). Notes aren't stored: they are read from the walls when
 /// asked for, so a removal or a hide applies at once; `inbox_reads` keeps the newest wall message
@@ -153,6 +153,11 @@ CREATE TABLE wall_mentions (
 );
 CREATE INDEX wall_mentions_account ON wall_mentions(account_id);
 ";
+
+/// Schema 22: `wall_mentions_account_post` (account, post; schema 21) serves every lookup by
+/// account, the notes' floor and the account's cascade alike, so the index on the account alone
+/// (schema 19) goes.
+const SCHEMA_22: &str = "DROP INDEX IF EXISTS wall_mentions_account;";
 
 /// A zone the central biller honours chat-token logins from (zone-link "Token logins through a
 /// biller"). Off for every zone until set with `site-service biller-zone token-logins`.
@@ -908,6 +913,12 @@ impl Store {
             let tx = self.db.transaction()?;
             tx.execute_batch(SCHEMA_21)?;
             tx.execute_batch("PRAGMA user_version = 21")?;
+            tx.commit()?;
+        }
+        if version < 22 {
+            let tx = self.db.transaction()?;
+            tx.execute_batch(SCHEMA_22)?;
+            tx.execute_batch("PRAGMA user_version = 22")?;
             tx.commit()?;
         }
         Ok(())
@@ -2862,8 +2873,8 @@ notes AS (
 )";
 
 /// An account's (`?1`) conversations as the tables `held` (their messages, from the account's
-/// side, for the names it still holds) and `last` (one row a conversation: its last message's id
-/// and how many messages to the account in it are unread).
+/// side, for the names it still holds) and `last` (one row a conversation: its last message's id,
+/// how many messages to the account in it are unread, and its newest message to the account).
 const CONVERSATIONS_OF: &str = "
 WITH mine AS (
     SELECT id, from_key AS my_key, from_name AS my_name, to_key AS other_key,
@@ -2881,7 +2892,8 @@ held AS (
            AND n.account_id = ?1 AND n.released_at IS NULL)
 ),
 last AS (
-    SELECT max(id) AS last_id, sum(unread) AS unread FROM held
+    SELECT max(id) AS last_id, sum(unread) AS unread,
+           max(CASE WHEN from_me = 0 THEN id END) AS last_in FROM held
      GROUP BY my_key, other_key, other_account
 )";
 
@@ -3019,17 +3031,18 @@ impl Tx<'_> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// How many direct messages to the account are unread in its `limit` most recent
-    /// conversations (those the inbox lists, so opening them clears the count).
-    pub fn unread_messages(&self, account: i64, limit: i64) -> Result<i64, Error> {
+    /// In the account's `limit` most recent conversations (those the inbox lists, so opening
+    /// them clears the count): how many direct messages to the account are unread, and the
+    /// newest message to it (0 for none), which rises with every message that comes.
+    pub fn message_counts(&self, account: i64, limit: i64) -> Result<(i64, i64), Error> {
         Ok(self.0.query_row(
             &format!(
                 "{CONVERSATIONS_OF}
-                 SELECT coalesce(sum(unread), 0) FROM (
-                     SELECT unread FROM last ORDER BY last_id DESC LIMIT ?2)"
+                 SELECT coalesce(sum(unread), 0), coalesce(max(last_in), 0) FROM (
+                     SELECT unread, last_in FROM last ORDER BY last_id DESC LIMIT ?2)"
             ),
             params![account, limit],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?)
     }
 
@@ -3338,11 +3351,13 @@ mod tests {
     /// Takes a full database back before schema 21.
     const DROP_21: &str = "DROP TABLE direct_messages; DROP TABLE inbox_reads;
                            DROP INDEX wall_posts_wall_account;
-                           DROP INDEX wall_mentions_account_post;";
+                           DROP INDEX wall_mentions_account_post;
+                           CREATE INDEX wall_mentions_account ON wall_mentions(account_id);";
     /// Takes a full database back before schema 20 (and 21).
     const DROP_20: &str = "DROP TABLE direct_messages; DROP TABLE inbox_reads;
                            DROP INDEX wall_posts_wall_account;
                            DROP INDEX wall_mentions_account_post;
+                           CREATE INDEX wall_mentions_account ON wall_mentions(account_id);
                            DROP TABLE friend_requests; DROP TABLE friendships;";
     /// Takes a full database back before schema 19 (and 20, 21).
     const DROP_19: &str = "DROP TABLE direct_messages; DROP TABLE inbox_reads;
@@ -3590,6 +3605,48 @@ mod tests {
     }
 
     #[test]
+    fn schema_22_drops_the_mention_index_the_pair_covers() {
+        let dir = std::env::temp_dir().join(format!("site-accounts-v21-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v21.db");
+        let _ = std::fs::remove_file(&path);
+        drop(Store::open(&path).expect("new"));
+        {
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(
+                "CREATE INDEX wall_mentions_account ON wall_mentions(account_id);
+                 PRAGMA user_version = 21;",
+            )
+            .expect("v21");
+        }
+        let s = Store::open(&path).expect("migrate");
+        let v: i64 =
+            s.db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .expect("version");
+        assert_eq!(v, 22);
+        let names: Vec<String> = s
+            .db
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'wall_mentions' AND sql IS NOT NULL ORDER BY name")
+            .expect("prepare")
+            .query_map([], |r| r.get(0))
+            .expect("indexes")
+            .collect::<Result<_, _>>()
+            .expect("names");
+        assert_eq!(names, ["wall_mentions_account_post"]);
+        // a lookup by account alone still uses it
+        let plan: String =
+            s.db.query_row(
+                "EXPLAIN QUERY PLAN SELECT post_id FROM wall_mentions WHERE account_id = 1",
+                [],
+                |r| r.get(3),
+            )
+            .expect("plan");
+        assert!(plan.contains("wall_mentions_account_post"), "{plan}");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn schema_21_adds_an_empty_inbox_and_keeps_the_walls() {
         let dir = std::env::temp_dir().join(format!("site-accounts-v20-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
@@ -3626,26 +3683,40 @@ mod tests {
         // only notes after the read point are read from the walls, and there are none
         assert_eq!(tx.inbox_note_counts(1, 7).expect("counts"), (0, 0));
         assert!(tx.conversations(1, 10).expect("conversations").is_empty());
-        // the floors in the notes have their indexes
-        let indexes: i64 =
-            tx.0.query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'index'
-                  AND name IN ('wall_posts_wall_account', 'wall_mentions_account_post')",
-                [],
-                |r| r.get(0),
+        // the floors in the notes have their indexes; schema 22 leaves out the one it covers
+        let indexes: Vec<String> =
+            tx.0.prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index'
+                  AND name IN ('wall_posts_wall_account', 'wall_mentions_account_post',
+                               'wall_mentions_account') ORDER BY name",
             )
-            .expect("indexes");
-        assert_eq!(indexes, 2);
+            .expect("prepare")
+            .query_map([], |r| r.get(0))
+            .expect("indexes")
+            .collect::<Result<_, _>>()
+            .expect("names");
+        assert_eq!(
+            indexes,
+            ["wall_mentions_account_post", "wall_posts_wall_account"]
+        );
         tx.insert_message(("vega", 2, "Vega"), ("nova", 1, "Nova"), "hello", 9)
             .expect("message");
-        assert_eq!(tx.unread_messages(1, 10).expect("unread"), 1);
+        let hello = tx.message_counts(1, 10).expect("counts").1;
+        assert_eq!(tx.message_counts(1, 10).expect("counts"), (1, hello));
+        assert!(hello > 0);
+        // the account's own messages are not news
+        tx.insert_message(("nova", 1, "Nova"), ("vega", 2, "Vega"), "back", 10)
+            .expect("message");
+        assert_eq!(tx.message_counts(1, 10).expect("counts"), (1, hello));
         // Only the conversations the inbox lists count: the most recent `limit`.
-        tx.insert_message(("star", 2, "Star"), ("nova", 1, "Nova"), "hi", 10)
+        tx.insert_message(("star", 2, "Star"), ("nova", 1, "Nova"), "hi", 11)
             .expect("message");
-        tx.insert_message(("star", 2, "Star"), ("nova", 1, "Nova"), "there", 11)
+        tx.insert_message(("star", 2, "Star"), ("nova", 1, "Nova"), "there", 12)
             .expect("message");
-        assert_eq!(tx.unread_messages(1, 10).expect("unread"), 3);
-        assert_eq!(tx.unread_messages(1, 1).expect("unread"), 2);
+        let there = tx.message_counts(1, 1).expect("counts").1;
+        assert!(there > hello);
+        assert_eq!(tx.message_counts(1, 10).expect("counts"), (3, there));
+        assert_eq!(tx.message_counts(1, 1).expect("counts"), (2, there));
         tx.commit().expect("commit");
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
