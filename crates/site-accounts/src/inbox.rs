@@ -99,9 +99,10 @@ pub struct Note {
 pub struct Counts {
     /// Unread notes.
     pub notes: i64,
-    /// Unread direct messages.
+    /// Unread direct messages in the conversations the inbox lists.
     pub messages: i64,
-    /// The newest note's id (0 for none).
+    /// Where the notes stand: the newest unread note's id, or the point they are read up to
+    /// when none is unread (0 for none). The header passes it back as the seen note.
     pub latest: i64,
 }
 
@@ -114,8 +115,8 @@ pub struct Conversation {
     pub with: String,
     /// The account's name in it.
     pub as_name: String,
-    /// Whether the other pilot still holds the name (a page links it, and offers to write, only
-    /// then).
+    /// Whether the other pilot still holds the name and its profile is not hidden (a page links
+    /// it, and offers to write, only then).
     pub linked: bool,
     /// The last message's text.
     pub last: String,
@@ -258,12 +259,13 @@ fn hidden(tx: &Tx<'_>, key: &str, account: i64) -> Result<bool, Error> {
         .is_some_and(|r| r.account_id == account && r.hidden))
 }
 
+/// How much is unread. Only the notes after the read point are read from the walls.
 fn counts(tx: &Tx<'_>, account: i64, upto: i64) -> Result<Counts, Error> {
-    let (notes, latest) = tx.inbox_note_counts(account, upto)?;
+    let (notes, newest) = tx.inbox_note_counts(account, upto)?;
     Ok(Counts {
         notes,
-        messages: tx.unread_messages(account)?,
-        latest,
+        messages: tx.unread_messages(account, CONVERSATIONS_PAGE)?,
+        latest: newest.max(upto),
     })
 }
 
@@ -288,9 +290,9 @@ impl Accounts {
         })
     }
 
-    /// How much is unread and, when `after` is a note the account has seen (0 < `after` <
-    /// the newest), up to [`FRESH_NOTES`] unread notes newer than it, newest first: what the
-    /// header pops up.
+    /// How much is unread and, when `after` (the `latest` the header saw, 0 when there was
+    /// nothing yet) is given and below `latest`, up to [`FRESH_NOTES`] unread notes newer than
+    /// it, newest first: what the header pops up.
     pub fn inbox_counts(
         &self,
         account_id: i64,
@@ -301,7 +303,7 @@ impl Accounts {
         let upto = tx.inbox_read_upto(account_id)?;
         let c = counts(&tx, account_id, upto)?;
         let fresh = match after {
-            Some(after) if after > 0 && after < c.latest => tx
+            Some(after) if after >= 0 && after < c.latest => tx
                 .inbox_notes(account_id, after.max(upto), FRESH_NOTES)?
                 .into_iter()
                 .map(|r| note(r, upto))
@@ -467,7 +469,8 @@ impl Accounts {
             .find(|p| rules::name_key(&p.name) == pair.my_key)
             .map(|p| p.name.clone())
             .ok_or(Error::NotYourName)?;
-        let linked = held_as.is_some();
+        // unlinked too once the admins hide the other pilot's profile: no link, nothing to write
+        let linked = held_as.is_some() && !hidden(&tx, &pair.other_key, pair.other_account)?;
         let with = match held_as {
             Some(n) => n,
             // Nobody holds it now, or another account does: the name as the last message had it.
@@ -783,9 +786,17 @@ mod tests {
             fresh.iter().map(|n| n.id).collect::<Vec<_>>(),
             vec![later[3], later[2], later[1]]
         );
-        // Nothing fresh without a seen note, or when it is the newest.
+        // Nothing fresh without a seen note, or when it is the newest; 0 is "nothing seen".
         assert!(f.a.inbox_counts(id, None).expect("counts").1.is_empty());
-        assert!(f.a.inbox_counts(id, Some(0)).expect("counts").1.is_empty());
+        assert_eq!(
+            f.a.inbox_counts(id, Some(0))
+                .expect("counts")
+                .1
+                .iter()
+                .map(|n| n.id)
+                .collect::<Vec<_>>(),
+            vec![later[3], later[2], later[1]]
+        );
         assert!(
             f.a.inbox_counts(id, Some(later[3]))
                 .expect("counts")
@@ -799,6 +810,86 @@ mod tests {
             fresh.iter().map(|n| n.id).collect::<Vec<_>>(),
             vec![later[3]]
         );
+        // All read, and the newest removed: `latest` stays where the notes were read up to.
+        f.a.mark_inbox_read(id, None).expect("read");
+        f.a.remove_wall_post(f.vega.account.id, "Nova", later[3], false)
+            .expect("remove");
+        let (c, fresh) = f.a.inbox_counts(id, Some(later[3])).expect("counts");
+        assert_eq!((c.notes, c.latest), (0, later[3]));
+        assert!(fresh.is_empty());
+    }
+
+    #[test]
+    fn notes_read_before_the_read_point_never_count_again() {
+        let f = f();
+        let id = f.nova.account.id;
+        // One note of each kind, all read.
+        let thread = f.post(&f.nova, "Lyra", None, "a thread", None);
+        f.post(&f.vega, "Lyra", None, "reply", Some(thread));
+        f.post(&f.vega, "Lyra", None, "hi @Nova", None);
+        f.post(&f.vega, "Nova", None, "on the wall", None);
+        assert_eq!(f.a.inbox_counts(id, None).expect("counts").0.notes, 3);
+        f.a.mark_inbox_read(id, None).expect("read");
+        let (c, _) = f.a.inbox_counts(id, None).expect("counts");
+        assert_eq!(c.notes, 0);
+        assert_eq!(
+            f.a.inbox(id).expect("inbox").notes.len(),
+            3,
+            "still listed, read"
+        );
+    }
+
+    #[test]
+    fn the_unread_count_is_of_the_conversations_the_inbox_lists() {
+        let f = f();
+        let id = f.nova.account.id;
+        let mut sent = 0;
+        for i in 0..11 {
+            let s =
+                f.a.sign_up_without_email(&format!("Pilot{i}"), "correct horse")
+                    .expect("sign up");
+            for j in 0..crate::NAMES_PER_ACCOUNT {
+                // the name it signed up with, then four more
+                let name = if j == 0 {
+                    format!("Pilot{i}")
+                } else {
+                    format!("Pilot{i}x{j}")
+                };
+                if j > 0 {
+                    f.add_name(&s, &name);
+                }
+                f.tick(3);
+                f.send(&s, "Nova", Some(&name), "hello").expect("send");
+                sent += 1;
+            }
+        }
+        assert!(sent > CONVERSATIONS_PAGE);
+        let inbox = f.a.inbox(id).expect("inbox");
+        assert_eq!(inbox.conversations.len() as i64, CONVERSATIONS_PAGE);
+        let listed: i64 = inbox.conversations.iter().map(|c| c.unread).sum();
+        assert_eq!(
+            (inbox.counts.messages, listed),
+            (CONVERSATIONS_PAGE, CONVERSATIONS_PAGE)
+        );
+        // Opening every conversation listed clears the count: no badge the page can't clear.
+        for c in &inbox.conversations {
+            f.a.thread(id, ThreadBy::Message(c.id), None)
+                .expect("thread");
+        }
+        assert_eq!(f.a.inbox_counts(id, None).expect("counts").0.messages, 0);
+    }
+
+    #[test]
+    fn the_first_note_ever_pops_up() {
+        let f = f();
+        let id = f.lyra.account.id;
+        let (c, fresh) = f.a.inbox_counts(id, None).expect("counts");
+        assert_eq!((c.notes, c.latest), (0, 0));
+        assert!(fresh.is_empty());
+        let n = f.post(&f.vega, "Lyra", None, "welcome", None);
+        let (c, fresh) = f.a.inbox_counts(id, Some(c.latest)).expect("counts");
+        assert_eq!((c.notes, c.latest), (1, n));
+        assert_eq!(fresh.iter().map(|n| n.id).collect::<Vec<_>>(), vec![n]);
     }
 
     #[test]
@@ -1008,6 +1099,21 @@ mod tests {
             )
             .expect("thread");
         assert_eq!(th.messages.len(), 1);
+        // Unlinked while hidden: no profile link and nothing to write, in the list too.
+        assert_eq!((th.with.as_str(), th.linked), ("Vega", false));
+        let linked = |f: &F| f.a.inbox(f.nova.account.id).expect("inbox").conversations[0].linked;
+        assert!(!linked(&f));
+        f.a.moderate_profile("Vega", false, Some(false))
+            .expect("show");
+        assert!(linked(&f));
+        let th =
+            f.a.thread(
+                f.nova.account.id,
+                ThreadBy::Message(th.messages[0].id),
+                None,
+            )
+            .expect("thread");
+        assert!(th.linked);
     }
 
     #[test]
@@ -1275,6 +1381,9 @@ mod tests {
         assert!(f.a.search_names("ova").expect("inside").is_empty());
         assert_eq!(f.a.search_names("No_").expect("underscore"), vec!["No_way"]);
         assert!(f.a.search_names("N%").expect("percent").is_empty());
+        for p in ["N\\", "No\\_", "\\\\", "n\\%", "No\\"] {
+            assert!(f.a.search_names(p).expect("backslash").is_empty(), "{p}");
+        }
         f.a.moderate_profile("Novice", false, Some(true))
             .expect("hide");
         assert_eq!(f.a.search_names("nov").expect("nov"), vec!["Nova"]);

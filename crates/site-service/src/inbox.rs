@@ -102,6 +102,7 @@ pub(crate) async fn inbox(
     headers: HeaderMap,
 ) -> ApiResult<Json<Value>> {
     let me = session_account(&st, &headers).await?;
+    take_all(&st, &[(Scope::InboxReads, &me.id.to_string())])?;
     let id = me.id;
     let i = run(&st, move |a| a.inbox(id)).await?;
     Ok(Json(json!({
@@ -118,8 +119,8 @@ pub(crate) struct CountQuery {
     after: Option<i64>,
 }
 
-/// `GET /api/me/inbox/count[?after=<note id>]`: how much is unread, and up to three unread
-/// notes newer than a seen one.
+/// `GET /api/me/inbox/count[?after=<latest seen>]`: how much is unread, and up to three unread
+/// notes newer than what the header saw (0: nothing yet).
 pub(crate) async fn count(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -128,6 +129,7 @@ pub(crate) async fn count(
     let me = session_account(&st, &headers).await?;
     let Query(q) =
         query.map_err(|_| ApiError::bad_request_text("The count takes ?after=<note id>."))?;
+    take_all(&st, &[(Scope::InboxReads, &me.id.to_string())])?;
     let id = me.id;
     let (c, fresh) = run(&st, move |a| a.inbox_counts(id, q.after)).await?;
     let mut out = counts_json(&c);

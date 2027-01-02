@@ -2812,7 +2812,8 @@ pub struct Pair {
     pub other_account: i64,
 }
 
-/// An account's notes (`?1`), one per wall message, as the table `notes`: replies in threads
+/// An account's notes (`?1`) newer than wall message `?2`, one per wall message, as the table
+/// `notes` (the floor keeps a count of unread ones to the messages after the read point): replies in threads
 /// started as one of its names, mentions of its names, and messages on its names' walls, while the
 /// account still holds the name. A message that is more than one of these is a reply before a
 /// mention before a wall message, and for the first of its names in name order. Left out:
@@ -2823,18 +2824,18 @@ WITH cand(post_id, kind, rank, to_name) AS (
     SELECT p.id, 'reply', 0, n.name FROM wall_posts t
       JOIN pilot_names n ON n.name_key = lower(t.author) AND n.account_id = t.author_account
                         AND n.released_at IS NULL
-      JOIN wall_posts p ON p.parent_id = t.id
+      JOIN wall_posts p ON p.parent_id = t.id AND p.id > ?2
      WHERE t.author_account = ?1
     UNION ALL
     SELECT m.post_id, 'mention', 1, n.name FROM wall_mentions m
       JOIN pilot_names n ON n.name_key = m.name_key AND n.account_id = m.account_id
                         AND n.released_at IS NULL
-     WHERE m.account_id = ?1
+     WHERE m.account_id = ?1 AND m.post_id > ?2
     UNION ALL
     SELECT p.id, 'wall', 2, n.name FROM wall_posts p
       JOIN pilot_names n ON n.name_key = p.wall_key AND n.account_id = p.wall_account
                         AND n.released_at IS NULL
-     WHERE p.wall_account = ?1
+     WHERE p.wall_account = ?1 AND p.id > ?2
 ),
 best AS (
     SELECT post_id, kind, to_name FROM (
@@ -2859,6 +2860,30 @@ notes AS (
                AND h.account_id = p.wall_account AND h.hidden = 1))
 )";
 
+/// An account's (`?1`) conversations as the tables `held` (their messages, from the account's
+/// side, for the names it still holds) and `last` (one row a conversation: its last message's id
+/// and how many messages to the account in it are unread).
+const CONVERSATIONS_OF: &str = "
+WITH mine AS (
+    SELECT id, from_key AS my_key, from_name AS my_name, to_key AS other_key,
+           to_account AS other_account, to_name AS other_name, 1 AS from_me,
+           0 AS unread, text, created_at
+      FROM direct_messages WHERE from_account = ?1
+    UNION ALL
+    SELECT id, to_key, to_name, from_key, from_account, from_name, 0,
+           read_at IS NULL, text, created_at
+      FROM direct_messages WHERE to_account = ?1
+),
+held AS (
+    SELECT * FROM mine m WHERE EXISTS (
+        SELECT 1 FROM pilot_names n WHERE n.name_key = m.my_key
+           AND n.account_id = ?1 AND n.released_at IS NULL)
+),
+last AS (
+    SELECT max(id) AS last_id, sum(unread) AS unread FROM held
+     GROUP BY my_key, other_key, other_account
+)";
+
 /// The inbox (`crate::inbox`).
 impl Tx<'_> {
     /// The account's newest notes newer than `after`, newest first.
@@ -2866,7 +2891,7 @@ impl Tx<'_> {
         let mut st = self.0.prepare(&format!(
             "{NOTES_OF}
              SELECT id, kind, to_name, author, linked, wall, parent_id, text, created_at
-               FROM notes WHERE id > ?2 ORDER BY id DESC LIMIT ?3"
+               FROM notes ORDER BY id DESC LIMIT ?3"
         ))?;
         let rows = st.query_map(params![account, after, limit], |r| {
             Ok(NoteRow {
@@ -2884,13 +2909,13 @@ impl Tx<'_> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// How many of the account's notes are newer than `upto`, and its newest note's id (0 for
-    /// none).
+    /// How many of the account's notes are newer than `upto`, and the newest one's id (0 for
+    /// none). Only the notes after `upto` are read from the walls.
     pub fn inbox_note_counts(&self, account: i64, upto: i64) -> Result<(i64, i64), Error> {
         Ok(self.0.query_row(
             &format!(
                 "{NOTES_OF}
-                 SELECT coalesce(sum(id > ?2), 0), coalesce(max(id), 0) FROM notes"
+                 SELECT count(*), coalesce(max(id), 0) FROM notes"
             ),
             params![account, upto],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -2967,33 +2992,17 @@ impl Tx<'_> {
 
     /// The account's conversations, the most recent first: those of the names it still holds.
     pub fn conversations(&self, account: i64, limit: i64) -> Result<Vec<ConversationRow>, Error> {
-        let mut st = self.0.prepare(
-            "WITH mine AS (
-                 SELECT id, from_key AS my_key, from_name AS my_name, to_key AS other_key,
-                        to_account AS other_account, to_name AS other_name, 1 AS from_me,
-                        0 AS unread, text, created_at
-                   FROM direct_messages WHERE from_account = ?1
-                 UNION ALL
-                 SELECT id, to_key, to_name, from_key, from_account, from_name, 0,
-                        read_at IS NULL, text, created_at
-                   FROM direct_messages WHERE to_account = ?1
-             ),
-             held AS (
-                 SELECT * FROM mine m WHERE EXISTS (
-                     SELECT 1 FROM pilot_names n WHERE n.name_key = m.my_key
-                        AND n.account_id = ?1 AND n.released_at IS NULL)
-             ),
-             last AS (
-                 SELECT max(id) AS last_id, sum(unread) AS unread FROM held
-                  GROUP BY my_key, other_key, other_account
-             )
+        let mut st = self.0.prepare(&format!(
+            "{CONVERSATIONS_OF}
              SELECT h.id, h.my_name, h.other_name,
                     EXISTS (SELECT 1 FROM pilot_names n WHERE n.name_key = h.other_key
-                            AND n.account_id = h.other_account AND n.released_at IS NULL),
+                            AND n.account_id = h.other_account AND n.released_at IS NULL)
+                    AND NOT EXISTS (SELECT 1 FROM pilot_profiles p WHERE p.name_key = h.other_key
+                            AND p.account_id = h.other_account AND p.hidden = 1),
                     h.text, h.created_at, h.from_me, l.unread
                FROM last l JOIN held h ON h.id = l.last_id
-              ORDER BY l.last_id DESC LIMIT ?2",
-        )?;
+              ORDER BY l.last_id DESC LIMIT ?2"
+        ))?;
         let rows = st.query_map(params![account, limit], |r| {
             Ok(ConversationRow {
                 last_id: r.get(0)?,
@@ -3007,6 +3016,20 @@ impl Tx<'_> {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// How many direct messages to the account are unread in its `limit` most recent
+    /// conversations (those the inbox lists, so opening them clears the count).
+    pub fn unread_messages(&self, account: i64, limit: i64) -> Result<i64, Error> {
+        Ok(self.0.query_row(
+            &format!(
+                "{CONVERSATIONS_OF}
+                 SELECT coalesce(sum(unread), 0) FROM (
+                     SELECT unread FROM last ORDER BY last_id DESC LIMIT ?2)"
+            ),
+            params![account, limit],
+            |r| r.get(0),
+        )?)
     }
 
     /// The conversation direct message `id` belongs to, from the side of the account, if it sent
@@ -3111,36 +3134,18 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// How many direct messages to the names the account still holds are unread.
-    pub fn unread_messages(&self, account: i64) -> Result<i64, Error> {
-        Ok(self.0.query_row(
-            "SELECT count(*) FROM direct_messages d
-              WHERE d.to_account = ?1 AND d.read_at IS NULL
-                AND EXISTS (SELECT 1 FROM pilot_names n WHERE n.name_key = d.to_key
-                            AND n.account_id = ?1 AND n.released_at IS NULL)",
-            params![account],
-            |r| r.get(0),
-        )?)
-    }
-
     /// Held pilot names whose key starts with `prefix_key` (already in lower case), in key order,
     /// leaving out hidden profiles.
     pub fn names_starting(&self, prefix_key: &str, limit: i64) -> Result<Vec<String>, Error> {
-        let like = format!(
-            "{}%",
-            prefix_key
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
         let mut st = self.0.prepare(
             "SELECT n.name FROM pilot_names n
-              WHERE n.released_at IS NULL AND n.name_key LIKE ?1 ESCAPE '\\'
+              WHERE n.released_at IS NULL AND n.name_key >= ?1
+                AND substr(n.name_key, 1, length(?1)) = ?1
                 AND NOT EXISTS (SELECT 1 FROM pilot_profiles h WHERE h.name_key = n.name_key
                                 AND h.account_id = n.account_id AND h.hidden = 1)
               ORDER BY n.name_key LIMIT ?2",
         )?;
-        let rows = st.query_map(params![like, limit], |r| r.get(0))?;
+        let rows = st.query_map(params![prefix_key, limit], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
@@ -3615,11 +3620,19 @@ mod tests {
         // the walls' whole past unread.
         assert_eq!(tx.inbox_read_upto(1).expect("upto"), 7);
         assert_eq!(tx.inbox_read_upto(2).expect("upto"), 7);
-        assert_eq!(tx.inbox_note_counts(1, 7).expect("counts"), (0, 7));
+        // only notes after the read point are read from the walls, and there are none
+        assert_eq!(tx.inbox_note_counts(1, 7).expect("counts"), (0, 0));
         assert!(tx.conversations(1, 10).expect("conversations").is_empty());
         tx.insert_message(("vega", 2, "Vega"), ("nova", 1, "Nova"), "hello", 9)
             .expect("message");
-        assert_eq!(tx.unread_messages(1).expect("unread"), 1);
+        assert_eq!(tx.unread_messages(1, 10).expect("unread"), 1);
+        // Only the conversations the inbox lists count: the most recent `limit`.
+        tx.insert_message(("star", 2, "Star"), ("nova", 1, "Nova"), "hi", 10)
+            .expect("message");
+        tx.insert_message(("star", 2, "Star"), ("nova", 1, "Nova"), "there", 11)
+            .expect("message");
+        assert_eq!(tx.unread_messages(1, 10).expect("unread"), 3);
+        assert_eq!(tx.unread_messages(1, 1).expect("unread"), 2);
         tx.commit().expect("commit");
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);

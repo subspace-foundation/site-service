@@ -525,3 +525,33 @@ async fn name_lookups_are_rate_limited_per_account() {
         StatusCode::OK
     );
 }
+
+#[tokio::test]
+async fn inbox_reads_are_rate_limited_per_account() {
+    let s = site_with(|rl| {
+        rl.with_limit(
+            Scope::InboxReads,
+            Limit {
+                burst: 2,
+                per_secs: 3600,
+            },
+        )
+    });
+    assert_eq!(s.get(&s.vega, "/api/me/inbox").await.status, StatusCode::OK);
+    assert_eq!(
+        s.get(&s.vega, "/api/me/inbox/count").await.status,
+        StatusCode::OK
+    );
+    for path in ["/api/me/inbox", "/api/me/inbox/count?after=0"] {
+        let a = s.get(&s.vega, path).await;
+        assert_eq!(
+            (a.status, a.code().as_str()),
+            (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        s.get(&s.nova, "/api/me/inbox/count").await.status,
+        StatusCode::OK
+    );
+}
