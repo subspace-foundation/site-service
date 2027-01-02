@@ -45,6 +45,7 @@ pub mod error;
 pub mod foundry;
 pub mod friends;
 pub mod guest_names;
+pub mod inbox;
 pub mod mail;
 pub mod profiles;
 pub mod rules;

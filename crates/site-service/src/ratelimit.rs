@@ -86,6 +86,11 @@ pub enum Scope {
     FriendAdds,
     /// Friendships ended and requests withdrawn or turned down by one account.
     FriendRemovals,
+    /// Pilot name lookups (`GET /api/names`) by one account (direct messages have their own
+    /// limits, in the store).
+    NameLookups,
+    /// Inbox reads (`GET /api/me/inbox` and its count) by one account.
+    InboxReads,
 }
 
 /// A limit: `burst` actions at once, refilled evenly over `per_secs`.
@@ -131,6 +136,8 @@ impl Scope {
             Scope::ProfileModeration => l(120, 3600),
             Scope::FriendAdds => l(30, 3600),
             Scope::FriendRemovals => l(60, 3600),
+            Scope::NameLookups => l(120, 60),
+            Scope::InboxReads => l(60, 60),
         }
     }
 }
