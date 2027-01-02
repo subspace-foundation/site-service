@@ -95,7 +95,8 @@ Times are Unix seconds.
 | `DELETE /api/me/armory/sets/{id}` | | `204`; its items stay in the Armory, in no set. `404 no_such_set` |
 | `PUT /api/me/armory/sets/{id}/items` | `{item, in}` | `200` the set: with `in: true` the item goes at its end (out of any other set); with `in: false` it comes out. `422 invalid_item` (not in this set), `404 no_such_set`, `404 no_such_item` |
 | `POST /api/me/armory/sets/{id}/apply` | `{ships?, preview?}` | `200 {steps: [{item, name, slot, ship, over, replaces, same}], skipped: [{item, name, why}], applied}`: wears the set (see [Wearing Armory items](#wearing-armory-items)), or with `preview: true` only says what it would do. `ships` maps a ship item's id to its ship (1 to 8, or 0 to leave it out). `422 invalid_item` (two ships on one ship: nothing changes), `404 no_such_set` |
-| `GET /api/foundry[?kind=mode&feature=&made_by=&page=]` | | Public. `200 {items: [{fid, kind, name, made_by, feature, size, shared_at, updated_at, mine?, kept?}], page, next, per_page}`: newest share first; `made_by` keeps one pilot's work (see [Foundry](#foundry)). `400 bad_request` for another kind, a feature that is not a feature id, a maker that is not 3 to 19 characters on one line (a blank one too), or a page below 1 |
+| `GET /api/foundry[?kind=mode&feature=&made_by=&q=&sort=&page=]` | | Public. `200 {items: [{fid, kind, name, made_by, feature, size, shared_at, updated_at, mine?, kept?}], page, next, per_page}`: newest share first, or most kept first with `sort=kept`; `made_by` keeps one pilot's work and `q` searches names (see [Foundry](#foundry)). `400 bad_request` for another kind, a feature that is not a feature id, a maker that is not 3 to 19 characters on one line (a blank one too), a search of more than 8 words, a word over 32 characters or over 200 characters in all, a sort other than `new` or `kept`, or a page below 1 |
+| `GET /api/foundry/pilots` | | Public. `200 {pilots: [{name, count}]}`: everyone who shared something in the listing, A to Z, with how many items each (names only, at most 2000); a name whose profile is hidden or doesn't show its contributions is left out. A name's `count` is what `?made_by=` lists for it. Limited with `GET /api/foundry` |
 | `GET /api/foundry/{fid}` | | Public. `200` the item with its `mode`; `404 not_shared` |
 | `GET /api/foundry/{fid}/file` | | Public. `200` a shared file's bytes on the site's own origin, with the download headers of `/a/`; `404 not_shared` for a game mode, as for an item that is not shared, is under review or was taken down. Limited as `GET /api/foundry/{fid}` |
 | `POST /api/foundry/{fid}/keep` | | `201` the copy, now in the account's Armory. `404 not_shared`, `409 own_item`, `409 already_kept`, `409 armory_full` |
@@ -862,6 +863,23 @@ The Foundry is what accounts share from their Armory for everyone to browse.
   account that holds the name now, so a name that changes hands doesn't bring its old holder's
   work to the new holder's profile. For a signed-in caller each item also says whether it is theirs (`mine`) and the id of the copy they
   kept (`kept`, `null` if none). Pages go up to 500.
+- **Searching** (`q`) splits the search into words at anything but a letter, digit or combining
+  mark (so `%` and `_` are never wildcards, and an accent typed after its letter stays in the
+  word), each word once, at most 8 of up to 32 characters. An item is listed when each word
+  starts a word of its name or of the pilot name it is credited to, ASCII letters in any case.
+  In those names, ASCII punctuation and the usual Unicode punctuation and spaces part words:
+  dashes, curly quotes and apostrophes, no-break and other spaces, ellipsis, middle dots,
+  guillemets, and CJK and full-width punctuation (`Ice-cold` and `Ice—cold` both have `cold`).
+  A search with no words lists everything.
+- **Sorting** (`sort`) is `new`, the default, or `kept`: the most kept first (copies pilots keep
+  in their Armory now), then newest; among equal counts, newest first. It goes with every filter
+  and with the search.
+- **Pilots** (`GET /api/foundry/pilots`) lists the pilot names that shared something in the
+  listing, with how many items each: as `made_by` counts them, so a taken-down item, one under
+  review, and a name's old holder's items don't count. A name whose [profile](#pilot-profiles)
+  is hidden, or doesn't show its contributions (`show_contribs` off), is left out, as the names
+  lookup leaves hidden profiles out; its items are still in the listing. It says nothing about
+  an account but the name.
 - **Keeping a copy** puts the snapshot in the caller's Armory, still credited to its maker, with
   `kept_from`. It counts against the Armory's limit, once per shared item.
 - **Reports** have a `reason` of `spam`, `offensive`, `not_theirs`, `broken` or `other`, and an

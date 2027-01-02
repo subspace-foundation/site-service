@@ -273,6 +273,7 @@ pub fn router(state: AppState) -> Router {
             post(foundry::share).delete(foundry::unshare),
         )
         .route("/api/foundry", get(foundry::list))
+        .route("/api/foundry/pilots", get(foundry::pilots))
         .route("/api/foundry/{fid}", get(foundry::view))
         .route("/api/foundry/{fid}/file", get(foundry::file))
         .route("/api/foundry/{fid}/keep", post(foundry::keep))
