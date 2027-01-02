@@ -218,7 +218,7 @@ async fn an_owner_shares_anyone_browses_and_stopping_hides_it() {
         "?kind=sound",
         "?page=0",
         "?feature=Not%20An%20Id",
-        "?sort=new",
+        "?order=new",
     ] {
         let a = s
             .send(Method::GET, &format!("/api/foundry{bad}"), None, None)
@@ -227,9 +227,9 @@ async fn an_owner_shares_anyone_browses_and_stopping_hides_it() {
         let message = &a.body["error"]["message"];
         match bad {
             "?feature=Not%20An%20Id" => assert_eq!(message, "That is not a bundle id."),
-            "?sort=new" => assert_eq!(
+            "?order=new" => assert_eq!(
                 message,
-                "The listing takes ?kind=mode, ?feature=<bundle id>, ?made_by=<pilot name> and ?page=<n>."
+                "The listing takes ?kind=mode, ?feature=<bundle id>, ?made_by=<pilot name>, ?q=<words>, ?sort=new or kept, and ?page=<n>."
             ),
             _ => {}
         }
@@ -633,4 +633,200 @@ async fn the_listing_keeps_one_pilots_work_for_their_profile() {
             .await;
         assert_eq!(a.status, StatusCode::BAD_REQUEST, "{bad}");
     }
+}
+
+#[tokio::test]
+async fn the_listing_searches_words_and_sorts_by_most_kept() {
+    let s = site();
+    let a = s.save(&s.nova, "Lava vs Ice", "Nova").await;
+    let lava = s.share(&s.nova, &a).await;
+    let b = s.save(&s.vega, "Ice-cold duel", "Vega").await;
+    let ice = s.share(&s.vega, &b).await;
+    let c = s.save(&s.vega, "Slow_duel", "Vega").await;
+    let slow = s.share(&s.vega, &c).await;
+    async fn set(s: &Site, q: &str) -> Vec<String> {
+        let mut v = ids(s, q).await;
+        v.sort();
+        v
+    }
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    async fn ids(s: &Site, q: &str) -> Vec<String> {
+        let a = s
+            .send(Method::GET, &format!("/api/foundry?{q}"), None, None)
+            .await;
+        assert_eq!(a.status, StatusCode::OK, "{q}: {}", a.body);
+        a.body["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|i| i["fid"].as_str().expect("fid").to_owned())
+            .collect()
+    }
+    // every word starts a word of the name or the maker, in any case; punctuation parts words
+    assert_eq!(
+        set(&s, "q=ice").await,
+        sorted(vec![ice.clone(), lava.clone()])
+    );
+    assert_eq!(set(&s, "q=ICE%20lav").await, sorted(vec![lava.clone()]));
+    assert_eq!(set(&s, "q=cold").await, sorted(vec![ice.clone()]));
+    assert_eq!(
+        set(&s, "q=duel").await,
+        sorted(vec![slow.clone(), ice.clone()])
+    );
+    assert_eq!(
+        set(&s, "q=vega%20duel").await,
+        sorted(vec![slow.clone(), ice.clone()]),
+        "the maker's name too"
+    );
+    assert!(
+        ids(&s, "q=ce").await.is_empty(),
+        "a word's start, not its middle"
+    );
+    // % and _ are between words, never wildcards
+    assert_eq!(set(&s, "q=slow_duel").await, sorted(vec![slow.clone()]));
+    assert!(ids(&s, "q=%25").await.len() == 3, "no words: everything");
+    assert!(ids(&s, "q=s%25l").await.is_empty());
+    assert_eq!(
+        set(&s, "q=ice&made_by=vega").await,
+        sorted(vec![ice.clone()]),
+        "with the other filters"
+    );
+    // most kept first, then newest
+    assert_eq!(ids(&s, "sort=new").await, ids(&s, "").await, "the default");
+    // keep the items newest-first lists last, so most kept first is another order: the
+    // last twice, the middle once (Orion and Lyra shared none of them)
+    let new = ids(&s, "sort=new").await;
+    for (who, fid) in [(&s.orion, &new[2]), (&s.lyra, &new[2]), (&s.orion, &new[1])] {
+        let k = s
+            .send(
+                Method::POST,
+                &format!("/api/foundry/{fid}/keep"),
+                Some(who),
+                None,
+            )
+            .await;
+        assert_eq!(k.status, StatusCode::CREATED, "{}", k.body);
+    }
+    let kept = vec![new[2].clone(), new[1].clone(), new[0].clone()];
+    assert_eq!(ids(&s, "sort=kept").await, kept);
+    assert_eq!(ids(&s, "sort=new").await, new, "newest first is unchanged");
+    let duels: Vec<String> = kept.iter().filter(|f| **f != lava).cloned().collect();
+    assert_eq!(ids(&s, "sort=kept&q=duel").await, duels, "with the search");
+    let many = (1..=9)
+        .map(|i| format!("w{i}"))
+        .collect::<Vec<_>>()
+        .join("%20");
+    let long = "x".repeat(33);
+    for bad in [
+        "sort=old".to_owned(),
+        "sort=KEPT".to_owned(),
+        format!("q={many}"),
+        format!("q={long}"),
+        format!("q={}", "a%20".repeat(101)),
+    ] {
+        let a = s
+            .send(Method::GET, &format!("/api/foundry?{bad}"), None, None)
+            .await;
+        assert_eq!(a.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let a = s
+        .send(Method::GET, "/api/foundry?sort=old", None, None)
+        .await;
+    assert_eq!(a.body["error"]["message"], "A sort is new or kept.");
+    let a = s
+        .send(Method::GET, &format!("/api/foundry?q={long}"), None, None)
+        .await;
+    assert_eq!(
+        a.body["error"]["message"],
+        "A search is at most 8 words of up to 32 letters or digits each."
+    );
+    // 8 words, repeated ones once, are fine
+    assert_eq!(
+        ids(&s, &format!("q={}", vec!["duel"; 20].join("%20")))
+            .await
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn the_pilots_list_names_who_shared_with_counts_and_nothing_else() {
+    let s = site();
+    let empty = s.send(Method::GET, "/api/foundry/pilots", None, None).await;
+    assert_eq!(empty.status, StatusCode::OK);
+    assert_eq!(empty.body, json!({"pilots": []}));
+    for (who, name, by) in [
+        (&s.vega, "a", "Vega"),
+        (&s.nova, "b", "Nova"),
+        (&s.vega, "c", "Vega"),
+    ] {
+        s.share(who, &s.save(who, name, by).await).await;
+    }
+    let hidden = s
+        .share(&s.orion, &s.save(&s.orion, "d", "Orion").await)
+        .await;
+    let gone = s.save(&s.lyra, "e", "Lyra").await;
+    s.share(&s.lyra, &gone).await;
+    s.send(
+        Method::DELETE,
+        &format!("/api/me/armory/{gone}/share"),
+        Some(&s.lyra),
+        None,
+    )
+    .await;
+    let t = s
+        .send(
+            Method::POST,
+            &format!("/api/admin/foundry/{hidden}/takedown"),
+            Some(&s.lyra),
+            Some(json!({"reason": "Copied."})),
+        )
+        .await;
+    assert_eq!(t.status, StatusCode::OK, "{}", t.body);
+    let a = s
+        .send(Method::GET, "/api/foundry/pilots", Some(&s.nova), None)
+        .await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(
+        a.body,
+        json!({"pilots": [{"name": "Nova", "count": 1}, {"name": "Vega", "count": 2}]}),
+        "A to Z, taken-down and unshared items left out, and only names and counts"
+    );
+    // a name's count is what ?made_by= lists for it
+    let v = s
+        .send(Method::GET, "/api/foundry?made_by=Vega", None, None)
+        .await;
+    assert_eq!(v.body["items"].as_array().expect("items").len(), 2);
+}
+
+#[tokio::test]
+async fn the_pilots_list_is_rate_limited_with_the_listing() {
+    let s = site_with(|rl| {
+        rl.with_limit(
+            Scope::PublicFoundry,
+            Limit {
+                burst: 1,
+                per_secs: 60,
+            },
+        )
+    });
+    assert_eq!(
+        s.send(Method::GET, "/api/foundry/pilots", None, None)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        s.send(Method::GET, "/api/foundry", None, None).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        s.send(Method::GET, "/api/foundry/pilots", None, None)
+            .await
+            .status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
 }

@@ -1042,6 +1042,25 @@ const FOUNDRY_COLS: &str = "fid, account_id, armory_id, kind, name, made_by, fea
                             size, sha256, shared_at, updated_at, taken_down_at, takedown_reason, \
                             file, sheet, credit";
 
+/// How many words the Foundry listing's search takes (`foundry::SEARCH_WORDS` is the same).
+pub const SEARCH_SLOTS: usize = 8;
+
+/// The ASCII punctuation a Foundry search reads as a space between words of a name.
+const SEARCH_SPACES: &str = "-_.,:;!?'\"()[]{}/\\|&+*#@~<>=^%$`";
+
+/// SQL for column `col` with each of [`SEARCH_SPACES`] replaced by a space (built from constants,
+/// no input).
+fn spaced(col: &str) -> String {
+    SEARCH_SPACES.chars().fold(col.to_owned(), |e, c| {
+        let lit = if c == '\'' {
+            "''".to_owned()
+        } else {
+            c.to_string()
+        };
+        format!("replace({e}, '{lit}', ' ')")
+    })
+}
+
 fn foundry_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FoundryRow> {
     Ok(FoundryRow {
         fid: r.get(0)?,
@@ -1701,20 +1720,35 @@ impl Tx<'_> {
             .is_some())
     }
 
-    /// A page of the public listing, newest share first: `limit` items after skipping `offset`,
-    /// of `kind` and `feature_id` when given.
+    /// A page of the public listing: `limit` items after skipping `offset`, of `kind` and
+    /// `feature_id` when given, by `made_by_key` (a [`rules::name_key`](crate::rules::name_key))
+    /// when given, and matching every one of `words` (at most [`SEARCH_SLOTS`]; letters and digits
+    /// only, as `foundry::search_words` makes them): each word starts a word of the item's name or
+    /// of the name it is credited to, ASCII letters in any case. Newest share first, or with
+    /// `kept_first` the most kept first (copies pilots keep now), then newest.
+    #[allow(clippy::too_many_arguments)]
     pub fn foundry_listing(
         &self,
         kind: Option<&str>,
         feature_id: Option<&str>,
         made_by_key: Option<&str>,
+        words: &[String],
+        kept_first: bool,
         offset: i64,
         limit: i64,
     ) -> Result<Vec<FoundryRow>, Error> {
+        // One LIKE pattern a word slot, none for an unused one. A word has no LIKE wildcard in it:
+        // it is letters and digits only.
+        let mut pattern: [Option<String>; SEARCH_SLOTS] = Default::default();
+        for (slot, w) in pattern.iter_mut().zip(words) {
+            debug_assert!(w.chars().all(char::is_alphanumeric));
+            *slot = Some(format!("% {w}%"));
+        }
         // By maker: credited to that pilot name and shared by the account that holds it now, so a
         // name that changed hands doesn't carry its old holder's items.
+        let hay = format!("' ' || {} || ' ' || {}", spaced("name"), spaced("made_by"));
         let mut st = self.0.prepare(&format!(
-            "SELECT {FOUNDRY_COLS} FROM foundry_items f
+            "SELECT {FOUNDRY_COLS} FROM (SELECT *, {hay} AS hay FROM foundry_items) f
              WHERE f.taken_down_at IS NULL
                AND (?1 IS NULL OR f.kind = ?1)
                AND (?2 IS NULL OR f.feature_id = ?2)
@@ -1723,9 +1757,16 @@ impl Tx<'_> {
                     WHERE n.name_key = ?6 AND n.released_at IS NULL AND n.account_id = f.account_id)))
                AND (SELECT COUNT(*) FROM foundry_reports r
                     WHERE r.fid = f.fid AND r.state = 'open') < ?3
-             ORDER BY f.updated_at DESC, f.fid
+               AND (?8 IS NULL OR f.hay LIKE ?8) AND (?9 IS NULL OR f.hay LIKE ?9)
+               AND (?10 IS NULL OR f.hay LIKE ?10) AND (?11 IS NULL OR f.hay LIKE ?11)
+               AND (?12 IS NULL OR f.hay LIKE ?12) AND (?13 IS NULL OR f.hay LIKE ?13)
+               AND (?14 IS NULL OR f.hay LIKE ?14) AND (?15 IS NULL OR f.hay LIKE ?15)
+             ORDER BY CASE WHEN ?7 THEN (SELECT COUNT(*) FROM armory_items k
+                                         WHERE k.kept_from = f.fid) ELSE 0 END DESC,
+                      f.updated_at DESC, f.fid
              LIMIT ?4 OFFSET ?5"
         ))?;
+        let [p0, p1, p2, p3, p4, p5, p6, p7] = pattern;
         let rows = st.query_map(
             params![
                 kind,
@@ -1733,10 +1774,40 @@ impl Tx<'_> {
                 REPORTS_TO_HIDE,
                 limit,
                 offset,
-                made_by_key
+                made_by_key,
+                kept_first,
+                p0,
+                p1,
+                p2,
+                p3,
+                p4,
+                p5,
+                p6,
+                p7
             ],
             foundry_row,
         )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The pilot names that shared something in the public listing, A to Z (ignoring ASCII case),
+    /// with how many items each: as [`foundry_listing`](Self::foundry_listing) by that name lists
+    /// them, so a name that changed hands doesn't count its old holder's items. At most `limit`.
+    pub fn foundry_pilots(&self, limit: i64) -> Result<Vec<(String, i64)>, Error> {
+        let mut st = self.0.prepare(
+            "SELECT n.name, COUNT(*) FROM foundry_items f
+             JOIN pilot_names n ON n.name_key = lower(f.made_by)
+                               AND n.released_at IS NULL AND n.account_id = f.account_id
+             WHERE f.taken_down_at IS NULL
+               AND (SELECT COUNT(*) FROM foundry_reports r
+                    WHERE r.fid = f.fid AND r.state = 'open') < ?1
+             GROUP BY n.name_key
+             ORDER BY n.name_key
+             LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![REPORTS_TO_HIDE, limit], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 

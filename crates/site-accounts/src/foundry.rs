@@ -36,6 +36,78 @@ pub const LAST_PAGE: i64 = 500;
 pub const SHARES_PER_DAY: i64 = 20;
 /// Items one account shares at once.
 pub const SHARED_PER_ACCOUNT: i64 = 100;
+/// The most words a listing search takes.
+pub const SEARCH_WORDS: usize = crate::store::SEARCH_SLOTS;
+/// The longest word a listing search takes, in characters.
+pub const SEARCH_WORD_CHARS: usize = 32;
+/// The most pilot names [`Accounts::foundry_pilots`] lists.
+pub const PILOTS_LISTED: i64 = 2000;
+
+/// How the listing is ordered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Sort {
+    /// Newest share first (the default).
+    #[default]
+    New,
+    /// The most kept first: how many copies pilots keep in their Armory now. Then newest.
+    Kept,
+}
+
+impl Sort {
+    /// `new` or `kept`.
+    pub fn parse(s: &str) -> Option<Sort> {
+        match s {
+            "new" => Some(Sort::New),
+            "kept" => Some(Sort::Kept),
+            _ => None,
+        }
+    }
+}
+
+/// A listing search's words: `q` split at anything but a letter or digit, each once (ASCII case
+/// aside), in the order typed. None when there are more than [`SEARCH_WORDS`], or one is longer
+/// than [`SEARCH_WORD_CHARS`].
+pub fn search_words(q: &str) -> Option<Vec<String>> {
+    let mut words: Vec<String> = Vec::new();
+    for w in q
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+    {
+        if w.chars().count() > SEARCH_WORD_CHARS {
+            return None;
+        }
+        if !words.iter().any(|x| x.eq_ignore_ascii_case(w)) {
+            words.push(w.to_owned());
+        }
+    }
+    (words.len() <= SEARCH_WORDS).then_some(words)
+}
+
+/// What a page of the listing holds: everything, or only the items that match.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Filter<'a> {
+    /// Only this kind.
+    pub kind: Option<Kind>,
+    /// Only game modes for this feature.
+    pub feature: Option<&'a str>,
+    /// Only what this pilot name made (see [`Accounts::foundry_listing_by`]).
+    pub made_by: Option<&'a str>,
+    /// Only items whose name, or the name they are credited to, has a word starting with each
+    /// of these ([`search_words`] makes them).
+    pub words: &'a [String],
+    /// The order.
+    pub sort: Sort,
+}
+
+/// One pilot name in [`Accounts::foundry_pilots`]: who shared, and how many items.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Pilot {
+    /// The pilot name, as its holder writes it.
+    pub name: String,
+    /// How many items the listing holds by that name.
+    pub count: i64,
+}
+
 /// The reasons a shared item can be reported for.
 pub const REASONS: &[&str] = &["spam", "offensive", "not_theirs", "broken", "other"];
 /// The longest report note or takedown reason, in characters.
@@ -327,16 +399,40 @@ impl Accounts {
         page: i64,
         viewer: Option<i64>,
     ) -> Result<(Vec<Listed>, Option<i64>), Error> {
+        self.foundry_search(
+            &Filter {
+                kind,
+                feature,
+                made_by,
+                ..Filter::default()
+            },
+            page,
+            viewer,
+        )
+    }
+
+    /// A page (from 1) of the public listing as `filter` says, and the next page's number if
+    /// there is one. More words than [`SEARCH_WORDS`] are not read. `viewer`, a signed-in
+    /// account, is told which items are its own and which it kept.
+    pub fn foundry_search(
+        &self,
+        filter: &Filter<'_>,
+        page: i64,
+        viewer: Option<i64>,
+    ) -> Result<(Vec<Listed>, Option<i64>), Error> {
         let page = page.clamp(1, LAST_PAGE);
-        let made_by = made_by.map(|n| rules::name_key(n.trim()));
+        let made_by = filter.made_by.map(|n| rules::name_key(n.trim()));
+        let words = &filter.words[..filter.words.len().min(SEARCH_WORDS)];
         let mut db = self.db();
         let tx = db.tx()?;
         let viewer = Self::viewer(&tx, viewer)?;
         // One more than a page says whether there is a next one.
         let mut rows = tx.foundry_listing(
-            kind.map(Kind::name),
-            feature,
+            filter.kind.map(Kind::name),
+            filter.feature,
             made_by.as_deref(),
+            words,
+            filter.sort == Sort::Kept,
             (page - 1) * PAGE,
             PAGE + 1,
         )?;
@@ -347,6 +443,19 @@ impl Accounts {
             .map(|r| listed(r, viewer.as_ref(), false))
             .collect();
         Ok((items, (more && page < LAST_PAGE).then_some(page + 1)))
+    }
+
+    /// Everyone who shared something in the public listing, A to Z, with how many items each
+    /// (pilot names only; at most [`PILOTS_LISTED`]). A name's count is what the listing by that
+    /// name holds.
+    pub fn foundry_pilots(&self) -> Result<Vec<Pilot>, Error> {
+        let mut db = self.db();
+        let tx = db.tx()?;
+        Ok(tx
+            .foundry_pilots(PILOTS_LISTED)?
+            .into_iter()
+            .map(|(name, count)| Pilot { name, count })
+            .collect())
     }
 
     /// One shared item, with what it holds, if it is in the listing.
@@ -621,6 +730,79 @@ mod tests {
             f.a.replace_mode(f.vega, &kept.item.id, &mode("x", "Orion")),
             Err(Error::InvalidItem(_))
         ));
+    }
+
+    #[test]
+    fn search_words_split_at_anything_but_letters_and_digits() {
+        assert_eq!(search_words(""), Some(vec![]));
+        assert_eq!(search_words(" %_ -"), Some(vec![]));
+        assert_eq!(
+            search_words("Lava-vs_Ice"),
+            Some(vec!["Lava".into(), "vs".into(), "Ice".into()])
+        );
+        assert_eq!(
+            search_words("ice ICE Ice lava"),
+            Some(vec!["ice".into(), "lava".into()]),
+            "once each"
+        );
+        assert_eq!(
+            search_words("Écran 2v2"),
+            Some(vec!["Écran".into(), "2v2".into()])
+        );
+        assert_eq!(
+            search_words(
+                &(1..=SEARCH_WORDS)
+                    .map(|i| format!("w{i}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
+            .map(|w| w.len()),
+            Some(SEARCH_WORDS)
+        );
+        assert_eq!(
+            search_words(
+                &(0..=SEARCH_WORDS)
+                    .map(|i| format!("w{i}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ),
+            None
+        );
+        assert!(search_words(&"x".repeat(SEARCH_WORD_CHARS)).is_some());
+        assert_eq!(search_words(&"x".repeat(SEARCH_WORD_CHARS + 1)), None);
+        assert_eq!(Sort::parse("new"), Some(Sort::New));
+        assert_eq!(Sort::parse("kept"), Some(Sort::Kept));
+        assert_eq!(Sort::parse("Kept"), None);
+    }
+
+    #[test]
+    fn the_pilots_follow_the_name_not_its_old_holder() {
+        let f = f();
+        f.a.share(f.nova, &save(&f, f.nova, "Fast duel", "Nova"))
+            .expect("share");
+        let rigel =
+            f.a.sign_up_without_email("Rigel", "correct horse")
+                .expect("rigel");
+        f.a.add_name(&rigel.token, "Star").expect("add");
+        f.a.share(
+            rigel.account.id,
+            &save(&f, rigel.account.id, "Star duel", "Star"),
+        )
+        .expect("share");
+        let names = || -> Vec<(String, i64)> {
+            f.a.foundry_pilots()
+                .expect("pilots")
+                .into_iter()
+                .map(|p| (p.name, p.count))
+                .collect()
+        };
+        assert_eq!(names(), [("Nova".to_owned(), 1), ("Star".to_owned(), 1)]);
+        f.a.release_name(&rigel.token, "Star").expect("release");
+        assert_eq!(
+            names(),
+            [("Nova".to_owned(), 1)],
+            "nobody holds Star: its items aren't counted"
+        );
     }
 
     #[test]

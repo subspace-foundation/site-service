@@ -16,7 +16,9 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use site_accounts::armory::Kind;
-use site_accounts::foundry::{NOTE_MAX, PAGE, REASONS};
+use site_accounts::foundry::{
+    Filter, NOTE_MAX, PAGE, REASONS, SEARCH_WORD_CHARS, SEARCH_WORDS, Sort, search_words,
+};
 use site_accounts::{Account, Error};
 
 use crate::ratelimit::Scope;
@@ -84,11 +86,18 @@ pub(crate) struct ListQuery {
     kind: Option<String>,
     feature: Option<String>,
     made_by: Option<String>,
+    q: Option<String>,
+    sort: Option<String>,
     page: Option<i64>,
 }
 
-/// `GET /api/foundry[?kind=&feature=&made_by=&page=]`: the public listing, newest share first.
-/// `made_by` keeps what one pilot made (a pilot profile's Foundry contributions).
+/// The longest search the listing reads, in characters.
+const SEARCH_CHARS: usize = 200;
+
+/// `GET /api/foundry[?kind=&feature=&made_by=&q=&sort=&page=]`: the public listing, newest share
+/// first. `made_by` keeps what one pilot made (a pilot profile's Foundry contributions); `q` keeps
+/// the items with a word starting with each word searched, in their name or their maker's;
+/// `sort=kept` puts the most kept first.
 pub(crate) async fn list(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -98,7 +107,7 @@ pub(crate) async fn list(
     take_all(&st, &[(Scope::PublicFoundry, &ip.key())])?;
     let Query(q) = query.map_err(|_| {
         ApiError::bad_request_text(
-            "The listing takes ?kind=mode, ?feature=<bundle id>, ?made_by=<pilot name> and ?page=<n>.",
+            "The listing takes ?kind=mode, ?feature=<bundle id>, ?made_by=<pilot name>, ?q=<words>, ?sort=new or kept, and ?page=<n>.",
         )
     })?;
     let kind = match q.kind.as_deref() {
@@ -128,19 +137,52 @@ pub(crate) async fn list(
             site_accounts::rules::NAME_MAX
         )));
     }
+    let search = q.q.unwrap_or_default();
+    let words = (search.chars().count() <= SEARCH_CHARS)
+        .then(|| search_words(&search))
+        .flatten()
+        .ok_or_else(|| {
+            ApiError::bad_request_text(&format!(
+                "A search is at most {SEARCH_WORDS} words of up to {SEARCH_WORD_CHARS} letters or digits each."
+            ))
+        })?;
+    let sort = match q.sort.as_deref() {
+        None | Some("") => Sort::New,
+        Some(s) => {
+            Sort::parse(s).ok_or_else(|| ApiError::bad_request_text("A sort is new or kept."))?
+        }
+    };
     let page = q.page.unwrap_or(1);
     if page < 1 {
         return Err(ApiError::bad_request_text("Pages count from 1."));
     }
     let me = viewer(&st, &headers).await.map(|a| a.id);
     let (items, next) = run(&st, move |a| {
-        a.foundry_listing_by(kind, feature.as_deref(), made_by.as_deref(), page, me)
+        a.foundry_search(
+            &Filter {
+                kind,
+                feature: feature.as_deref(),
+                made_by: made_by.as_deref(),
+                words: &words,
+                sort,
+            },
+            page,
+            me,
+        )
     })
     .await?;
     Ok(Json(crate::armory::with_urls(
         &st,
         json!({"items": items, "page": page, "next": next, "per_page": PAGE}),
     )))
+}
+
+/// `GET /api/foundry/pilots`: everyone who shared something in the listing, A to Z, with how many
+/// items each (pilot names only). A name's count is what `?made_by=` lists for it.
+pub(crate) async fn pilots(State(st): State<AppState>, ip: ClientIp) -> ApiResult<Json<Value>> {
+    take_all(&st, &[(Scope::PublicFoundry, &ip.key())])?;
+    let pilots = run(&st, |a| a.foundry_pilots()).await?;
+    Ok(Json(json!({ "pilots": pilots })))
 }
 
 /// `GET /api/foundry/{fid}`: one shared item, with what it holds.
