@@ -44,7 +44,12 @@ fn checked_as(as_name: Option<String>) -> Result<Option<String>, ApiError> {
 }
 
 fn counts_json(c: &Counts) -> Value {
-    json!({"notes": c.notes, "messages": c.messages, "latest": c.latest})
+    json!({
+        "notes": c.notes,
+        "messages": c.messages,
+        "latest": c.latest,
+        "latest_message": c.latest_message,
+    })
 }
 
 fn note_json(n: &Note) -> Value {
@@ -145,7 +150,8 @@ pub(crate) struct ReadBody {
     upto: Option<i64>,
 }
 
-/// `POST /api/me/inbox/read {upto?}`: marks the notes read; how much is unread now.
+/// `POST /api/me/inbox/read {upto?}`: marks the notes read; how much is unread now. It counts
+/// toward the same per-account limit as the inbox reads.
 pub(crate) async fn read(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -153,6 +159,7 @@ pub(crate) async fn read(
 ) -> ApiResult<Json<Value>> {
     let me = session_account(&st, &headers).await?;
     let Json(b) = body.map_err(ApiError::bad_request)?;
+    take_all(&st, &[(Scope::InboxReads, &me.id.to_string())])?;
     let id = me.id;
     let c = run(&st, move |a| a.mark_inbox_read(id, b.upto)).await?;
     Ok(Json(counts_json(&c)))

@@ -200,7 +200,7 @@ async fn notes_counts_pop_ups_and_reading() {
     let first = s.ok(&s.nova, "/api/me/inbox/count").await;
     assert_eq!(
         first,
-        json!({"notes": 1, "messages": 0, "latest": top, "fresh": []})
+        json!({"notes": 1, "messages": 0, "latest": top, "latest_message": 0, "fresh": []})
     );
     let reply = s
         .wall(
@@ -228,7 +228,7 @@ async fn notes_counts_pop_ups_and_reading() {
     assert_eq!(keys(&inbox), ["conversations", "counts", "notes"]);
     assert_eq!(
         inbox["counts"],
-        json!({"notes": 2, "messages": 0, "latest": reply})
+        json!({"notes": 2, "messages": 0, "latest": reply, "latest_message": 0})
     );
     assert_eq!(
         inbox["notes"]
@@ -245,12 +245,12 @@ async fn notes_counts_pop_ups_and_reading() {
         .await;
     assert_eq!(
         a.json(),
-        json!({"notes": 1, "messages": 0, "latest": reply})
+        json!({"notes": 1, "messages": 0, "latest": reply, "latest_message": 0})
     );
     let a = s.post(&s.nova, "/api/me/inbox/read", json!({})).await;
     assert_eq!(
         a.json(),
-        json!({"notes": 0, "messages": 0, "latest": reply})
+        json!({"notes": 0, "messages": 0, "latest": reply, "latest_message": 0})
     );
     assert_eq!(
         s.ok(&s.nova, "/api/me/inbox").await["notes"][1]["read"],
@@ -280,6 +280,17 @@ async fn a_conversation_over_http() {
     );
     let inbox = s.ok(&s.vega, "/api/me/inbox").await;
     assert_eq!(inbox["counts"]["messages"], json!(1));
+    // the newest message to Vega, for the header to notice; none to Nova, who sent it
+    assert_eq!(inbox["counts"]["latest_message"], json!(id));
+    let c = s.ok(&s.vega, "/api/me/inbox/count").await;
+    assert_eq!(
+        (c["messages"].clone(), c["latest_message"].clone()),
+        (json!(1), json!(id))
+    );
+    assert_eq!(
+        s.ok(&s.nova, "/api/me/inbox/count").await["latest_message"],
+        json!(0)
+    );
     assert_eq!(
         inbox["conversations"],
         json!([{"id": id, "with": "Nova", "as": "Vega", "linked": true,
@@ -537,6 +548,17 @@ async fn inbox_reads_are_rate_limited_per_account() {
             },
         )
     });
+    // a malformed query or body is refused first and costs nothing
+    assert_eq!(
+        s.get(&s.vega, "/api/me/inbox/count?after=x").await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        s.post(&s.vega, "/api/me/inbox/read", json!({"upto": "x"}))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
     assert_eq!(s.get(&s.vega, "/api/me/inbox").await.status, StatusCode::OK);
     assert_eq!(
         s.get(&s.vega, "/api/me/inbox/count").await.status,
@@ -554,4 +576,12 @@ async fn inbox_reads_are_rate_limited_per_account() {
         s.get(&s.nova, "/api/me/inbox/count").await.status,
         StatusCode::OK
     );
+    // marking read counts toward the same limit
+    let a = s.post(&s.vega, "/api/me/inbox/read", json!({})).await;
+    assert_eq!(
+        (a.status, a.code().as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+    );
+    let b = s.post(&s.lyra, "/api/me/inbox/read", json!({})).await;
+    assert_eq!(b.status, StatusCode::OK, "another account's own");
 }
