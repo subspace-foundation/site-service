@@ -123,7 +123,7 @@ Times are Unix seconds.
 | `DELETE /api/me/friends/{name}[?as=]` | | Ends the friendship between `name` and the account's name `as` (every name of the account when left out), and removes requests between them either way. `200 {message, ended, withdrawn, declined, list}`. `404 no_such_pilot` (also a hidden profile with nothing between them), `404 not_your_name`, `404 not_friends` (nothing between them), `400 bad_request` for another query member, `429 rate_limited` |
 | `GET /api/me/inbox` | | `200 {counts, notes, conversations}`: the account's [inbox](#inbox). `429 rate_limited` |
 | `GET /api/me/inbox/count[?after=<note id>]` | | `200 {notes, messages, latest, fresh}`: how much is unread (`messages` counts the conversations the inbox lists; `latest` is where the notes stand: the newest unread note's id, or the point they are read up to when none is unread, 0 for none), and in `fresh` up to 3 unread notes newer than `after`, newest first, when `after` is given and below `latest` (else `[]`): what the header pops up. The header passes back the `latest` it last saw, 0 when there was none, and leaves `after` out on its first check. `400 bad_request` for another query member, `429 rate_limited` |
-| `POST /api/me/inbox/read` | `{upto?}` | The notes are read up to note `upto`, or all of them when left out; the point never moves back. `200 {notes, messages, latest}` |
+| `POST /api/me/inbox/read` | `{upto?}` | The notes are read up to note `upto` (an `upto` past `latest` stops at `latest`), or all of them when left out; the point never moves back. `200 {notes, messages, latest}` |
 | `GET /api/me/messages?with=<name>[&as=<name>][&before=<id>]` or `?message=<id>[&before=<id>]` | | A page of one [conversation](#inbox), which marks the messages the account received in it read: with pilot `with` as the account's name `as` (its only name when left out), or the one message `message` belongs to. `200 {with, as, linked, messages, more}`. `404 no_such_pilot` (nobody holds `with` and there is no conversation with it, or a hidden profile with none), `404 not_your_name`, `404 no_such_conversation`, `422 own_name`, `422 as_required`, `400 bad_request` for neither or both of `with` and `message`, or another query member |
 | `POST /api/me/messages` | `{to, as?, text}` | Sends a direct message to pilot `to` as the account's name `as` (its only name when left out). `200 {message, sent}`: `sent` is the message as in a conversation. `404 no_such_pilot` (also a hidden profile), `404 not_your_name`, `422 own_name`, `422 as_required`, `422 invalid_message` (also from a name whose profile is hidden), `429 message_limit` |
 | `GET /api/names?q=<prefix>` | | `200 {names}`: up to 8 held pilot names starting with `q` (2 or more characters, any case), in name order; `[]` for a shorter `q` or one longer than any name. Hidden profiles are left out. `400 bad_request` for another query member, `429 rate_limited` |
@@ -1036,8 +1036,9 @@ go): pages insert it as text, never as markup.
 
 - **Notes** come from the walls: a reply in a thread one of the account's names started
   (`reply`; threads are one level deep, so a reply to a reply goes to the thread's starter), an
-  @mention of one of its names (`mention`), or a message on one of its names' walls (`wall`). Each says which of the account's names it is for (`to`) and shows only while the
-  account holds that name. They are read from the walls when asked for, so a removal or a hide
+  @mention of one of its names (`mention`), or a message on one of its names' walls (`wall`).
+  Each says which of the account's names it is for (`to`) and shows only while the account
+  holds that name. They are read from the walls when asked for, so a removal or a hide
   applies at once: removed messages and the replies under them, the account's own messages, walls
   whose name changed hands, and hidden walls other than its own give none. One message gives one
   note: a reply before a mention before a wall message, and for the first of the account's names

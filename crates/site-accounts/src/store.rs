@@ -77,6 +77,7 @@ CREATE INDEX direct_messages_to ON direct_messages(to_account, read_at);
 CREATE INDEX direct_messages_pair ON direct_messages(from_key, to_key, id);
 
 CREATE INDEX wall_posts_wall_account ON wall_posts(wall_account, id);
+CREATE INDEX wall_mentions_account_post ON wall_mentions(account_id, post_id);
 
 INSERT INTO inbox_reads (account_id, notes_upto)
 SELECT id, (SELECT coalesce(max(id), 0) FROM wall_posts) FROM accounts;
@@ -2813,9 +2814,9 @@ pub struct Pair {
 }
 
 /// An account's notes (`?1`) newer than wall message `?2`, one per wall message, as the table
-/// `notes` (the floor keeps a count of unread ones to the messages after the read point): replies in threads
-/// started as one of its names, mentions of its names, and messages on its names' walls, while the
-/// account still holds the name. A message that is more than one of these is a reply before a
+/// `notes` (the floor keeps a count of unread ones to the messages after the read point):
+/// replies in threads started as one of its names, mentions of its names, and messages on its
+/// names' walls, while the account still holds the name. A message that is more than one of these is a reply before a
 /// mention before a wall message, and for the first of its names in name order. Left out:
 /// removed messages and replies under a removed one, the account's own messages, walls whose
 /// name is no longer held by their account, and hidden walls other than its own.
@@ -3139,8 +3140,8 @@ impl Tx<'_> {
     pub fn names_starting(&self, prefix_key: &str, limit: i64) -> Result<Vec<String>, Error> {
         let mut st = self.0.prepare(
             "SELECT n.name FROM pilot_names n
-              WHERE n.released_at IS NULL AND n.name_key >= ?1
-                AND substr(n.name_key, 1, length(?1)) = ?1
+              WHERE n.released_at IS NULL
+                AND n.name_key >= ?1 AND n.name_key < ?1 || char(1114111)
                 AND NOT EXISTS (SELECT 1 FROM pilot_profiles h WHERE h.name_key = n.name_key
                                 AND h.account_id = n.account_id AND h.hidden = 1)
               ORDER BY n.name_key LIMIT ?2",
@@ -3336,10 +3337,12 @@ impl Tx<'_> {
 mod tests {
     /// Takes a full database back before schema 21.
     const DROP_21: &str = "DROP TABLE direct_messages; DROP TABLE inbox_reads;
-                           DROP INDEX wall_posts_wall_account;";
+                           DROP INDEX wall_posts_wall_account;
+                           DROP INDEX wall_mentions_account_post;";
     /// Takes a full database back before schema 20 (and 21).
     const DROP_20: &str = "DROP TABLE direct_messages; DROP TABLE inbox_reads;
                            DROP INDEX wall_posts_wall_account;
+                           DROP INDEX wall_mentions_account_post;
                            DROP TABLE friend_requests; DROP TABLE friendships;";
     /// Takes a full database back before schema 19 (and 20, 21).
     const DROP_19: &str = "DROP TABLE direct_messages; DROP TABLE inbox_reads;
@@ -3623,6 +3626,16 @@ mod tests {
         // only notes after the read point are read from the walls, and there are none
         assert_eq!(tx.inbox_note_counts(1, 7).expect("counts"), (0, 0));
         assert!(tx.conversations(1, 10).expect("conversations").is_empty());
+        // the floors in the notes have their indexes
+        let indexes: i64 =
+            tx.0.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'index'
+                  AND name IN ('wall_posts_wall_account', 'wall_mentions_account_post')",
+                [],
+                |r| r.get(0),
+            )
+            .expect("indexes");
+        assert_eq!(indexes, 2);
         tx.insert_message(("vega", 2, "Vega"), ("nova", 1, "Nova"), "hello", 9)
             .expect("message");
         assert_eq!(tx.unread_messages(1, 10).expect("unread"), 1);
