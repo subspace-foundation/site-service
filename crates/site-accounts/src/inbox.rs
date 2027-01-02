@@ -12,7 +12,8 @@
 //!   account holds; a conversation is that pair of names, so the other side never learns the
 //!   account's other names. Each side sees a conversation while it holds its own name. When the
 //!   other name is let go, the conversation stays readable, unlinked, and a message to that name
-//!   goes to whoever holds it next, in a new conversation. A hidden profile takes no messages.
+//!   goes to whoever holds it next, in a new conversation. A hidden profile takes and sends no
+//!   messages.
 //!   An account sends at most one message every [`MESSAGE_GAP_SECS`] seconds,
 //!   [`MESSAGES_PER_HOUR`] an hour, and [`MAX_UNANSWERED`] to one name before that name writes
 //!   back.
@@ -348,6 +349,11 @@ impl Accounts {
         let tx = db.tx()?;
         let names = tx.names(account_id)?;
         let (my_key, my) = my_name(&names, as_name, "write")?;
+        if hidden(&tx, &my_key, account_id)? {
+            return Err(Error::InvalidMessage(format!(
+                "The site's admins hid {my}'s profile, so {my} can't send messages."
+            )));
+        }
         let to_key = rules::name_key(to.trim());
         let (them, their_name, _) = tx.name_holding(&to_key)?.ok_or(Error::NoSuchPilot)?;
         if them == account_id {
@@ -1004,13 +1010,36 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_name_sends_nothing() {
+        let f = f();
+        f.add_name(&f.nova, "Star");
+        f.a.moderate_profile("Star", false, Some(true))
+            .expect("hide");
+        let Err(Error::InvalidMessage(why)) = f.send(&f.nova, "Vega", Some("Star"), "hi") else {
+            panic!("hidden");
+        };
+        assert!(why.contains("Star") && !why.contains("Nova"), "{why}");
+        f.send(&f.nova, "Vega", Some("Nova"), "hi")
+            .expect("another name still sends");
+    }
+
+    #[test]
+    fn a_message_mentioning_two_of_an_accounts_names_is_for_the_first_in_name_order() {
+        let f = f();
+        f.add_name(&f.nova, "Star");
+        f.add_name(&f.nova, "Astra");
+        f.post(&f.vega, "Vega", None, "@Star and @Nova and @Astra", None);
+        assert_eq!(f.notes(&f.nova), vec![t("mention", "Astra", "Vega")]);
+    }
+
+    #[test]
     fn sending_is_slowed() {
         let f = f();
         f.send(&f.nova, "Vega", None, "1").expect("send");
-        assert!(matches!(
-            f.send(&f.nova, "Lyra", None, "2"),
-            Err(Error::MessageLimit(_))
-        ));
+        let Err(Error::MessageLimit(why)) = f.send(&f.nova, "Lyra", None, "2") else {
+            panic!("the gap");
+        };
+        assert!(why.starts_with("Slow down"), "{why}");
         f.tick(MESSAGE_GAP_SECS);
         f.send(&f.nova, "Lyra", None, "2").expect("after the gap");
         // At most MESSAGES_PER_HOUR in an hour, to anyone (Vega and Lyra answer, so no one is
@@ -1023,10 +1052,10 @@ mod tests {
                 .expect("send");
         }
         f.tick(MESSAGE_GAP_SECS);
-        assert!(matches!(
-            f.send(&f.nova, "Vega", None, "one too many"),
-            Err(Error::MessageLimit(_))
-        ));
+        let Err(Error::MessageLimit(why)) = f.send(&f.nova, "Vega", None, "one too many") else {
+            panic!("the hour");
+        };
+        assert!(why.contains("in an hour"), "{why}");
         f.tick(3600);
         f.send(&f.nova, "Vega", None, "an hour on").expect("send");
     }
@@ -1045,15 +1074,16 @@ mod tests {
         let Err(Error::MessageLimit(why)) = f.send(&f.nova, "Vega", Some("Star"), "hello??") else {
             panic!("capped");
         };
-        assert!(why.contains("Vega"), "{why}");
+        assert!(why.contains("Vega") && why.contains("no answer"), "{why}");
         // Others still take messages; Vega writing to someone else lifts nothing.
         f.send(&f.nova, "Lyra", Some("Nova"), "hi").expect("send");
         f.send(&f.vega, "Lyra", None, "hi Lyra").expect("to Lyra");
         f.tick(MESSAGE_GAP_SECS);
-        assert!(matches!(
-            f.send(&f.nova, "Vega", Some("Nova"), "hello???"),
-            Err(Error::MessageLimit(_))
-        ));
+        let Err(Error::MessageLimit(why)) = f.send(&f.nova, "Vega", Some("Nova"), "hello???")
+        else {
+            panic!("still capped");
+        };
+        assert!(why.contains("no answer"), "{why}");
         // An answer, to any of the account's names, does.
         f.tick(MESSAGE_GAP_SECS);
         f.send(&f.vega, "Star", None, "yes?").expect("answer");

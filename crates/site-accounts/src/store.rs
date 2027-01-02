@@ -51,7 +51,8 @@ pub const SCHEMA_VERSION: i64 = 21;
 
 /// Schema 21: the inbox (`crate::inbox`). Notes aren't stored: they are read from the walls when
 /// asked for, so a removal or a hide applies at once; `inbox_reads` keeps the newest wall message
-/// an account has read its notes up to. A direct message joins two pilot names, each with the
+/// an account has read its notes up to, and accounts that already exist start with everything
+/// left before read. A direct message joins two pilot names, each with the
 /// account that held it when it was sent, and the names as they were held then.
 const SCHEMA_21: &str = "
 CREATE TABLE inbox_reads (
@@ -76,6 +77,9 @@ CREATE INDEX direct_messages_to ON direct_messages(to_account, read_at);
 CREATE INDEX direct_messages_pair ON direct_messages(from_key, to_key, id);
 
 CREATE INDEX wall_posts_wall_account ON wall_posts(wall_account, id);
+
+INSERT INTO inbox_reads (account_id, notes_upto)
+SELECT id, (SELECT coalesce(max(id), 0) FROM wall_posts) FROM accounts;
 ";
 
 /// Schema 20: friends (`crate::friends`). A friendship or a request joins two pilot names, each
@@ -2808,10 +2812,10 @@ pub struct Pair {
     pub other_account: i64,
 }
 
-/// An account's notes (`?1`), one per wall message, as the table `notes`: replies to messages
-/// left as one of its names, mentions of its names, and messages on its names' walls, while the
+/// An account's notes (`?1`), one per wall message, as the table `notes`: replies in threads
+/// started as one of its names, mentions of its names, and messages on its names' walls, while the
 /// account still holds the name. A message that is more than one of these is a reply before a
-/// mention before a wall message. Left out: removed messages and replies under a removed one,
+/// mention before a wall message, and for the first of its names in name order. Left out: removed messages and replies under a removed one,
 /// the account's own messages, walls whose name is no longer held by their account, and hidden
 /// walls other than its own.
 const NOTES_OF: &str = "
@@ -2832,7 +2836,13 @@ WITH cand(post_id, kind, rank, to_name) AS (
                         AND n.released_at IS NULL
      WHERE p.wall_account = ?1
 ),
-best AS (SELECT post_id, kind, to_name, min(rank) AS rank FROM cand GROUP BY post_id),
+best AS (
+    SELECT post_id, kind, to_name FROM (
+        SELECT post_id, kind, to_name,
+               row_number() OVER (PARTITION BY post_id ORDER BY rank, lower(to_name)) AS n
+          FROM cand)
+     WHERE n = 1
+),
 notes AS (
     SELECT p.id, b.kind, b.to_name, p.author,
            EXISTS (SELECT 1 FROM pilot_names a WHERE a.name_key = lower(p.author)
@@ -3601,9 +3611,11 @@ mod tests {
                 .expect("version");
         assert_eq!(v, SCHEMA_VERSION);
         let tx = s.tx().expect("tx");
-        // The wall message left before is a note, unread.
-        assert_eq!(tx.inbox_read_upto(1).expect("upto"), 0);
-        assert_eq!(tx.inbox_note_counts(1, 0).expect("counts"), (1, 7));
+        // The wall message left before is a note, read: existing accounts don't start with
+        // the walls' whole past unread.
+        assert_eq!(tx.inbox_read_upto(1).expect("upto"), 7);
+        assert_eq!(tx.inbox_read_upto(2).expect("upto"), 7);
+        assert_eq!(tx.inbox_note_counts(1, 7).expect("counts"), (0, 7));
         assert!(tx.conversations(1, 10).expect("conversations").is_empty());
         tx.insert_message(("vega", 2, "Vega"), ("nova", 1, "Nova"), "hello", 9)
             .expect("message");

@@ -125,8 +125,8 @@ Times are Unix seconds.
 | `GET /api/me/inbox/count[?after=<note id>]` | | `200 {notes, messages, latest, fresh}`: how much is unread (`latest` is the newest note's id, 0 for none), and in `fresh` up to 3 unread notes newer than `after`, newest first, when `after` is above 0 and below `latest` (else `[]`): what the header pops up. `400 bad_request` for another query member |
 | `POST /api/me/inbox/read` | `{upto?}` | The notes are read up to note `upto`, or all of them when left out; the point never moves back. `200 {notes, messages, latest}` |
 | `GET /api/me/messages?with=<name>[&as=<name>][&before=<id>]` or `?message=<id>[&before=<id>]` | | A page of one [conversation](#inbox), which marks the messages the account received in it read: with pilot `with` as the account's name `as` (its only name when left out), or the one message `message` belongs to. `200 {with, as, linked, messages, more}`. `404 no_such_pilot` (nobody holds `with` and there is no conversation with it, or a hidden profile with none), `404 not_your_name`, `404 no_such_conversation`, `422 own_name`, `422 as_required`, `400 bad_request` for neither or both of `with` and `message`, or another query member |
-| `POST /api/me/messages` | `{to, as?, text}` | Sends a direct message to pilot `to` as the account's name `as` (its only name when left out). `200 {message, sent}`: `sent` is the message as in a conversation. `404 no_such_pilot` (also a hidden profile), `404 not_your_name`, `422 own_name`, `422 as_required`, `422 invalid_message`, `429 message_limit` |
-| `GET /api/names?q=<prefix>` | | `200 {names}`: up to 8 held pilot names starting with `q` (2 or more characters, any case), in name order; `[]` for a shorter `q`. Hidden profiles are left out. `429 rate_limited` |
+| `POST /api/me/messages` | `{to, as?, text}` | Sends a direct message to pilot `to` as the account's name `as` (its only name when left out). `200 {message, sent}`: `sent` is the message as in a conversation. `404 no_such_pilot` (also a hidden profile), `404 not_your_name`, `422 own_name`, `422 as_required`, `422 invalid_message` (also from a name whose profile is hidden), `429 message_limit` |
+| `GET /api/names?q=<prefix>` | | `200 {names}`: up to 8 held pilot names starting with `q` (2 or more characters, any case), in name order; `[]` for a shorter `q` or one longer than any name. Hidden profiles are left out. `400 bad_request` for another query member, `429 rate_limited` |
 | `GET /u/{name}` | | Public. An upload, only ever as a download (see [Owner uploads](#owner-uploads)); `404` for any other name |
 | `GET /a/{name}` | | Public. An Armory file something still names, only ever as a download, on the upload host only (see [Armory files](#armory-files)); `404` for any other name |
 | `GET /api/zones/{zone_id}/arena-log[?after=&arena=]` | | Public, no session. `200 {events: [{seq, at, arena, kind, owner, by, reason, change?}]}`: the linked zone's arena log as the site has it, events with `seq` above `after` (default 0), of `arena` only if given, oldest first, at most 200. `400 bad_request` for an unknown query member or a name that is not an arena name |
@@ -1030,24 +1030,28 @@ was made.
 ## Inbox
 
 A signed-in account's inbox holds its notes and its direct messages. Everything is plain text,
-stored and returned as typed: pages insert it as text, never as markup.
+stored and returned as typed (a message's line breaks become `\n` and other control characters
+go): pages insert it as text, never as markup.
 
-- **Notes** come from the walls: a reply to a message one of the account's names left
-  (`reply`), an @mention of one of its names (`mention`), or a message on one of its names' walls
+- **Notes** come from the walls: a reply in a thread one of the account's names started
+  (`reply`; threads are one level deep, so a reply to a reply goes to the thread's starter), an @mention of one of its names (`mention`), or a message on one of its names' walls
   (`wall`). Each says which of the account's names it is for (`to`) and shows only while the
   account holds that name. They are read from the walls when asked for, so a removal or a hide
   applies at once: removed messages and the replies under them, the account's own messages, walls
   whose name changed hands, and hidden walls other than its own give none. One message gives one
-  note: a reply before a mention before a wall message. The inbox shows the newest 40.
+  note: a reply before a mention before a wall message, and for the first of the account's names
+  in name order. The inbox shows the newest 40 notes and the 50 most recent conversations.
 - **Read or not**: the account reads its notes up to a point (`POST /api/me/inbox/read`); notes
-  after it are unread. A conversation's messages are read when it is opened.
+  after it are unread. Accounts that existed before the inbox start with everything before it
+  read. A conversation's messages are read when it is opened.
 - **Direct messages** go from one of the account's pilot names to a pilot name another account
   holds, at most 1000 characters (after trimming; lines are kept). A conversation is that pair of
   names, so the other side never learns the account's other names; each of its names has its own
   conversations, and each side sees a conversation while it holds its own name. When the other
   pilot lets its name go, the conversation stays readable with `linked` `false`, and a message to
   that name goes to whoever holds it next, in a new conversation (open the old one by
-  `?message=`). A name whose profile the admins hid takes no messages (`404 no_such_pilot`).
+  `?message=`). A name whose profile the admins hid takes no messages (`404 no_such_pilot`) and
+  sends none (`422 invalid_message`).
 - **Limits**: an account sends at most one message every 2 seconds and 120 an hour, and at most
   10 to one pilot name before that name writes back to any of its names (`429 message_limit`).
   The cap counts per name written to, so it never says which names share an account.
